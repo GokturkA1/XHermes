@@ -16,6 +16,7 @@ class ModuleEntry : XposedModule() {
     private var packageName: String? = null
     private var applicationAttachHookInstalled = false
     private var applicationContextReady = false
+    private var savedAppContext: Context? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         XLog.i("Loaded in process=" + param.processName)
@@ -67,6 +68,7 @@ class ModuleEntry : XposedModule() {
         if (applicationContextReady) return
         applicationContextReady = true
         val appContext = context.applicationContext ?: context
+        savedAppContext = appContext
         val classLoader = appContext.classLoader
 
         // Load config from provider using module application info to bypass NameNotFoundException
@@ -493,6 +495,276 @@ class ModuleEntry : XposedModule() {
         if (!hookedAny) {
             XLog.w("Warning - No React Native loading APIs could be hooked.")
         }
+
+        // Install Universal RN ViewManager & Lottie PropertyManager Exception Guards and Asset Auto-Recovery
+        setupUniversalAssetAndUIProtection(classLoader)
+    }
+
+    private fun setupUniversalAssetAndUIProtection(classLoader: ClassLoader) {
+        // 1. Universal Lottie In-Memory Asset Streamer (0 Disk Writes, Split-APK Compatible)
+        try {
+            val lottieManagerClasses = listOf(
+                "com.airbnb.android.react.lottie.LottieAnimationViewManagerImpl",
+                "com.airbnb.android.react.lottie.LottieAnimationViewManager"
+            )
+            for (className in lottieManagerClasses) {
+                try {
+                    val lottieClass = classLoader.loadClass(className)
+                    for (method in lottieClass.declaredMethods) {
+                        if (method.name == "setSourceDotLottieURI" || method.name == "setSourceUrl" || method.name == "setSourceJson") {
+                            try {
+                                hook(method).intercept { chain ->
+                                    val view = chain.args.getOrNull(0) as? android.view.View
+                                    val uriStr = chain.args.getOrNull(1) as? String
+                                    val appCtx = savedAppContext
+
+                                    if (view != null && !uriStr.isNullOrEmpty() && appCtx != null) {
+                                        val fileName = uriStr.substringAfterLast('/')
+                                        val stream = findAssetStreamInMemory(appCtx.assets, fileName)
+                                        if (stream != null) {
+                                            try {
+                                                val setAnimMethod = view.javaClass.getMethod(
+                                                    "setAnimation",
+                                                    java.io.InputStream::class.java,
+                                                    String::class.java
+                                                )
+                                                setAnimMethod.invoke(view, stream, fileName)
+                                                XLog.i("In-Memory Lottie streaming successful for '$fileName' (0 disk writes)")
+                                                return@intercept null // Bypass disk FileInputStream completely
+                                            } catch (_: Throwable) {
+                                                stream.close()
+                                            }
+                                        }
+                                    }
+                                    try {
+                                        chain.proceed()
+                                    } catch (t: Throwable) {
+                                        XLog.w("Suppressed Lottie ${method.name} exception: " + t.message)
+                                        null
+                                    }
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+            XLog.i("Universal Lottie In-Memory Asset Streamer installed (0 disk writes).")
+        } catch (_: Throwable) {}
+
+        // 2. Universal RN ViewManager & PropertyManager Exception Guard
+        try {
+            val viewManagerClass = classLoader.loadClass("com.facebook.react.uimanager.ViewManager")
+            for (method in viewManagerClass.declaredMethods) {
+                if (method.name == "createView" || method.name == "createViewInstance" || method.name == "updateProperties") {
+                    try {
+                        hook(method).intercept { chain ->
+                            try {
+                                chain.proceed()
+                            } catch (t: Throwable) {
+                                XLog.w("Suppressed RN ViewManager.${method.name} exception: " + t.message)
+                                if (method.name == "createView" || method.name == "createViewInstance") {
+                                    val ctx = chain.args.firstOrNull { it is Context } as? Context
+                                    ctx?.let { android.view.View(it) }
+                                } else {
+                                    null
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            XLog.i("Universal RN ViewManager exception guard installed.")
+        } catch (_: Throwable) {}
+
+        // 2. Universal Lottie PropertyManager & commitChanges Auto-Recovery Guard
+        try {
+            val lottiePropManager = classLoader.loadClass("com.airbnb.android.react.lottie.LottieAnimationViewPropertyManager")
+            for (method in lottiePropManager.declaredMethods) {
+                if (method.name == "commitChanges") {
+                    try {
+                        hook(method).intercept { chain ->
+                            try {
+                                val thiz = chain.thisObject
+                                if (thiz != null) {
+                                    for (f in thiz.javaClass.declaredFields) {
+                                        if (f.type == String::class.java || f.type == java.io.File::class.java) {
+                                            f.isAccessible = true
+                                            val valObj = f.get(thiz)
+                                            val path = if (valObj is java.io.File) valObj.absolutePath else valObj as? String
+                                            if (!path.isNullOrEmpty() && path.contains("/files/raw/")) {
+                                                autoExtractRawAssetIfNeeded(java.io.File(path))
+                                            }
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {}
+
+                            try {
+                                chain.proceed()
+                            } catch (t: Throwable) {
+                                XLog.w("Suppressed Lottie PropertyManager.commitChanges exception: " + t.message)
+                                null
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            XLog.i("Universal Lottie PropertyManager crash guard & auto-extract installed.")
+        } catch (_: Throwable) {}
+
+        // 3. Universal FileInputStream Auto-Recovery for missing raw asset files
+        try {
+            val fileInputClass = java.io.FileInputStream::class.java
+            for (ctor in fileInputClass.constructors) {
+                val params = ctor.parameterTypes
+                if (params.size == 1 && (params[0] == java.io.File::class.java || params[0] == String::class.java)) {
+                    try {
+                        hook(ctor).intercept { chain ->
+                            val targetFile = if (chain.args[0] is java.io.File) {
+                                chain.args[0] as java.io.File
+                            } else {
+                                java.io.File(chain.args[0] as String)
+                            }
+                            autoExtractRawAssetIfNeeded(targetFile)
+                            chain.proceed()
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+            XLog.i("Universal FileInputStream asset recovery hook installed.")
+        } catch (_: Throwable) {}
+    }
+
+    private fun autoExtractRawAssetIfNeeded(targetFile: java.io.File) {
+        val appCtx = savedAppContext ?: return
+        if (targetFile.exists()) return
+        val pathStr = targetFile.absolutePath
+        if (!pathStr.contains("/files/raw/")) return
+
+        try {
+            val fileName = targetFile.name
+            val resName = fileName.substringBeforeLast('.').lowercase()
+
+            // 1. Try Android Resources (res/raw/ & res/drawable/) - Primary React Native Asset Location
+            val rawResId = appCtx.resources.getIdentifier(resName, "raw", appCtx.packageName)
+            val targetResId = if (rawResId != 0) rawResId else appCtx.resources.getIdentifier(resName, "drawable", appCtx.packageName)
+
+            if (targetResId != 0) {
+                try {
+                    appCtx.resources.openRawResource(targetResId).use { input ->
+                        targetFile.parentFile?.mkdirs()
+                        targetFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                        try { targetFile.deleteOnExit() } catch (_: Throwable) {}
+                        XLog.i("Auto-extracted raw asset '$fileName' from Android res/raw (ID: $targetResId) to ${targetFile.absolutePath}")
+                        return
+                    }
+                } catch (e: Exception) {
+                    XLog.w("Failed opening raw resource $targetResId: " + e.message)
+                }
+            }
+
+            // 2. Try APK Assets (assets/)
+            val assets = appCtx.assets
+            val slashConverted = fileName.replace('_', '/')
+            val candidatePaths = mutableListOf(
+                fileName,
+                "raw/$fileName",
+                "assets/$fileName",
+                slashConverted,
+                "assets/$slashConverted",
+                "raw/$slashConverted"
+            )
+
+            if (fileName.contains("_")) {
+                val parts = fileName.split("_")
+                val baseName = parts.last()
+                candidatePaths.add(baseName)
+                candidatePaths.add("raw/$baseName")
+                candidatePaths.add("assets/$baseName")
+                candidatePaths.add("assets/emojis/$baseName")
+                candidatePaths.add("assets/animations/$baseName")
+            }
+
+            for (path in candidatePaths.distinct()) {
+                try {
+                    assets.open(path).use { input ->
+                        targetFile.parentFile?.mkdirs()
+                        targetFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                        XLog.i("Auto-extracted raw asset '$fileName' from APK assets/$path to ${targetFile.absolutePath}")
+                        return
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val foundPath = findAssetRecursively(assets, "", fileName)
+            if (foundPath != null) {
+                assets.open(foundPath).use { input ->
+                    targetFile.parentFile?.mkdirs()
+                    targetFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                    XLog.i("Recursively auto-extracted raw asset '$fileName' from APK assets/$foundPath to ${targetFile.absolutePath}")
+                }
+            }
+        } catch (t: Throwable) {
+            XLog.w("Failed auto-extracting asset ${targetFile.name}: " + t.message)
+        }
+    }
+
+    private fun findAssetStreamInMemory(assets: android.content.res.AssetManager, fileName: String): java.io.InputStream? {
+        val slashConverted = fileName.replace('_', '/')
+        val candidatePaths = mutableListOf(
+            fileName,
+            "raw/$fileName",
+            "assets/$fileName",
+            slashConverted,
+            "assets/$slashConverted",
+            "raw/$slashConverted"
+        )
+
+        if (fileName.contains("_")) {
+            val baseName = fileName.split("_").last()
+            candidatePaths.add(baseName)
+            candidatePaths.add("raw/$baseName")
+            candidatePaths.add("assets/$baseName")
+            candidatePaths.add("assets/animations/$baseName")
+        }
+
+        for (path in candidatePaths.distinct()) {
+            try {
+                return assets.open(path)
+            } catch (_: Exception) {}
+        }
+
+        val foundPath = findAssetRecursively(assets, "", fileName)
+        if (foundPath != null) {
+            try {
+                return assets.open(foundPath)
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun findAssetRecursively(assets: android.content.res.AssetManager, dir: String, targetName: String): String? {
+        try {
+            val list = assets.list(dir) ?: return null
+            val baseTarget = targetName.substringAfterLast('_').substringAfterLast('/')
+            for (file in list) {
+                val subPath = if (dir.isEmpty()) file else "$dir/$file"
+                if (file.equals(targetName, ignoreCase = true) || file.equals(baseTarget, ignoreCase = true)) {
+                    return subPath
+                }
+                if (!file.contains(".")) {
+                    val res = findAssetRecursively(assets, subPath, targetName)
+                    if (res != null) return res
+                }
+            }
+        } catch (_: Exception) {}
+        return null
     }
 
     private fun doPreInjection(catalystInstance: Any, loadSynchronously: Boolean) {
