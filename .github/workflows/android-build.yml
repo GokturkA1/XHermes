@@ -61,6 +61,13 @@ jobs:
           ./gradlew assembleDebug assembleRelease --no-daemon \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
+      - name: Verify native libraries in Release APK
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          unzip -l "${APK}" | grep -E "libappmodules\.so|libxhermes_ffi\.so"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libappmodules.so"
+          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxhermes_ffi.so"
+
       - name: Prepare APK artifacts
         run: |
           mkdir -p dist-apks
