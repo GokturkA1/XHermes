@@ -417,7 +417,9 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontSize: FONT_SIZE,
     lineHeight: LINE_HEIGHT,
-    color: 'transparent',
+    // Android RN Fabric treats color:'transparent' (0x00000000) as unset -> #000000 black.
+    // Non-zero alpha (1/255) forces Android to apply an invisible text color instead of black.
+    color: 'rgba(20, 18, 24, 0.01)',
     backgroundColor: 'transparent',
     includeFontPadding: false,
   },
