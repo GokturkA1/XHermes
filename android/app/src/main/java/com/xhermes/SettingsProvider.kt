@@ -70,6 +70,43 @@ class SettingsProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val context = context ?: throw FileNotFoundException("Context unavailable")
         val path = uri.path ?: throw FileNotFoundException("Missing URI path")
+
+        // Serve built-in libxhermes_ffi.so for the target process ABI
+        if (path.startsWith("/ffi/")) {
+            val rawAbi = path.removePrefix("/ffi/")
+            val safeAbi = File(rawAbi).name
+            if (safeAbi.isEmpty() || safeAbi != rawAbi || safeAbi.contains("..")) {
+                throw FileNotFoundException("Invalid ABI: $rawAbi")
+            }
+
+            // 1. Check extracted nativeLibraryDir if ABI matches primary
+            val nativeDir = context.applicationInfo.nativeLibraryDir
+            if (nativeDir != null) {
+                val direct = File(nativeDir, "libxhermes_ffi.so")
+                if (direct.exists() && direct.isFile) {
+                    val primaryAbi = android.os.Build.SUPPORTED_ABIS?.firstOrNull() ?: ""
+                    if (primaryAbi.equals(safeAbi, ignoreCase = true)) {
+                        return ParcelFileDescriptor.open(direct, ParcelFileDescriptor.MODE_READ_ONLY)
+                    }
+                }
+            }
+
+            // 2. Extract exact ABI lib/<abi>/libxhermes_ffi.so from XHermes APK into cacheDir
+            val cached = File(context.cacheDir, "xhermes_ffi_$safeAbi.so")
+            val apkPath = context.applicationInfo.sourceDir
+                ?: throw FileNotFoundException("APK sourceDir unavailable")
+            java.util.zip.ZipFile(File(apkPath)).use { zip ->
+                val entry = zip.getEntry("lib/$safeAbi/libxhermes_ffi.so")
+                    ?: throw FileNotFoundException("libxhermes_ffi.so not found for ABI $safeAbi")
+                zip.getInputStream(entry).use { input ->
+                    cached.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            return ParcelFileDescriptor.open(cached, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+
         if (!path.startsWith("/libs/")) {
             throw FileNotFoundException("Unsupported path: $path")
         }

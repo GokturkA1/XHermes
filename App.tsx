@@ -162,20 +162,21 @@ const DEFAULT_SCRIPTS: SavedScript[] = [
   },
   {
     id: 'default-pre-dynlib',
-    name: 'Dynamic Library (.so) Köprüsü',
-    code: `// Enjekte edilen .so kütüphanelerini Hermes katmanından kontrol ve çağrı şablonu
-(function() {
-  if (typeof global.__XHermes === 'undefined') {
+    name: 'Dynamic Library (.so) FFI Köprüsü',
+    code: `// Enjekte edilen .so kütüphanelerinden düz C fonksiyonlarını Hermes üstünden çağırma şablonu
+(async function() {
+  if (typeof globalThis.__XHermes === 'undefined') {
     console.log("[-] __XHermes köprüsü bulunamadı.");
     return;
   }
-  console.log("[+] XHermes v" + global.__XHermes.version + " | ABI: " + global.__XHermes.abi);
-  console.log("[+] Enjekte edilen kütüphaneler:", JSON.stringify(global.__XHermes.libs));
+  console.log("[+] XHermes v" + globalThis.__XHermes.version + " | ABI: " + globalThis.__XHermes.abi + " | FFI: " + globalThis.__XHermes.ffiReady);
+  console.log("[+] Enjekte edilen kütüphaneler:", JSON.stringify(globalThis.__XHermes.libs));
 
-  // Örnek: Belirli bir kütüphane yüklendiyse JNI_OnLoad / JSI export'unu çağır
-  // if (global.__XHermes.hasLib("libmyhook.so")) {
-  //   const res = global.__XHermes.callNative("MyNativePlugin", "ping", "hello");
-  //   console.log("[+] Native yanıt:", res);
+  // Örnek: libsum.so içindeki extern "C" int sum(int a, int b) fonksiyonunu bağla ve çağır
+  // if (globalThis.__XHermes.hasLib("libsum.so")) {
+  //   const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
+  //   const res = await sum(3, 5);
+  //   console.log("[+] sum(3, 5) =", res);
   // }
 })();
 `,

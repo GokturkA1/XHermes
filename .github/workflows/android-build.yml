@@ -35,7 +35,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install Android SDK 36, Build Tools 36.0.0 & NDK 27.1.12297006
+      - name: Install Android SDK 36, Build Tools 36.0.0, CMake 3.22.1 & NDK 27.1.12297006
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "${SDKMANAGER}" --licenses > /dev/null 2>&1 || true
@@ -43,6 +43,7 @@ jobs:
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.0.0" \
+            "cmake;3.22.1" \
             "ndk;27.1.12297006"
 
       - name: Setup Gradle

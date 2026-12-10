@@ -128,6 +128,9 @@ class ModuleEntry : XposedModule() {
 
         // Load early-stage dynamic native libraries (.so) before Application.onCreate / SoLoader
         try {
+            if (ConfigManager.dynamicLibrariesEnabled) {
+                allowLoopbackCleartextForFfi(classLoader)
+            }
             ConfigManager.loadLibrariesForStage("early")
         } catch (t: Throwable) {
             XLog.e("XHermes", "Early dynamic library loading failed", t)
@@ -170,6 +173,24 @@ class ModuleEntry : XposedModule() {
             hookActivityForWebView(classLoader)
         } catch (t: Throwable) {
             XLog.e("XHermes", "Activity WebView hook failed", t)
+        }
+    }
+
+    private fun allowLoopbackCleartextForFfi(classLoader: ClassLoader) {
+        try {
+            val policyClass = classLoader.loadClass("android.security.NetworkSecurityPolicy")
+            val method = policyClass.getDeclaredMethod("isCleartextTrafficPermitted", String::class.java)
+            hook(method).intercept { chain ->
+                val host = chain.args.getOrNull(0) as? String
+                if (host == "127.0.0.1" || host == "localhost") {
+                    true
+                } else {
+                    chain.proceed()
+                }
+            }
+            XLog.i("Loopback cleartext permission hook installed for NativeFfiBridge.")
+        } catch (t: Throwable) {
+            XLog.w("Could not hook NetworkSecurityPolicy.isCleartextTrafficPermitted: ${t.message}")
         }
     }
 

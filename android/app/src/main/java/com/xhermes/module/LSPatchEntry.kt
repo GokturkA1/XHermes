@@ -153,6 +153,9 @@ class LSPatchEntry : IXposedHookLoadPackage {
 
         // Load early-stage dynamic native libraries (.so)
         try {
+            if (ConfigManager.dynamicLibrariesEnabled) {
+                allowLoopbackCleartextForFfi(classLoader)
+            }
             ConfigManager.loadLibrariesForStage("early")
         } catch (t: Throwable) {
             XLog.e("XHermes", "Early dynamic library loading failed (LSPatch)", t)
@@ -195,6 +198,28 @@ class LSPatchEntry : IXposedHookLoadPackage {
             hookActivityForWebView(classLoader)
         } catch (t: Throwable) {
             XLog.e("XHermes", "Activity WebView hook failed (LSPatch)", t)
+        }
+    }
+
+    private fun allowLoopbackCleartextForFfi(classLoader: ClassLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.security.NetworkSecurityPolicy",
+                classLoader,
+                "isCleartextTrafficPermitted",
+                String::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val host = param.args.getOrNull(0) as? String
+                        if (host == "127.0.0.1" || host == "localhost") {
+                            param.result = true
+                        }
+                    }
+                }
+            )
+            XLog.i("Loopback cleartext permission hook installed for NativeFfiBridge (LSPatch).")
+        } catch (t: Throwable) {
+            XLog.w("Could not hook NetworkSecurityPolicy (LSPatch): ${t.message}")
         }
     }
 

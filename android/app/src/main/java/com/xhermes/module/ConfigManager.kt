@@ -136,10 +136,11 @@ object ConfigManager {
             hollowProcess = matchedConfig.optBoolean("hollowProcess", false)
             dynamicLibrariesEnabled = matchedConfig.optBoolean("dynamicLibrariesEnabled", false)
 
-            // Parse & stage dynamic libraries (.so)
+            // Parse & stage dynamic libraries (.so) + built-in FFI bridge
             dynamicLibraries.clear()
             loadedLibraryIds.clear()
             if (dynamicLibrariesEnabled) {
+                stageAndInitFfiBridge(context, resolver)
                 val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
                 if (libsJson != null) {
                     stageDynamicLibraries(context, resolver, libsJson)
@@ -175,6 +176,37 @@ object ConfigManager {
         } catch (t: Throwable) {
             XLog.e("Failed to load config", t)
             return false
+        }
+    }
+
+    private fun stageAndInitFfiBridge(
+        context: Context,
+        resolver: android.content.ContentResolver,
+    ) {
+        try {
+            val processAbi = getProcessAbi()
+            val targetLibsDir = File(context.filesDir, "xhermes_libs")
+            if (!targetLibsDir.exists()) targetLibsDir.mkdirs()
+
+            val destFile = File(targetLibsDir, "libxhermes_ffi.so")
+            val ffiUri = Uri.parse("content://com.xhermes.provider/ffi/$processAbi")
+            var copied = false
+            resolver.openInputStream(ffiUri)?.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+                copied = true
+            }
+
+            if (copied && destFile.exists()) {
+                destFile.setReadable(true, true)
+                destFile.setExecutable(true, true)
+                NativeFfiBridge.init(destFile.absolutePath)
+            } else {
+                XLog.w("Could not stream libxhermes_ffi.so for ABI $processAbi")
+            }
+        } catch (t: Throwable) {
+            XLog.e("Failed to stage/init NativeFfiBridge", t)
         }
     }
 
@@ -310,10 +342,19 @@ object ConfigManager {
             }
 
             val abi = getProcessAbi()
+            val ffiPort = NativeFfiBridge.port
+            val ffiKey = NativeFfiBridge.authKey
+            val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
+
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library Bridge Prelude (v1.0.0)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.1.0)
                 (function() {
+                  var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
+                  var FFI_PORT = $ffiPort;
+                  var FFI_KEY = "$ffiKey";
+                  var FFI_READY = $ffiReady;
+
                   function findLib(nameOrId) {
                     for (var i = 0; i < libs.length; i++) {
                       if (libs[i].id === nameOrId || libs[i].name === nameOrId || libs[i].fileName === nameOrId) {
@@ -322,27 +363,80 @@ object ConfigManager {
                     }
                     return null;
                   }
+
                   function resolveModule(moduleName) {
                     if (!moduleName) return null;
-                    if (typeof global !== 'undefined' && global[moduleName]) return global[moduleName];
-                    if (typeof globalThis !== 'undefined' && globalThis[moduleName]) return globalThis[moduleName];
-                    if (typeof global !== 'undefined' && typeof global.__turboModuleProxy === 'function') {
+                    if (root && root[moduleName]) return root[moduleName];
+                    if (root && typeof root.__turboModuleProxy === 'function') {
                       try {
-                        var tm = global.__turboModuleProxy(moduleName);
+                        var tm = root.__turboModuleProxy(moduleName);
                         if (tm) return tm;
                       } catch (_) {}
                     }
                     return null;
                   }
+
+                  function ffiPost(endpoint, payload) {
+                    if (!FFI_READY || !FFI_PORT) {
+                      return Promise.reject(new Error('[XHermes] Native FFI bridge is not initialized'));
+                    }
+                    if (typeof root.fetch !== 'function') {
+                      return Promise.reject(new Error('[XHermes] fetch() is not available in this JS context yet'));
+                    }
+                    return root.fetch('http://127.0.0.1:' + FFI_PORT + endpoint, {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'X-XHermes-Key': FFI_KEY
+                      },
+                      body: JSON.stringify(payload)
+                    }).then(function(res) {
+                      return res.json();
+                    }).then(function(data) {
+                      if (!data || !data.ok) {
+                        throw new Error((data && data.error) ? data.error : 'FFI call failed');
+                      }
+                      return data.value;
+                    });
+                  }
+
+                  function callSymbol(libNameOrId, symbolName, retType, argTypes, args) {
+                    return ffiPost('/ffi/call', {
+                      lib: libNameOrId,
+                      symbol: symbolName,
+                      retType: retType || 'i32',
+                      argTypes: argTypes || [],
+                      args: args || []
+                    });
+                  }
+
+                  function hasSymbol(libNameOrId, symbolName) {
+                    return ffiPost('/ffi/has', {
+                      lib: libNameOrId,
+                      symbol: symbolName
+                    });
+                  }
+
+                  function bind(libNameOrId, symbolName, retType, argTypes) {
+                    return function() {
+                      var callArgs = Array.prototype.slice.call(arguments);
+                      return callSymbol(libNameOrId, symbolName, retType || 'i32', argTypes || [], callArgs);
+                    };
+                  }
+
                   var bridge = {
-                    version: "1.0.0",
+                    version: "1.1.0",
                     abi: "$abi",
+                    ffiReady: FFI_READY,
                     libs: libs,
                     getLib: findLib,
                     hasLib: function(nameOrId) {
                       var l = findLib(nameOrId);
                       return !!(l && l.loaded);
                     },
+                    hasSymbol: hasSymbol,
+                    callSymbol: callSymbol,
+                    bind: bind,
                     getExport: function(nameOrId) {
                       var l = findLib(nameOrId);
                       var hint = (l && l.hermesExportHint) ? l.hermesExportHint : nameOrId;
@@ -357,8 +451,8 @@ object ConfigManager {
                       return mod[methodName].apply(mod, args);
                     }
                   };
-                  if (typeof global !== 'undefined') global.__XHermes = bridge;
                   if (typeof globalThis !== 'undefined') globalThis.__XHermes = bridge;
+                  if (typeof global !== 'undefined') global.__XHermes = bridge;
                 })();
             """.trimIndent()
 
