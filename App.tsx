@@ -20,6 +20,7 @@ import {
   Dimensions,
 } from 'react-native';
 import { CodeEditor } from './src/components/CodeEditor';
+import { NavIcon, NavTabKey } from './src/components/NavIcons';
 import { XhmpDeviceClient } from './src/remote/xhmpClient';
 import {
   AppVersionInfo,
@@ -41,13 +42,13 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 // ── MD3 Material You (Dark) Palette ──────────────────────────────────────────
 const C = {
-  // Backgrounds
-  bg:               '#0F0D13',
-  surfaceLowest:    '#1D1B20',
-  surface:          '#1D1B20',
-  surfaceContainer: '#211F26',
-  surfaceHigh:      '#2B2930',
-  surfaceBright:    '#3B383E',
+  // Backgrounds & Tonal Surfaces
+  bg:               '#110F15',
+  surfaceLowest:    '#15131A',
+  surface:          '#1B1921',
+  surfaceContainer: '#1D1A24',
+  surfaceHigh:      '#26232F',
+  surfaceBright:    '#332F3D',
   // Primary tonal
   primary:          '#D0BCFF',
   primaryDim:       '#B69DF8',
@@ -63,18 +64,19 @@ const C = {
   tertiaryContainer:'#633B48',
   // Text
   onBg:             '#E6E0E9',
-  onSurface:        '#E6E0E9',
-  onSurfaceVar:     '#CAC4D0',
+  onSurface:        '#ECE6F0',
+  onSurfaceVar:     '#B8B2C2',
   // Utility
-  outline:          '#938F99',
-  outlineVar:       '#49454F',
+  outline:          '#8E8899',
+  outlineVar:       '#363240',
   // Semantic
   success:          '#A8DAB5',
-  successContainer: '#1B5E20',
+  successContainer: '#174A24',
   error:            '#F2B8B5',
-  errorContainer:   '#8C1D18',
+  errorContainer:   '#6E1915',
   onError:          '#601410',
   warning:          '#FFD599',
+  warningContainer: '#4A3615',
   // Elevation overlay
   scrim:            '#000000',
 };
@@ -258,12 +260,14 @@ const Pill = ({
   disabled?: boolean;
 }) => (
   <TouchableOpacity
-    style={[s.pill, selected && s.pillSelected]}
+    style={[s.pill, selected && s.pillSelected, disabled && { opacity: 0.45 }]}
     onPress={onPress}
     disabled={disabled}
     activeOpacity={0.7}
   >
-    <Text style={[s.pillText, selected && s.pillTextSelected]}>{label}</Text>
+    <Text style={[s.pillText, selected && s.pillTextSelected]} numberOfLines={1}>
+      {selected ? `✓ ${label}` : label}
+    </Text>
   </TouchableOpacity>
 );
 
@@ -273,7 +277,7 @@ const Divider = () => <View style={s.divider} />;
 export default function App() {
   const [isActive, setIsActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
-  const [currentTab, setCurrentTab] = useState<'home' | 'apps' | 'modules' | 'scripts' | 'settings'>('home');
+  const [currentTab, setCurrentTab] = useState<NavTabKey>('home');
 
   // Data
   const [configs, setConfigs] = useState<PackageConfig[]>([]);
@@ -1141,6 +1145,17 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const selectedConfig = configs.find(c => c.id === selectedConfigId);
   const selectedScript = scripts.find(sc => sc.id === selectedScriptId);
   const activeHookCount = configs.filter(c => c.enabled).length;
+  const activeBundleCount = bundles.filter(b => b.enabled).length;
+  const topBarTitle =
+    currentTab === 'home'
+      ? 'XHermes'
+      : currentTab === 'apps'
+        ? 'Uygulamalar'
+        : currentTab === 'modules'
+          ? 'Modüller'
+          : currentTab === 'scripts'
+            ? 'Scriptler'
+            : 'Ayarlar';
 
   // ── Render ──────────────────────────────────────────────────────────────────
   if (loading && configs.length === 0) {
@@ -1166,13 +1181,40 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
         {/* ── Content ────────────────────────────────────────────────── */}
         <View style={{ flex: 1 }}>
-          <View style={{ height: ADAPTIVE_TOP_OFFSET + uiOffset }} />
+          {/* ── MD3 Top App Bar ──────────────────────────────────────── */}
+          <View style={[s.topBar, { paddingTop: Math.max(12, (Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 8) + 8 + uiOffset) }]}>
+            <View style={s.topBarLeft}>
+              <Text style={s.topBarTitle} numberOfLines={1}>{topBarTitle}</Text>
+              {currentTab === 'home' && (
+                <View style={s.versionChip}>
+                  <Text style={s.versionChipText}>v{appVersion.versionName}</Text>
+                </View>
+              )}
+            </View>
+            <View style={s.topBarRight}>
+              {remoteState === 'connected' && (
+                <TouchableOpacity
+                  style={s.topRemotePill}
+                  onPress={() => setCurrentTab('settings')}
+                  activeOpacity={0.7}>
+                  <View style={[s.topDot, { backgroundColor: C.primary }]} />
+                  <Text style={s.topRemoteText}>WS</Text>
+                </TouchableOpacity>
+              )}
+              <View style={[s.topStatusPill, { backgroundColor: isActive ? C.successContainer : C.errorContainer }]}>
+                <View style={[s.topDot, { backgroundColor: isActive ? C.success : C.error }]} />
+                <Text style={[s.topStatusText, { color: isActive ? C.success : C.error }]}>
+                  {isActive ? 'Aktif' : 'Pasif'}
+                </Text>
+              </View>
+            </View>
+          </View>
 
           {/* ═══════════ HOME TAB ═══════════ */}
           {currentTab === 'home' && (
             <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
               {/* Hero status card */}
-              <View style={[s.heroCard, { borderColor: isActive ? C.successContainer : C.errorContainer }]}>
+              <View style={[s.heroCard, { borderColor: isActive ? 'rgba(168,218,181,0.32)' : 'rgba(242,184,181,0.28)' }]}>
                 <View style={s.heroTop}>
                   <View style={s.heroIconWrap}>
                     <Animated.View style={[
@@ -1182,17 +1224,21 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     <View style={[s.heroDot, { backgroundColor: isActive ? C.success : C.error }]} />
                   </View>
                   <View style={s.heroTextWrap}>
-                    <Text style={s.heroTitle}>XHermes</Text>
-                    <Text style={s.heroVersion}>v{appVersion.versionName} · libxposed API 101</Text>
+                    <Text style={s.heroTitle}>
+                      {isActive ? 'Modül Çalışıyor' : 'Modül Pasif'}
+                    </Text>
+                    <Text style={s.heroVersion} numberOfLines={1}>
+                      {moduleStatus.frameworkInfo || 'libxposed API 101'} · {deviceAbi}
+                    </Text>
                   </View>
                 </View>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <View style={s.heroActionsRow}>
                   <View style={[s.statusBadge, { backgroundColor: isActive ? C.successContainer : C.errorContainer }]}>
                     <Text style={[s.statusBadgeText, { color: isActive ? C.success : C.error }]}>
                       {isActive
                         ? moduleStatus.method === 'self-scope'
-                          ? 'Aktif (Self-Scope)'
-                          : 'Aktif (Fallback)'
+                          ? 'Self-Scope Doğrulandı'
+                          : 'Fallback Aktif'
                         : 'Framework Pasif'}
                     </Text>
                   </View>
@@ -1202,25 +1248,29 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 </View>
                 {!isActive && (
                   <Text style={s.heroHint}>
-                    Modülün çalışması için LSPosed/LSPatch Manager'da XHermes etkinleştirilmelidir.
+                    Modülün çalışması için Vector / LSPosed / LSPatch yöneticisinde XHermes etkinleştirilmelidir.
                   </Text>
                 )}
               </View>
 
-              {/* Stats row */}
+              {/* Stats row (4 compact MD3 tonal tiles) */}
               <View style={s.statsRow}>
-                <View style={s.statCard}>
+                <TouchableOpacity style={s.statCard} onPress={() => setCurrentTab('apps')} activeOpacity={0.75}>
                   <Text style={s.statValue}>{configs.length}</Text>
-                  <Text style={s.statLabel}>Uygulama</Text>
-                </View>
-                <View style={s.statCard}>
+                  <Text style={s.statLabel} numberOfLines={1}>Uygulama</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.statCard} onPress={() => setCurrentTab('apps')} activeOpacity={0.75}>
                   <Text style={[s.statValue, { color: C.success }]}>{activeHookCount}</Text>
-                  <Text style={s.statLabel}>Aktif Kanca</Text>
-                </View>
-                <View style={s.statCard}>
+                  <Text style={s.statLabel} numberOfLines={1}>Aktif</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.statCard} onPress={() => setCurrentTab('modules')} activeOpacity={0.75}>
+                  <Text style={[s.statValue, { color: C.tertiary }]}>{bundles.length}</Text>
+                  <Text style={s.statLabel} numberOfLines={1}>Modül</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.statCard} onPress={() => setCurrentTab('scripts')} activeOpacity={0.75}>
                   <Text style={s.statValue}>{scripts.length}</Text>
-                  <Text style={s.statLabel}>Script</Text>
-                </View>
+                  <Text style={s.statLabel} numberOfLines={1}>Script</Text>
+                </TouchableOpacity>
               </View>
 
               {/* Quick guide */}
@@ -1229,34 +1279,53 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <View style={s.guideStep}>
                   <View style={s.guideNum}><Text style={s.guideNumText}>1</Text></View>
                   <Text style={s.guideText}>
-                    <Text style={s.bold}>Uygulamalar</Text> sekmesinden hedef uygulamayı seçin veya paket adını girin.
+                    <Text style={s.bold}>Uygulamalar</Text> sekmesinden hedef uygulamayı seçin veya <Text style={s.bold}>Modüller</Text> sekmesinden hazır <Text style={s.bold}>.xhermes</Text> paketi kurun.
                   </Text>
                 </View>
                 <View style={s.guideStep}>
                   <View style={s.guideNum}><Text style={s.guideNumText}>2</Text></View>
                   <Text style={s.guideText}>
-                    <Text style={s.bold}>Scriptler</Text> sekmesinde enjekte edilecek JS kodlarını oluşturun.
+                    <Text style={s.bold}>Scriptler</Text> sekmesinde JS betiklerini ve <Text style={s.bold}>.so</Text> kütüphanelerini yönetin.
                   </Text>
                 </View>
-                <View style={s.guideStep}>
+                <View style={[s.guideStep, { marginBottom: 0 }]}>
                   <View style={s.guideNum}><Text style={s.guideNumText}>3</Text></View>
                   <Text style={s.guideText}>
-                    LSPosed Manager'da hedef uygulamayı XHermes kapsamına ekleyin ve yeniden başlatın.
+                    Vector / LSPosed yöneticisinde hedef uygulamayı XHermes kapsamına ekleyip yeniden başlatın.
                   </Text>
                 </View>
               </View>
 
-              {/* Active hooks list */}
-              {activeHookCount > 0 && (
+              {/* Active hooks & modules list */}
+              {(activeHookCount > 0 || activeBundleCount > 0) && (
                 <View style={s.card}>
-                  <Text style={s.cardTitle}>Aktif Kancalar</Text>
-                  {configs.filter(c => c.enabled).map(c => (
-                    <View key={c.id} style={s.hookItem}>
+                  <Text style={s.cardTitle}>Aktif Hedefler & Modüller</Text>
+                  {configs.filter(c => c.enabled).map((c, idx, arr) => (
+                    <View
+                      key={c.id}
+                      style={[
+                        s.hookItem,
+                        idx === arr.length - 1 && activeBundleCount === 0 && { borderBottomWidth: 0, paddingBottom: 2 },
+                      ]}>
                       <View style={s.hookDot} />
-                      <Text style={s.hookText}>{c.targetPackage}</Text>
+                      <Text style={s.hookText} numberOfLines={1} ellipsizeMode="middle">{c.targetPackage}</Text>
                       {c.injectWebView && (
                         <View style={s.hookBadge}><Text style={s.hookBadgeText}>WebView</Text></View>
                       )}
+                    </View>
+                  ))}
+                  {bundles.filter(b => b.enabled).map((b, idx, arr) => (
+                    <View
+                      key={b.id}
+                      style={[
+                        s.hookItem,
+                        idx === arr.length - 1 && { borderBottomWidth: 0, paddingBottom: 2 },
+                      ]}>
+                      <View style={[s.hookDot, { backgroundColor: C.tertiary }]} />
+                      <Text style={s.hookText} numberOfLines={1} ellipsizeMode="middle">{b.name} ({b.targetPackage})</Text>
+                      <View style={[s.hookBadge, { backgroundColor: C.primaryContainer }]}>
+                        <Text style={[s.hookBadgeText, { color: C.onPrimaryContainer }]}>Modül</Text>
+                      </View>
                     </View>
                   ))}
                 </View>
@@ -1270,13 +1339,22 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               {/* Search & Add */}
               <View style={s.card}>
                 <Text style={s.cardTitle}>Uygulama Ekle</Text>
-                <TextInput
-                  style={s.input}
-                  placeholder="Uygulama veya paket adı ara…"
-                  placeholderTextColor={C.outline}
-                  value={searchQuery}
-                  onChangeText={setSearchQuery}
-                />
+                <View style={s.searchBarWrap}>
+                  <TextInput
+                    style={s.searchBarInput}
+                    placeholder="Uygulama veya paket adı ara…"
+                    placeholderTextColor={C.outline}
+                    value={searchQuery}
+                    onChangeText={setSearchQuery}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  {searchQuery.length > 0 && (
+                    <TouchableOpacity onPress={() => setSearchQuery('')} style={s.searchClearBtn}>
+                      <Text style={s.searchClearText}>✕</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
 
                 <TouchableOpacity style={s.filterRow} onPress={() => setFilterRNOnly(!filterRNOnly)} activeOpacity={0.7}>
                   <Text style={s.filterText}>Sadece React Native uygulamalar</Text>
@@ -1289,7 +1367,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 </TouchableOpacity>
 
                 <View style={s.appListContainer}>
-                  <ScrollView style={s.appListScroll} nestedScrollEnabled>
+                  <ScrollView style={s.appListScroll} nestedScrollEnabled keyboardShouldPersistTaps="handled">
                     {installedApps
                       .filter(app => {
                         const q = searchQuery.toLowerCase();
@@ -1473,7 +1551,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   <View>
                     <SettingRow
                       title="Dynamic Library Injection (.so)"
-                      description="Seçili native .so kütüphanelerini hedef sürece yükler ve Hermes global.__XHermes köprüsüne bağlar."
+                      description="Seçili native .so kütüphanelerini hedef sürece yükler ve Hermes globalThis.__XHermes köprüsüne bağlar."
                       value={selectedConfig.dynamicLibrariesEnabled || false}
                       onToggle={(val) => updateConfigField('dynamicLibrariesEnabled', val)}
                     />
@@ -1529,59 +1607,66 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 </View>
               ) : (
                 bundles.map(b => (
-                  <View key={b.id} style={s.card}>
+                  <View key={b.id} style={[s.card, b.enabled && { borderColor: 'rgba(208,188,255,0.28)' }]}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <View style={{ flex: 1, marginRight: 10 }}>
-                        <Text style={s.cardTitle}>{b.name}</Text>
-                        <Text style={{ color: C.primary, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
-                          v{b.version}{b.author ? ` • ${b.author}` : ''} • {b.targetPackage}
+                      <View style={{ flex: 1, marginRight: 12 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <View style={[s.pkgDot, { marginRight: 0, backgroundColor: b.enabled ? C.success : C.outlineVar }]} />
+                          <Text style={[s.cardTitle, { marginBottom: 0, flexShrink: 1 }]} numberOfLines={1}>{b.name}</Text>
+                        </View>
+                        <Text style={{ color: C.primary, fontSize: 11, fontWeight: '600', marginTop: 4 }} numberOfLines={1}>
+                          v{b.version}{b.author ? ` · ${b.author}` : ''}
+                        </Text>
+                        <Text style={{ color: C.onSurfaceVar, fontSize: 11, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', marginTop: 2 }} numberOfLines={1} ellipsizeMode="middle">
+                          {b.targetPackage}
                         </Text>
                       </View>
                       <Switch
                         value={b.enabled}
                         onValueChange={(val) => handleToggleBundle(b.id, val)}
-                        trackColor={{ false: C.surfaceBright, true: C.primaryContainer }}
+                        trackColor={{ false: C.outlineVar, true: C.primaryContainer }}
                         thumbColor={b.enabled ? C.primary : C.outline}
                       />
                     </View>
                     {!!b.description && (
-                      <Text style={[s.cardDesc, { marginTop: 8, marginBottom: 6 }]}>{b.description}</Text>
+                      <Text style={[s.cardDesc, { marginTop: 10, marginBottom: 6 }]}>{b.description}</Text>
                     )}
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
                       {!!b.preScript && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.primaryContainer }}>
-                          <Text style={{ color: C.onPrimaryContainer, fontSize: 11, fontWeight: '600' }}>Pre-Script</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
+                          <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>Pre-Script</Text>
                         </View>
                       )}
                       {!!b.postScript && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.primaryContainer }}>
-                          <Text style={{ color: C.onPrimaryContainer, fontSize: 11, fontWeight: '600' }}>Post-Script</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
+                          <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>Post-Script</Text>
                         </View>
                       )}
                       {b.libraries.length > 0 && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.successContainer }}>
-                          <Text style={{ color: C.success, fontSize: 11, fontWeight: '600' }}>{b.libraries.length} .so</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.successContainer }]}>
+                          <Text style={[s.metaChipText, { color: C.success }]}>{b.libraries.length} .so</Text>
                         </View>
                       )}
                       {b.settings?.blockOriginalBundle && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
-                          <Text style={{ color: C.warning, fontSize: 11, fontWeight: '600' }}>Block</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.warningContainer }]}>
+                          <Text style={[s.metaChipText, { color: C.warning }]}>Block</Text>
                         </View>
                       )}
                       {b.settings?.injectWebView && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
-                          <Text style={{ color: C.onSurface, fontSize: 11, fontWeight: '600' }}>WebView</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.surfaceHigh }]}>
+                          <Text style={[s.metaChipText, { color: C.onSurface }]}>WebView</Text>
                         </View>
                       )}
                       {b.settings?.hollowProcess && (
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
-                          <Text style={{ color: C.tertiary, fontSize: 11, fontWeight: '600' }}>Hollow</Text>
+                        <View style={[s.metaChip, { backgroundColor: C.tertiaryContainer }]}>
+                          <Text style={[s.metaChipText, { color: C.tertiary }]}>Hollow</Text>
                         </View>
                       )}
                     </View>
                     <TouchableOpacity
-                      style={[s.btnDanger, { marginTop: 12 }]}
-                      onPress={() => handleDeleteBundle(b)}>
+                      style={[s.btnDangerCompact, { marginTop: 12 }]}
+                      onPress={() => handleDeleteBundle(b)}
+                      activeOpacity={0.75}>
                       <Text style={s.btnDangerText}>Modülü Kaldır</Text>
                     </TouchableOpacity>
                   </View>
@@ -1769,14 +1854,17 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   <View
                     style={{
                       backgroundColor: C.surface,
-                      borderTopLeftRadius: 20,
-                      borderTopRightRadius: 20,
-                      padding: 16,
-                      maxHeight: '80%',
+                      borderTopLeftRadius: 28,
+                      borderTopRightRadius: 28,
+                      paddingHorizontal: 16,
+                      paddingTop: 10,
+                      paddingBottom: 18,
+                      maxHeight: '82%',
                       borderTopWidth: 1,
                       borderColor: C.outlineVar,
                     }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                    <View style={s.sheetHandle} />
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                       <View style={{ flex: 1, marginRight: 8 }}>
                         <Text style={{ color: C.primary, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
                           {symbolsModalLib?.name} — Export Semboller
@@ -1816,7 +1904,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     )}
 
                     {symbolsData && !symbolsLoading && (
-                      <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator>
+                      <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator>
                         {(() => {
                           const q = symbolsSearch.trim().toLowerCase();
                           const fns = symbolsData.functions.filter(n => !q || n.toLowerCase().includes(q));
@@ -1894,29 +1982,45 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
               {/* Remote Server (XHMP v1) */}
               <View style={s.card}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <Text style={s.cardTitle}>Uzak Bağlantı (XHMP v1)</Text>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '700',
-                      color:
-                        remoteState === 'connected'
-                          ? C.success
-                          : remoteState === 'connecting'
-                            ? C.warning
-                            : remoteState === 'error'
-                              ? C.error
-                              : C.outline,
-                    }}>
-                    {remoteState === 'connected'
-                      ? '● Bağlı'
-                      : remoteState === 'connecting'
-                        ? '● Bağlanıyor...'
-                        : remoteState === 'error'
-                          ? '● Hata'
-                          : '○ Bağlı Değil'}
-                  </Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <Text style={[s.cardTitle, { marginBottom: 0 }]}>Uzak Bağlantı</Text>
+                  <View
+                    style={[
+                      s.metaChip,
+                      {
+                        backgroundColor:
+                          remoteState === 'connected'
+                            ? C.successContainer
+                            : remoteState === 'connecting'
+                              ? C.warningContainer
+                              : remoteState === 'error'
+                                ? C.errorContainer
+                                : C.surfaceHigh,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        s.metaChipText,
+                        {
+                          color:
+                            remoteState === 'connected'
+                              ? C.success
+                              : remoteState === 'connecting'
+                                ? C.warning
+                                : remoteState === 'error'
+                                  ? C.error
+                                  : C.outline,
+                        },
+                      ]}>
+                      {remoteState === 'connected'
+                        ? '● Bağlı'
+                        : remoteState === 'connecting'
+                          ? '● Bağlanıyor…'
+                          : remoteState === 'error'
+                            ? '● Hata'
+                            : '○ Bağlı Değil'}
+                    </Text>
+                  </View>
                 </View>
                 <Text style={s.cardDesc}>
                   XHermes-Remote-Server ve XHermes-VSCode uzantısı ile çift yönlü betik ve ayar senkronizasyonu.
@@ -1983,7 +2087,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 101)'}</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Algılama Yöntemi</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? 'Vector Self-Scope (Birincil)' : moduleStatus.method}</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Protokol</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
-                <View style={s.aboutRow}><Text style={s.aboutLabel}>Modül Durumu</Text><Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? 'Aktif' : 'Pasif'}</Text></View>
+                <View style={[s.aboutRow, { borderBottomWidth: 0, paddingBottom: 2 }]}><Text style={s.aboutLabel}>Modül Durumu</Text><Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? 'Aktif' : 'Pasif'}</Text></View>
               </View>
 
               {/* Danger zone */}
@@ -2000,27 +2104,39 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           )}
         </View>
 
-        {/* ── Bottom Navigation Bar ──────────────────────────────────── */}
+        {/* ── MD3 Navigation Bar ─────────────────────────────────────── */}
         <View style={s.bottomNav}>
           {([
-            { key: 'home', label: 'Ana Sayfa', icon: ICONS.home },
-            { key: 'apps', label: 'Uygulamalar', icon: ICONS.apps },
-            { key: 'modules', label: 'Modüller', icon: ICONS.modules },
-            { key: 'scripts', label: 'Scriptler', icon: ICONS.code },
-            { key: 'settings', label: 'Ayarlar', icon: ICONS.settings },
-          ] as const).map(tab => {
+            { key: 'home', label: 'Ana Sayfa' },
+            { key: 'apps', label: 'Uygulamalar' },
+            { key: 'modules', label: 'Modüller' },
+            { key: 'scripts', label: 'Scriptler' },
+            { key: 'settings', label: 'Ayarlar' },
+          ] as { key: NavTabKey; label: string }[]).map(tab => {
             const active = currentTab === tab.key;
             return (
               <TouchableOpacity
                 key={tab.key}
                 style={s.navItem}
                 onPress={() => setCurrentTab(tab.key)}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
               >
-                <View style={[s.navIconWrap, active && s.navIconWrapActive]}>
-                  <Text style={[s.navIcon, active && s.navIconActive]}>{tab.icon}</Text>
+                <View style={[s.navIndicator, active && s.navIndicatorActive]}>
+                  <NavIcon
+                    name={tab.key}
+                    active={active}
+                    color={active ? C.onPrimaryContainer : C.onSurfaceVar}
+                  />
                 </View>
-                <Text style={[s.navLabel, active && s.navLabelActive]}>{tab.label}</Text>
+                <Text
+                  style={[s.navLabel, active && s.navLabelActive]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.82}
+                  allowFontScaling={false}
+                >
+                  {tab.label}
+                </Text>
               </TouchableOpacity>
             );
           })}
@@ -2050,8 +2166,83 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
   scroll: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
     paddingBottom: 24,
+  },
+
+  // ─ MD3 Top App Bar ─
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingBottom: 12,
+    backgroundColor: C.bg,
+    borderBottomWidth: 1,
+    borderBottomColor: C.outlineVar,
+  },
+  topBarLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    marginRight: 10,
+  },
+  topBarTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: C.onSurface,
+    letterSpacing: -0.3,
+  },
+  versionChip: {
+    backgroundColor: C.surfaceHigh,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: C.outlineVar,
+  },
+  versionChipText: {
+    color: C.primary,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  topBarRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  topStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  topStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  topRemotePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: C.primaryContainer,
+  },
+  topRemoteText: {
+    color: C.onPrimaryContainer,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  topDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
 
   // ─ Toast ─
@@ -2111,26 +2302,33 @@ const s = StyleSheet.create({
     flex: 1,
   },
   heroTitle: {
-    fontSize: 28,
+    fontSize: 21,
     fontWeight: '700',
     color: C.onSurface,
-    letterSpacing: -0.5,
+    letterSpacing: -0.3,
   },
   heroVersion: {
-    fontSize: 13,
+    fontSize: 12,
     color: C.onSurfaceVar,
     marginTop: 2,
   },
+  heroActionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   statusBadge: {
     alignSelf: 'flex-start',
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 20,
+    borderRadius: 999,
   },
   statusBadgeText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
   },
   heroHint: {
     fontSize: 12,
@@ -2148,22 +2346,23 @@ const s = StyleSheet.create({
   statCard: {
     flex: 1,
     backgroundColor: C.surfaceContainer,
-    borderRadius: 16,
-    paddingVertical: 16,
+    borderRadius: 18,
+    paddingVertical: 14,
+    paddingHorizontal: 6,
     alignItems: 'center',
     borderWidth: 1,
     borderColor: C.outlineVar,
   },
   statValue: {
-    fontSize: 26,
+    fontSize: 22,
     fontWeight: '700',
     color: C.primary,
   },
   statLabel: {
     fontSize: 11,
     color: C.onSurfaceVar,
-    marginTop: 4,
-    fontWeight: '500',
+    marginTop: 3,
+    fontWeight: '600',
   },
 
   // ─ Card ─
@@ -2255,16 +2454,64 @@ const s = StyleSheet.create({
     fontWeight: '700',
   },
 
-  // ─ Input ─
+  // ─ Input & MD3 Search Bar ─
   input: {
     backgroundColor: C.surfaceLowest,
     borderColor: C.outlineVar,
     borderWidth: 1,
     borderRadius: 14,
     color: C.onSurface,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     fontSize: 14,
+    marginBottom: 12,
+  },
+  searchBarWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: C.surfaceHigh,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: C.outlineVar,
+    paddingLeft: 16,
+    paddingRight: 8,
+    marginBottom: 12,
+  },
+  searchBarInput: {
+    flex: 1,
+    color: C.onSurface,
+    fontSize: 14,
+    paddingVertical: 10,
+  },
+  searchClearBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: C.surfaceBright,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchClearText: {
+    color: C.onSurfaceVar,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  metaChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  metaChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: C.outline,
+    opacity: 0.45,
+    alignSelf: 'center',
     marginBottom: 12,
   },
 
@@ -2332,30 +2579,39 @@ const s = StyleSheet.create({
     alignItems: 'center',
   },
 
-  // ─ Buttons ─
+  // ─ MD3 Stadium Buttons ─
   btnPrimary: {
     backgroundColor: C.primaryContainer,
-    borderRadius: 14,
+    borderRadius: 999,
     paddingHorizontal: 22,
-    paddingVertical: 14,
+    paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
   btnPrimaryText: {
-    color: C.primary,
+    color: C.onPrimaryContainer,
     fontSize: 14,
     fontWeight: '700',
+    letterSpacing: 0.1,
   },
   btnDanger: {
     backgroundColor: C.errorContainer,
-    borderRadius: 14,
-    paddingVertical: 16,
+    borderRadius: 999,
+    paddingVertical: 13,
+    paddingHorizontal: 20,
     alignItems: 'center',
     marginTop: 14,
   },
+  btnDangerCompact: {
+    backgroundColor: C.errorContainer,
+    borderRadius: 999,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+  },
   btnDangerText: {
     color: C.error,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
 
@@ -2434,13 +2690,14 @@ const s = StyleSheet.create({
     marginVertical: 12,
   },
 
-  // ─ Pill ─
+  // ─ Pill (MD3 Filter Chip) ─
   pill: {
     borderColor: C.outlineVar,
     borderWidth: 1,
-    borderRadius: 100,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: C.surfaceLowest,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     marginRight: 8,
     marginBottom: 4,
   },
@@ -2454,7 +2711,7 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
   pillTextSelected: {
-    color: C.primary,
+    color: C.onPrimaryContainer,
     fontWeight: '700',
   },
 
@@ -2525,13 +2782,16 @@ const s = StyleSheet.create({
     borderBottomColor: C.outlineVar,
   },
   aboutLabel: {
-    fontSize: 14,
+    fontSize: 13,
     color: C.onSurfaceVar,
+    marginRight: 12,
   },
   aboutValue: {
-    fontSize: 14,
+    fontSize: 13,
     color: C.onSurface,
     fontWeight: '600',
+    flexShrink: 1,
+    textAlign: 'right',
   },
 
   // ─ Offset ─
@@ -2543,19 +2803,19 @@ const s = StyleSheet.create({
   offsetBtn: {
     flex: 1,
     backgroundColor: C.primaryContainer,
-    borderRadius: 14,
-    paddingVertical: 14,
+    borderRadius: 999,
+    paddingVertical: 12,
     alignItems: 'center',
   },
   offsetBtnText: {
-    color: C.primary,
+    color: C.onPrimaryContainer,
     fontSize: 13,
     fontWeight: '700',
   },
 
   refreshBtn: {
-    backgroundColor: C.surfaceBright,
-    borderRadius: 16,
+    backgroundColor: C.surfaceHigh,
+    borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderWidth: 1,
@@ -2567,53 +2827,45 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // ─ Floating Bottom Nav Bar ─
+  // ─ MD3 Docked Navigation Bar ─
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: C.surfaceContainer,
-    borderRadius: 24,
-    marginHorizontal: 16,
-    marginBottom: Platform.OS === 'ios' ? 24 : 14,
-    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: C.outlineVar,
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'ios' ? 22 : 10,
     paddingHorizontal: 4,
-    borderWidth: 1,
-    borderColor: C.outlineVar,
-    shadowColor: C.scrim,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
-    elevation: 6,
   },
   navItem: {
     flex: 1,
     alignItems: 'center',
-    paddingVertical: 4,
+    justifyContent: 'center',
+    paddingVertical: 2,
+    paddingHorizontal: 2,
   },
-  navIconWrap: {
-    width: 56,
-    height: 32,
-    borderRadius: 16,
+  navIndicator: {
+    width: 54,
+    height: 30,
+    borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 4,
   },
-  navIconWrapActive: {
-    backgroundColor: C.secondaryContainer,
-  },
-  navIcon: {
-    fontSize: 18,
-    color: C.onSurfaceVar,
-  },
-  navIconActive: {
-    color: C.onSecondaryContainer,
+  navIndicatorActive: {
+    backgroundColor: C.primaryContainer,
+    borderWidth: 1,
+    borderColor: 'rgba(208, 188, 255, 0.22)',
   },
   navLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '500',
     color: C.onSurfaceVar,
+    letterSpacing: -0.1,
+    textAlign: 'center',
   },
   navLabelActive: {
-    color: C.onSecondaryContainer,
+    color: C.primary,
     fontWeight: '700',
   },
 
