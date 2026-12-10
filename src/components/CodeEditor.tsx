@@ -48,17 +48,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 }) => {
   const [selection, setSelection] = useState({ start: value.length, end: value.length });
   const [fullscreen, setFullscreen] = useState(false);
+  const [userHighlightPref, setUserHighlightPref] = useState(true);
   const [history, setHistory] = useState<string[]>([value]);
   const [historyIdx, setHistoryIdx] = useState(0);
   const inputRef = useRef<TextInput>(null);
 
   const isLargeFile = value.length > HIGHLIGHT_CHAR_LIMIT;
   const tokens = useMemo(() => {
-    if (isLargeFile) return [];
+    if (isLargeFile || !userHighlightPref) return [];
     const parsed = tokenizeJavaScript(value);
     return parsed.length <= HIGHLIGHT_TOKEN_LIMIT ? parsed : [];
-  }, [value, isLargeFile]);
-  const highlightEnabled = !isLargeFile && (value.length === 0 || tokens.length > 0);
+  }, [value, isLargeFile, userHighlightPref]);
+  const highlightEnabled = userHighlightPref && !isLargeFile && (value.length === 0 || tokens.length > 0);
   const lineCount = useMemo(() => {
     let count = 1;
     for (let i = 0; i < value.length; i++) {
@@ -124,6 +125,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             </Text>
           </View>
           <View style={styles.actionRow}>
+            {!isLargeFile && (
+              <TouchableOpacity
+                onPress={() => setUserHighlightPref((v) => !v)}
+                style={[styles.iconBtn, userHighlightPref && styles.iconBtnActive]}>
+                <Text style={styles.iconBtnText}>{userHighlightPref ? 'Renk' : 'Düz'}</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               onPress={handleUndo}
               disabled={historyIdx <= 0}
@@ -215,6 +223,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                   autoCorrect={false}
                   spellCheck={false}
                   textAlignVertical="top"
+                  underlineColorAndroid="transparent"
                   selectionColor="#D0BCFF"
                   cursorColor="#D0BCFF"
                   allowFontScaling={false}
@@ -325,6 +334,9 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: '#2B2930',
   },
+  iconBtnActive: {
+    backgroundColor: '#4F378B',
+  },
   iconBtnDisabled: {
     opacity: 0.35,
   },
@@ -406,6 +418,7 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE,
     lineHeight: LINE_HEIGHT,
     color: 'transparent',
+    backgroundColor: 'transparent',
     includeFontPadding: false,
   },
   largeBanner: {

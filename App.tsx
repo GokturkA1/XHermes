@@ -126,9 +126,9 @@ const DEFAULT_SCRIPTS: SavedScript[] = [
     name: 'Fetch Spy (API İzleyici)',
     code: `// Ağ isteklerini (fetch) konsola yazdıran şablon
 (function() {
-  const originalFetch = global.fetch;
+  const originalFetch = globalThis.fetch;
   if (originalFetch) {
-    global.fetch = function(input, init) {
+    globalThis.fetch = function(input, init) {
       const url = typeof input === 'string' ? input : (input && input.url) ? input.url : 'Bilinmeyen URL';
       const method = (init && init.method) ? init.method : 'GET';
       console.log(\`[XHermes-Pre][Fetch] İstek: [\${method}] \${url}\`);
@@ -154,8 +154,8 @@ const DEFAULT_SCRIPTS: SavedScript[] = [
     name: 'Global Bayrak Tanımla',
     code: `// Orijinal kod çalıştıktan sonra global değişkenler atama şablonu
 (function() {
-  global.__XHERMES_INJECTED__ = true;
-  global.__XHERMES_VERSION__ = "1.0.0";
+  globalThis.__XHERMES_INJECTED__ = true;
+  globalThis.__XHERMES_VERSION__ = "1.2.1";
   console.log("[+] XHermes: Ardıl modül yüklendi ve global değişkenler tanımlandı.");
 })();
 `,
@@ -1371,6 +1371,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <View style={s.card}>
                   <Text style={s.cardTitle}>Düzenle: {selectedScript.name}</Text>
                   <CodeEditor
+                    key={selectedScript.id}
                     value={selectedScript.code}
                     onChangeText={(val) => handleUpdateScript(selectedScript.id, val)}
                     minHeight={260}

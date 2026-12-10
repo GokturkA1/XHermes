@@ -15,15 +15,15 @@ export interface HighlightToken {
 }
 
 export const TOKEN_COLORS: Record<TokenType, string> = {
-  comment: '#7A7585',
-  string: '#A8DAB5',
-  number: '#FFB870',
-  keyword: '#D0BCFF',
-  builtin: '#7FD4FF',
-  function: '#82B1FF',
-  property: '#EFB8C8',
-  operator: '#CAC4D0',
-  plain: '#E6E0E9',
+  comment: '#A39EB5',
+  string: '#98F5B1',
+  number: '#FFCB8B',
+  keyword: '#E0C3FF',
+  builtin: '#7CE0FF',
+  function: '#8AC4FF',
+  property: '#FFB4C8',
+  operator: '#E5DFEC',
+  plain: '#F5F0FA',
 };
 
 const KEYWORDS = new Set([

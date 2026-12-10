@@ -82,8 +82,8 @@ android {
         applicationId "com.xhermes"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 120
-        versionName "1.2.0"
+        versionCode 121
+        versionName "1.2.1"
     }
     signingConfigs {
         debug {
