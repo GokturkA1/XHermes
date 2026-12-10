@@ -515,11 +515,15 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   }, []);
 
   useEffect(() => {
-    if (remoteSettings.enabled && remoteSettings.serverUrl.trim() && remoteSettings.token.trim()) {
-      xhmpClientRef.current?.connect(remoteSettings);
-    } else {
+    if (!remoteSettings.enabled || !remoteSettings.serverUrl.trim() || !remoteSettings.token.trim()) {
       xhmpClientRef.current?.disconnect();
+      return;
     }
+    // Debounce connection attempts while user is typing URL/token
+    const timer = setTimeout(() => {
+      xhmpClientRef.current?.connect(remoteSettings);
+    }, 800);
+    return () => clearTimeout(timer);
   }, [remoteSettings.enabled, remoteSettings.serverUrl, remoteSettings.token, remoteSettings.deviceName]);
 
   const handleResetHookStatus = async (silent = false) => {

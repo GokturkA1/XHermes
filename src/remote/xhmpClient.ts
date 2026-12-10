@@ -56,6 +56,10 @@ export class XhmpDeviceClient {
     }
 
     const wsUrl = this.normalizeDeviceWsUrl(settings.serverUrl.trim());
+    if (!wsUrl) {
+      this.setState('error', 'Geçersiz sunucu adresi (örn: ws://192.168.1.100:8787)');
+      return;
+    }
     this.setState('connecting', null);
 
     try {
@@ -321,16 +325,38 @@ export class XhmpDeviceClient {
     this.onStateChange(next, this.lastError);
   }
 
-  private normalizeDeviceWsUrl(input: string): string {
-    let url = input;
+  private normalizeDeviceWsUrl(input: string): string | null {
+    let url = input.trim();
+    if (!url) return null;
+
     if (url.startsWith('http://')) url = 'ws://' + url.slice(7);
     else if (url.startsWith('https://')) url = 'wss://' + url.slice(8);
-    else if (!url.startsWith('ws://') && !url.startsWith('wss://')) url = 'ws://' + url;
+    else if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+      if (url.includes('://')) return null;
+      url = 'ws://' + url;
+    }
 
     url = url.replace(/\/+$/, '');
-    if (!url.endsWith('/ws/device') && !url.endsWith('/ws')) {
-      url += '/ws/device';
+
+    // Strictly validate scheme, non-empty host, optional port (1..65535), and optional path
+    // Prevents OkHttp IllegalArgumentException ("Invalid URL host") on Android native thread
+    const match = url.match(/^(wss?):\/\/(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)(?::(\d{1,5}))?(\/[^\s]*)?$/);
+    if (!match) return null;
+
+    const [, scheme, host, portStr, rawPath] = match;
+    if (!host || host === 'ws' || host === 'wss' || host === 'http' || host === 'https') {
+      return null;
     }
-    return url;
+    if (portStr) {
+      const port = Number(portStr);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    }
+
+    let pathPart = (rawPath || '').replace(/\/+$/, '');
+    if (!pathPart.endsWith('/ws/device') && !pathPart.endsWith('/ws')) {
+      pathPart += '/ws/device';
+    }
+
+    return `${scheme}://${host}${portStr ? `:${portStr}` : ''}${pathPart}`;
   }
 }
