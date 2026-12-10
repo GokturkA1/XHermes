@@ -332,6 +332,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const installedAppsRef = useRef<InstalledApp[]>(installedApps);
   const hookedPackagesRef = useRef<string[]>(hookedPackages);
   const xhmpClientRef = useRef<XhmpDeviceClient | null>(null);
+  const scriptSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   configsRef.current = configs;
   scriptsRef.current = scripts;
@@ -894,7 +895,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       return sc;
     });
     setScripts(updated);
-    saveStateToNative(configs, updated);
+    if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
+    scriptSaveTimerRef.current = setTimeout(() => {
+      saveStateToNative(configsRef.current, updated);
+    }, 600);
   };
 
   const handleDeleteScript = (id: string) => {
@@ -1541,6 +1545,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 {remoteError && (
                   <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>Hata: {remoteError}</Text>
                 )}
+                <TouchableOpacity
+                  style={[s.btnPrimary, { marginTop: 12, alignSelf: 'stretch' }]}
+                  onPress={() => {
+                    const next = { ...remoteSettingsRef.current, enabled: true };
+                    setRemoteSettings(next);
+                    saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+                    xhmpClientRef.current?.connect(next);
+                  }}>
+                  <Text style={s.btnPrimaryText}>
+                    {remoteState === 'connected' ? 'Bağlantıyı Yenile' : 'Şimdi Bağlan / Test Et'}
+                  </Text>
+                </TouchableOpacity>
                 <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
               </View>
 

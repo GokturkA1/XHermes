@@ -35,6 +35,8 @@ const SNIPPETS = [
 const MONO_FONT = Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' });
 const LINE_HEIGHT = 20;
 const FONT_SIZE = 13;
+const HIGHLIGHT_CHAR_LIMIT = 18000;
+const HIGHLIGHT_TOKEN_LIMIT = 1500;
 
 export const CodeEditor: React.FC<CodeEditorProps> = ({
   value,
@@ -50,15 +52,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [historyIdx, setHistoryIdx] = useState(0);
   const inputRef = useRef<TextInput>(null);
 
-  const tokens = useMemo(() => tokenizeJavaScript(value), [value]);
-  const lines = useMemo(() => value.split('\n'), [value]);
-  const lineCount = Math.max(lines.length, 1);
+  const isLargeFile = value.length > HIGHLIGHT_CHAR_LIMIT;
+  const tokens = useMemo(() => {
+    if (isLargeFile) return [];
+    const parsed = tokenizeJavaScript(value);
+    return parsed.length <= HIGHLIGHT_TOKEN_LIMIT ? parsed : [];
+  }, [value, isLargeFile]);
+  const highlightEnabled = !isLargeFile && (value.length === 0 || tokens.length > 0);
+  const lineCount = useMemo(() => {
+    let count = 1;
+    for (let i = 0; i < value.length; i++) {
+      if (value.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }, [value]);
 
   const pushHistory = (nextVal: string) => {
+    const maxSnapshots = nextVal.length > 30000 ? 5 : 40;
     setHistory((prev) => {
       const sliced = prev.slice(0, historyIdx + 1);
       if (sliced[sliced.length - 1] === nextVal) return sliced;
-      const updated = [...sliced, nextVal].slice(-50);
+      const updated = [...sliced, nextVal].slice(-maxSnapshots);
       setHistoryIdx(updated.length - 1);
       return updated;
     });
@@ -104,7 +118,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         {/* Top status & action bar */}
         <View style={styles.headerBar}>
           <View style={styles.metaRow}>
-            <Text style={styles.metaText}>JS • {lineCount} satır • {value.length} krk</Text>
+            <Text style={styles.metaText}>
+              JS • {lineCount} satır • {(value.length / 1024).toFixed(1)} KB
+              {!highlightEnabled ? ' • ⚡ Hızlı Mod' : ''}
+            </Text>
           </View>
           <View style={styles.actionRow}>
             <TouchableOpacity
@@ -127,6 +144,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           </View>
         </View>
 
+        {!highlightEnabled && (
+          <View style={styles.largeBanner}>
+            <Text style={styles.largeBannerText}>
+              ⚡ Büyük dosya ({(value.length / 1024).toFixed(1)} KB): Performans için renklendirme kapatıldı. Rahat düzenleme için XHermes-VSCode kullanabilirsiniz.
+            </Text>
+          </View>
+        )}
+
         {/* Quick-insert symbol toolbar */}
         <ScrollView
           horizontal
@@ -145,57 +170,81 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           ))}
         </ScrollView>
 
-        {/* Scrollable gutter + highlighted editor */}
-        <ScrollView
-          style={[styles.scrollArea, { maxHeight: isModal ? undefined : minHeight + 80 }]}
-          nestedScrollEnabled
-          keyboardShouldPersistTaps="handled">
-          <View style={[styles.editorRow, { minHeight: contentHeight }]}>
-            {/* Line Numbers Gutter */}
-            <View style={styles.gutter}>
-              {Array.from({ length: lineCount }, (_, idx) => (
-                <Text key={idx} style={styles.lineNumber}>
-                  {idx + 1}
+        {/* Scrollable gutter + highlighted editor (or fast plain mode for large scripts) */}
+        {highlightEnabled ? (
+          <ScrollView
+            style={[styles.scrollArea, { maxHeight: isModal ? undefined : minHeight + 80 }]}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled">
+            <View style={[styles.editorRow, { minHeight: contentHeight }]}>
+              {/* Line Numbers Gutter */}
+              <View style={styles.gutter}>
+                {Array.from({ length: lineCount }, (_, idx) => (
+                  <Text key={idx} style={styles.lineNumber}>
+                    {idx + 1}
+                  </Text>
+                ))}
+              </View>
+
+              {/* Syntax Highlight Layer + Transparent TextInput */}
+              <View style={styles.codeCanvas}>
+                <Text
+                  style={styles.highlightLayer}
+                  pointerEvents="none"
+                  allowFontScaling={false}>
+                  {value.length === 0 ? (
+                    <Text style={styles.placeholderText}>{placeholder}</Text>
+                  ) : (
+                    tokens.map((tok, idx) => (
+                      <Text key={idx} style={{ color: TOKEN_COLORS[tok.type] }}>
+                        {tok.value}
+                      </Text>
+                    ))
+                  )}
+                  {'\n'}
                 </Text>
-              ))}
-            </View>
 
-            {/* Syntax Highlight Layer + Transparent TextInput */}
-            <View style={styles.codeCanvas}>
-              <Text
-                style={styles.highlightLayer}
-                pointerEvents="none"
-                allowFontScaling={false}>
-                {value.length === 0 ? (
-                  <Text style={styles.placeholderText}>{placeholder}</Text>
-                ) : (
-                  tokens.map((tok, idx) => (
-                    <Text key={idx} style={{ color: TOKEN_COLORS[tok.type] }}>
-                      {tok.value}
-                    </Text>
-                  ))
-                )}
-                {'\n'}
-              </Text>
-
-              <TextInput
-                ref={inputRef}
-                style={[styles.textInput, { minHeight: contentHeight }]}
-                value={value}
-                onChangeText={handleChange}
-                onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
-                multiline
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                textAlignVertical="top"
-                selectionColor="#D0BCFF"
-                cursorColor="#D0BCFF"
-                allowFontScaling={false}
-              />
+                <TextInput
+                  ref={inputRef}
+                  style={[styles.textInput, { minHeight: contentHeight }]}
+                  value={value}
+                  onChangeText={handleChange}
+                  onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  spellCheck={false}
+                  textAlignVertical="top"
+                  selectionColor="#D0BCFF"
+                  cursorColor="#D0BCFF"
+                  allowFontScaling={false}
+                />
+              </View>
             </View>
-          </View>
-        </ScrollView>
+          </ScrollView>
+        ) : (
+          <TextInput
+            ref={inputRef}
+            style={[
+              styles.fastPlainInput,
+              { height: isModal ? undefined : minHeight + 60, flex: isModal ? 1 : undefined },
+            ]}
+            value={value}
+            onChangeText={handleChange}
+            onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
+            placeholder={placeholder}
+            placeholderTextColor="#6E6978"
+            multiline
+            scrollEnabled
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            textAlignVertical="top"
+            selectionColor="#D0BCFF"
+            cursorColor="#D0BCFF"
+            allowFontScaling={false}
+          />
+        )}
 
         {isModal && onSave && (
           <View style={styles.modalFooter}>
@@ -357,6 +406,27 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE,
     lineHeight: LINE_HEIGHT,
     color: 'transparent',
+    includeFontPadding: false,
+  },
+  largeBanner: {
+    backgroundColor: '#2B241A',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#49454F',
+  },
+  largeBannerText: {
+    color: '#FFD599',
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  fastPlainInput: {
+    padding: 12,
+    fontFamily: MONO_FONT,
+    fontSize: FONT_SIZE,
+    lineHeight: LINE_HEIGHT,
+    color: '#E6E0E9',
+    backgroundColor: '#141218',
     includeFontPadding: false,
   },
   modalRoot: {

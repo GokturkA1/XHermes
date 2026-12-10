@@ -105,17 +105,23 @@ export class XhmpDeviceClient {
         this.handleRawMessage(String(event.data || ''));
       };
 
-      ws.onerror = () => {
-        this.setState('error', 'Sunucuya bağlanılamadı');
+      ws.onerror = (ev: any) => {
+        const detail = ev?.message ? String(ev.message) : 'Sunucuya bağlanılamadı';
+        this.setState('error', `${detail} (${wsUrl})`);
       };
 
-      ws.onclose = (ev) => {
+      ws.onclose = (ev: any) => {
         this.clearPing();
         if (this.manualStop) {
           this.setState('disconnected', null);
           return;
         }
-        const reason = ev?.code === 4001 ? 'Yetkisiz token (4001)' : null;
+        const reason =
+          ev?.code === 4001
+            ? 'Yetkisiz token (4001)'
+            : ev?.reason
+              ? `Bağlantı kapandı: ${ev.reason} (${ev.code})`
+              : this.lastError;
         this.setState(reason ? 'error' : 'disconnected', reason);
         if (ev?.code !== 4001) {
           this.scheduleReconnect();
