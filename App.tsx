@@ -5,6 +5,7 @@ import {
   Animated,
   AppState,
   KeyboardAvoidingView,
+  Modal,
   NativeModules,
   Platform,
   SafeAreaView,
@@ -316,10 +317,16 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const [deviceAbi, setDeviceAbi] = useState<string>('arm64-v8a');
   const [dynamicLibraries, setDynamicLibraries] = useState<DynamicLibrary[]>([]);
   const [newLibName, setNewLibName] = useState('');
-  const [newLibPath, setNewLibPath] = useState('');
   const [newLibStage, setNewLibStage] = useState<LibraryLoadStage>('before_bundle');
   const [newLibAbi, setNewLibAbi] = useState<LibraryAbi>('any');
   const [newLibExportHint, setNewLibExportHint] = useState('');
+
+  // Symbol viewer modal state
+  const [symbolsModalLib, setSymbolsModalLib] = useState<DynamicLibrary | null>(null);
+  const [symbolsLoading, setSymbolsLoading] = useState(false);
+  const [symbolsData, setSymbolsData] = useState<{ functions: string[]; objects: string[]; other: string[]; total: number } | null>(null);
+  const [symbolsError, setSymbolsError] = useState<string | null>(null);
+  const [symbolsSearch, setSymbolsSearch] = useState('');
 
   // Refs for fresh state inside WebSocket RPC callbacks
   const configsRef = useRef<PackageConfig[]>(configs);
@@ -743,44 +750,54 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
   };
 
-  const handleImportLibraryFromPath = async () => {
-    const srcPath = newLibPath.trim();
-    const displayName = newLibName.trim() || srcPath.split('/').pop() || '';
-    if (!srcPath || !displayName) {
-      Alert.alert('Uyarı', 'Lütfen geçerli bir .so dosya yolu girin.');
-      return;
-    }
-    const id = `lib-${Math.random().toString(36).substring(2, 9)}`;
-    const safeFileName = displayName.endsWith('.so') ? displayName : `${displayName}.so`;
+  const handlePickLibraryFile = async () => {
     try {
-      let sizeBytes: number | undefined;
-      let sha256: string | undefined;
-      if (XHermesModule?.importDynamicLibraryFromPath) {
-        const resJson = await XHermesModule.importDynamicLibraryFromPath(srcPath, safeFileName);
-        const meta = JSON.parse(resJson);
-        sizeBytes = meta.sizeBytes;
-        sha256 = meta.sha256;
+      if (!XHermesModule?.pickAndImportDynamicLibrary) {
+        Alert.alert('Hata', 'Native dosya seçici bu sürümde desteklenmiyor.');
+        return;
       }
+      const resJson = await XHermesModule.pickAndImportDynamicLibrary(newLibName.trim());
+      const meta = JSON.parse(resJson);
+      const id = `lib-${Math.random().toString(36).substring(2, 9)}`;
       const newLib: DynamicLibrary = {
         id,
-        name: displayName,
-        fileName: safeFileName,
+        name: meta.name || meta.fileName,
+        fileName: meta.fileName,
         abi: newLibAbi,
         loadStage: newLibStage,
         enabled: true,
-        sizeBytes,
-        sha256,
-        sourcePath: srcPath,
+        sizeBytes: meta.sizeBytes,
+        sha256: meta.sha256,
         hermesExportHint: newLibExportHint.trim() || undefined,
       };
       const updated = [...dynamicLibraries, newLib];
       setDynamicLibraries(updated);
       setNewLibName('');
-      setNewLibPath('');
       setNewLibExportHint('');
       await saveStateToNative(configs, scripts, remoteSettings, false, updated);
+      showToast(`'${newLib.name}' eklendi`);
     } catch (e: any) {
-      Alert.alert('İçe Aktarma Hatası', e?.message || 'Kütüphane kopyalanamadı.');
+      if (e?.code === 'PICK_CANCELLED') return;
+      Alert.alert('Dosya Seçim Hatası', e?.message || 'Kütüphane eklenemedi.');
+    }
+  };
+
+  const handleInspectLibrarySymbols = async (lib: DynamicLibrary) => {
+    setSymbolsModalLib(lib);
+    setSymbolsLoading(true);
+    setSymbolsData(null);
+    setSymbolsError(null);
+    setSymbolsSearch('');
+    try {
+      if (!XHermesModule?.listLibrarySymbols) {
+        throw new Error('Sembol tarayıcı bu sürümde desteklenmiyor.');
+      }
+      const resJson = await XHermesModule.listLibrarySymbols(lib.fileName);
+      setSymbolsData(JSON.parse(resJson));
+    } catch (e: any) {
+      setSymbolsError(e?.message || 'Semboller okunamadı.');
+    } finally {
+      setSymbolsLoading(false);
     }
   };
 
@@ -1373,23 +1390,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               <View style={s.card}>
                 <Text style={s.cardTitle}>Dynamic Libraries (.so) ({dynamicLibraries.length})</Text>
                 <Text style={s.cardDesc}>
-                  Cihaz ABI: {deviceAbi}. Yerel yoldan .so içe aktarabilir veya XHermes-VSCode / Remote Server üzerinden doğrudan yükleyebilirsiniz.
+                  Cihaz ABI: {deviceAbi}. Cihazdan .so dosyası seçebilir veya XHermes-VSCode / Web Dashboard üzerinden yükleyebilirsiniz.
                 </Text>
                 <TextInput
                   style={s.input}
-                  placeholder="Kütüphane Adı (örn: libmyhook.so)"
+                  placeholder="Özel Kütüphane Adı (opsiyonel, örn: libsum.so)"
                   placeholderTextColor={C.outline}
                   value={newLibName}
                   onChangeText={setNewLibName}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TextInput
-                  style={[s.input, { marginTop: 8 }]}
-                  placeholder="Cihazdaki .so Yolu (örn: /data/local/tmp/libmyhook.so)"
-                  placeholderTextColor={C.outline}
-                  value={newLibPath}
-                  onChangeText={setNewLibPath}
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
@@ -1402,55 +1410,190 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
-                <View style={[s.typeRow, { marginTop: 8 }]}>
-                  <Text style={s.miniLabel}>Aşama: </Text>
+
+                <Text style={[s.miniLabel, { marginTop: 12, marginBottom: 6 }]}>Yükleme Aşaması</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   <Pill label="Early" selected={newLibStage === 'early'} onPress={() => setNewLibStage('early')} />
                   <Pill label="Before Bundle" selected={newLibStage === 'before_bundle'} onPress={() => setNewLibStage('before_bundle')} />
                   <Pill label="After Bundle" selected={newLibStage === 'after_bundle'} onPress={() => setNewLibStage('after_bundle')} />
                 </View>
-                <View style={s.typeRow}>
-                  <Text style={s.miniLabel}>ABI: </Text>
+
+                <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 6 }]}>Hedef ABI</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   <Pill label="Any" selected={newLibAbi === 'any'} onPress={() => setNewLibAbi('any')} />
                   <Pill label="arm64-v8a" selected={newLibAbi === 'arm64-v8a'} onPress={() => setNewLibAbi('arm64-v8a')} />
                   <Pill label="armeabi-v7a" selected={newLibAbi === 'armeabi-v7a'} onPress={() => setNewLibAbi('armeabi-v7a')} />
+                  <Pill label="x86_64" selected={newLibAbi === 'x86_64'} onPress={() => setNewLibAbi('x86_64')} />
                 </View>
+
                 <TouchableOpacity
-                  style={[s.btnPrimary, { marginTop: 10, alignSelf: 'stretch' }]}
-                  onPress={handleImportLibraryFromPath}>
-                  <Text style={s.btnPrimaryText}>.so Kütüphanesini İçe Aktar</Text>
+                  style={[s.btnPrimary, { marginTop: 14, alignSelf: 'stretch' }]}
+                  onPress={handlePickLibraryFile}>
+                  <Text style={s.btnPrimaryText}>Dosya Seç (.so)</Text>
                 </TouchableOpacity>
 
                 {dynamicLibraries.length > 0 && (
-                  <View style={{ marginTop: 14, gap: 8 }}>
+                  <View style={{ marginTop: 14, gap: 10 }}>
                     {dynamicLibraries.map(lib => (
                       <View
                         key={lib.id}
                         style={{
-                          padding: 10,
-                          borderRadius: 10,
+                          padding: 12,
+                          borderRadius: 12,
                           backgroundColor: C.surfaceHigh,
-                          flexDirection: 'row',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
+                          borderWidth: 1,
+                          borderColor: C.outlineVar,
                         }}>
-                        <View style={{ flex: 1, marginRight: 8 }}>
-                          <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }}>{lib.name}</Text>
-                          <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 2 }}>
-                            {lib.loadStage} • ABI: {lib.abi}
-                            {lib.sizeBytes ? ` • ${(lib.sizeBytes / 1024).toFixed(1)} KB` : ''}
-                            {lib.hermesExportHint ? ` • Export: ${lib.hermesExportHint}` : ''}
+                        <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 14 }} numberOfLines={1}>
+                          {lib.name}
+                        </Text>
+                        {lib.fileName && lib.fileName !== lib.name && (
+                          <Text style={{ color: C.outline, fontSize: 11, marginTop: 1 }} numberOfLines={1}>
+                            Dosya: {lib.fileName}
                           </Text>
+                        )}
+                        <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 4 }}>
+                          {lib.loadStage} • ABI: {lib.abi}
+                          {lib.sizeBytes ? ` • ${(lib.sizeBytes / 1024).toFixed(1)} KB` : ''}
+                          {lib.hermesExportHint ? ` • Export: ${lib.hermesExportHint}` : ''}
+                        </Text>
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                          <TouchableOpacity
+                            onPress={() => handleInspectLibrarySymbols(lib)}
+                            style={{
+                              flex: 1,
+                              paddingVertical: 8,
+                              borderRadius: 8,
+                              backgroundColor: C.primaryContainer,
+                              alignItems: 'center',
+                            }}>
+                            <Text style={{ color: C.onPrimaryContainer, fontSize: 12, fontWeight: '700' }}>
+                              Sembolleri Göster
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => handleDeleteLibrary(lib.id)}
+                            style={{
+                              paddingHorizontal: 14,
+                              paddingVertical: 8,
+                              borderRadius: 8,
+                              backgroundColor: C.errorContainer,
+                              alignItems: 'center',
+                            }}>
+                            <Text style={{ color: C.error, fontSize: 12, fontWeight: '700' }}>Sil</Text>
+                          </TouchableOpacity>
                         </View>
-                        <TouchableOpacity
-                          onPress={() => handleDeleteLibrary(lib.id)}
-                          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.errorContainer }}>
-                          <Text style={{ color: C.error, fontSize: 12, fontWeight: '700' }}>Sil</Text>
-                        </TouchableOpacity>
                       </View>
                     ))}
                   </View>
                 )}
               </View>
+
+              {/* Exported Symbols Viewer Modal */}
+              <Modal
+                visible={symbolsModalLib !== null}
+                animationType="slide"
+                transparent
+                onRequestClose={() => setSymbolsModalLib(null)}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}>
+                  <View
+                    style={{
+                      backgroundColor: C.surface,
+                      borderTopLeftRadius: 20,
+                      borderTopRightRadius: 20,
+                      padding: 16,
+                      maxHeight: '80%',
+                      borderTopWidth: 1,
+                      borderColor: C.outlineVar,
+                    }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                      <View style={{ flex: 1, marginRight: 8 }}>
+                        <Text style={{ color: C.primary, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
+                          {symbolsModalLib?.name} — Export Semboller
+                        </Text>
+                        {symbolsData && (
+                          <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 2 }}>
+                            {symbolsData.functions.length} fonksiyon • {symbolsData.objects.length} nesne • Toplam {symbolsData.total}
+                          </Text>
+                        )}
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => setSymbolsModalLib(null)}
+                        style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surfaceHigh }}>
+                        <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 12 }}>Kapat</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <TextInput
+                      style={[s.input, { marginBottom: 10 }]}
+                      placeholder="Sembol ara (örn: sum, JNI_OnLoad)..."
+                      placeholderTextColor={C.outline}
+                      value={symbolsSearch}
+                      onChangeText={setSymbolsSearch}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+
+                    {symbolsLoading && (
+                      <View style={{ paddingVertical: 28, alignItems: 'center' }}>
+                        <ActivityIndicator color={C.primary} />
+                        <Text style={{ color: C.onSurfaceVar, marginTop: 8, fontSize: 12 }}>ELF .dynsym okunuyor...</Text>
+                      </View>
+                    )}
+
+                    {symbolsError && (
+                      <Text style={{ color: C.error, fontSize: 13, paddingVertical: 12 }}>{symbolsError}</Text>
+                    )}
+
+                    {symbolsData && !symbolsLoading && (
+                      <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator>
+                        {(() => {
+                          const q = symbolsSearch.trim().toLowerCase();
+                          const fns = symbolsData.functions.filter(n => !q || n.toLowerCase().includes(q));
+                          const objs = [...symbolsData.objects, ...symbolsData.other].filter(n => !q || n.toLowerCase().includes(q));
+                          if (fns.length === 0 && objs.length === 0) {
+                            return <Text style={{ color: C.outline, fontSize: 12, paddingVertical: 12 }}>Eşleşen sembol bulunamadı.</Text>;
+                          }
+                          return (
+                            <View style={{ gap: 6 }}>
+                              {fns.length > 0 && (
+                                <Text style={[s.miniLabel, { color: C.primary, marginTop: 4 }]}>Fonksiyonlar ({fns.length})</Text>
+                              )}
+                              {fns.slice(0, 300).map((sym, idx) => (
+                                <View
+                                  key={`fn-${idx}`}
+                                  style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 8,
+                                    borderRadius: 8,
+                                    backgroundColor: C.surfaceHigh,
+                                  }}>
+                                  <Text style={{ color: C.success, fontFamily: 'monospace', fontSize: 12 }}>{sym}</Text>
+                                </View>
+                              ))}
+                              {objs.length > 0 && (
+                                <Text style={[s.miniLabel, { color: C.tertiary, marginTop: 10 }]}>Diğer / Nesneler ({objs.length})</Text>
+                              )}
+                              {objs.slice(0, 150).map((sym, idx) => (
+                                <View
+                                  key={`obj-${idx}`}
+                                  style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 7,
+                                    borderRadius: 8,
+                                    backgroundColor: C.bg,
+                                  }}>
+                                  <Text style={{ color: C.onSurfaceVar, fontFamily: 'monospace', fontSize: 12 }}>{sym}</Text>
+                                </View>
+                              ))}
+                            </View>
+                          );
+                        })()}
+                      </ScrollView>
+                    )}
+                  </View>
+                </View>
+              </Modal>
             </ScrollView>
           )}
 

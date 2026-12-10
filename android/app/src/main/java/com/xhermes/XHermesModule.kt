@@ -1,12 +1,85 @@
 package com.xhermes
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.Promise
 
 class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+    private var pendingPickPromise: Promise? = null
+    private var pendingPickCustomName: String = ""
+
+    companion object {
+        private const val REQUEST_PICK_SO = 9481
+    }
+
+    init {
+        reactContext.addActivityEventListener(object : BaseActivityEventListener() {
+            override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode != REQUEST_PICK_SO) return
+                val promise = pendingPickPromise ?: return
+                val customName = pendingPickCustomName
+                pendingPickPromise = null
+                pendingPickCustomName = ""
+
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    promise.reject("PICK_CANCELLED", "Dosya seçimi iptal edildi.")
+                    return
+                }
+
+                try {
+                    val uri: Uri = data.data!!
+                    val resolvedFileName = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.so"
+                    val safeFileName = java.io.File(resolvedFileName).name.let {
+                        if (it.endsWith(".so", ignoreCase = true)) it else "$it.so"
+                    }
+                    val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
+                    if (!libsDir.exists()) libsDir.mkdirs()
+
+                    val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw Exception("Seçilen dosya okunamadı.")
+
+                    val outFile = java.io.File(libsDir, safeFileName)
+                    outFile.writeBytes(bytes)
+
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                    val sha256 = digest.joinToString("") { "%02x".format(it) }
+
+                    val displayName = customName.trim().ifEmpty { safeFileName }
+                    val res = org.json.JSONObject().apply {
+                        put("name", displayName)
+                        put("fileName", safeFileName)
+                        put("sizeBytes", bytes.size)
+                        put("sha256", sha256)
+                        put("path", outFile.absolutePath)
+                    }
+                    promise.resolve(res.toString())
+                } catch (e: Exception) {
+                    promise.reject("PICK_ERROR", e.message, e)
+                }
+            }
+        })
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            reactApplicationContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx != -1) cursor.getString(idx) else null
+                } else null
+            }
+        } catch (_: Throwable) {
+            uri.lastPathSegment
+        }
+    }
+
     override fun getName(): String = "XHermesModule"
 
     @ReactMethod
@@ -276,6 +349,54 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             promise.resolve(res.toString())
         } catch (e: Exception) {
             promise.reject("IMPORT_LIB_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun pickAndImportDynamicLibrary(customName: String, promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Aktif pencere bulunamadı.")
+            return
+        }
+        if (pendingPickPromise != null) {
+            promise.reject("PICK_IN_PROGRESS", "Zaten bir dosya seçimi açık.")
+            return
+        }
+        try {
+            pendingPickPromise = promise
+            pendingPickCustomName = customName
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            activity.startActivityForResult(intent, REQUEST_PICK_SO)
+        } catch (e: Exception) {
+            pendingPickPromise = null
+            pendingPickCustomName = ""
+            promise.reject("PICK_LAUNCH_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun listLibrarySymbols(fileName: String, promise: Promise) {
+        try {
+            val safeName = java.io.File(fileName).name
+            val libFile = java.io.File(java.io.File(reactApplicationContext.filesDir, "xhermes_libs"), safeName)
+            if (!libFile.exists()) {
+                promise.reject("NOT_FOUND", "Kütüphane dosyası bulunamadı: $safeName")
+                return
+            }
+            val parsed = ElfSymbolParser.parseExportedSymbols(libFile)
+            val res = org.json.JSONObject().apply {
+                put("functions", org.json.JSONArray(parsed.functions))
+                put("objects", org.json.JSONArray(parsed.objects))
+                put("other", org.json.JSONArray(parsed.other))
+                put("total", parsed.functions.size + parsed.objects.size + parsed.other.size)
+            }
+            promise.resolve(res.toString())
+        } catch (e: Exception) {
+            promise.reject("SYMBOL_PARSE_ERROR", e.message, e)
         }
     }
 
