@@ -14,14 +14,37 @@ import com.facebook.react.bridge.Promise
 class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
     private var pendingPickPromise: Promise? = null
     private var pendingPickCustomName: String = ""
+    private var pendingBundlePromise: Promise? = null
 
     companion object {
         private const val REQUEST_PICK_SO = 9481
+        private const val REQUEST_PICK_BUNDLE = 9482
     }
 
     init {
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode == REQUEST_PICK_BUNDLE) {
+                    val promise = pendingBundlePromise ?: return
+                    pendingBundlePromise = null
+                    if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                        promise.reject("PICK_CANCELLED", "Paket seçimi iptal edildi.")
+                        return
+                    }
+                    try {
+                        val uri: Uri = data.data!!
+                        val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw BundleValidationException("Seçilen paket dosyası okunamadı.")
+                        val installed = BundlePackageManager.installFromBytes(reactApplicationContext, bytes)
+                        promise.resolve(installed.toString())
+                    } catch (e: BundleValidationException) {
+                        promise.reject("INVALID_BUNDLE", e.message, e)
+                    } catch (e: Exception) {
+                        promise.reject("BUNDLE_INSTALL_ERROR", e.message, e)
+                    }
+                    return
+                }
+
                 if (requestCode != REQUEST_PICK_SO) return
                 val promise = pendingPickPromise ?: return
                 val customName = pendingPickCustomName
@@ -397,6 +420,53 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             promise.resolve(res.toString())
         } catch (e: Exception) {
             promise.reject("SYMBOL_PARSE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun pickAndInstallBundle(promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Aktif pencere bulunamadı.")
+            return
+        }
+        if (pendingBundlePromise != null) {
+            promise.reject("PICK_IN_PROGRESS", "Zaten bir paket seçimi açık.")
+            return
+        }
+        try {
+            pendingBundlePromise = promise
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            activity.startActivityForResult(intent, REQUEST_PICK_BUNDLE)
+        } catch (e: Exception) {
+            pendingBundlePromise = null
+            promise.reject("PICK_LAUNCH_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun installBundleFromBase64(base64Data: String, promise: Promise) {
+        try {
+            val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+            val installed = BundlePackageManager.installFromBytes(reactApplicationContext, bytes)
+            promise.resolve(installed.toString())
+        } catch (e: BundleValidationException) {
+            promise.reject("INVALID_BUNDLE", e.message, e)
+        } catch (e: Exception) {
+            promise.reject("BUNDLE_INSTALL_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun deleteBundleFiles(bundleId: String, promise: Promise) {
+        try {
+            BundlePackageManager.deleteBundleFiles(reactApplicationContext, bundleId)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DELETE_BUNDLE_ERROR", e.message, e)
         }
     }
 

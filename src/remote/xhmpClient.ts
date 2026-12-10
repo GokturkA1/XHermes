@@ -1,6 +1,7 @@
 import {
   DynamicLibrary,
   InstalledApp,
+  InstalledBundle,
   PackageConfig,
   RemoteConnectionState,
   RemoteSettings,
@@ -19,6 +20,10 @@ export interface XhmpDeviceBridge {
   uploadLibrary: (lib: DynamicLibrary, base64Data: string) => Promise<DynamicLibrary>;
   upsertLibrary: (lib: DynamicLibrary) => Promise<DynamicLibrary>;
   deleteLibrary: (id: string) => Promise<boolean>;
+  getBundles: () => InstalledBundle[];
+  installBundle: (base64Data: string) => Promise<InstalledBundle>;
+  toggleBundle: (id: string, enabled: boolean) => Promise<InstalledBundle | null>;
+  deleteBundle: (id: string) => Promise<boolean>;
   getDeviceAbi: () => string;
   getInstalledApps: () => Promise<InstalledApp[]>;
   getHookedPackages: () => Promise<string[]>;
@@ -92,6 +97,7 @@ export class XhmpDeviceClient {
                 'scripts.crud',
                 'configs.crud',
                 'libs.crud',
+                'bundles.crud',
                 'apps.list',
                 'status.read',
               ],
@@ -246,6 +252,27 @@ export class XhmpDeviceClient {
         }
         case 'libs.delete': {
           const ok = await this.bridge.deleteLibrary(params.id);
+          result = { ok };
+          break;
+        }
+        case 'bundles.list':
+          result = { bundles: this.bridge.getBundles() };
+          break;
+        case 'bundles.install': {
+          if (typeof params.base64Data !== 'string' || !params.base64Data.trim()) {
+            throw new Error('Missing base64Data for bundle installation');
+          }
+          const installed = await this.bridge.installBundle(params.base64Data);
+          result = { ok: true, bundle: installed };
+          break;
+        }
+        case 'bundles.toggle': {
+          const updated = await this.bridge.toggleBundle(String(params.id || ''), Boolean(params.enabled));
+          result = { ok: Boolean(updated), bundle: updated };
+          break;
+        }
+        case 'bundles.delete': {
+          const ok = await this.bridge.deleteBundle(String(params.id || ''));
           result = { ok };
           break;
         }

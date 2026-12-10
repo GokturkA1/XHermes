@@ -25,6 +25,7 @@ import {
   AppVersionInfo,
   DynamicLibrary,
   InstalledApp,
+  InstalledBundle,
   LibraryAbi,
   LibraryLoadStage,
   ModuleStatusDetail,
@@ -200,6 +201,7 @@ const ICONS = {
   check: '✓',
   warning: '⚠',
   code: '</>',
+  modules: '◫',
   webview: '⊞',
   shield: '◆',
 };
@@ -271,7 +273,7 @@ const Divider = () => <View style={s.divider} />;
 export default function App() {
   const [isActive, setIsActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
-  const [currentTab, setCurrentTab] = useState<'home' | 'apps' | 'scripts' | 'settings'>('home');
+  const [currentTab, setCurrentTab] = useState<'home' | 'apps' | 'modules' | 'scripts' | 'settings'>('home');
 
   // Data
   const [configs, setConfigs] = useState<PackageConfig[]>([]);
@@ -316,6 +318,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   });
   const [deviceAbi, setDeviceAbi] = useState<string>('arm64-v8a');
   const [dynamicLibraries, setDynamicLibraries] = useState<DynamicLibrary[]>([]);
+  const [bundles, setBundles] = useState<InstalledBundle[]>([]);
   const [newLibName, setNewLibName] = useState('');
   const [newLibStage, setNewLibStage] = useState<LibraryLoadStage>('before_bundle');
   const [newLibAbi, setNewLibAbi] = useState<LibraryAbi>('any');
@@ -333,6 +336,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const scriptsRef = useRef<SavedScript[]>(scripts);
   const remoteSettingsRef = useRef<RemoteSettings>(remoteSettings);
   const dynamicLibrariesRef = useRef<DynamicLibrary[]>(dynamicLibraries);
+  const bundlesRef = useRef<InstalledBundle[]>(bundles);
   const isActiveRef = useRef<boolean>(isActive);
   const moduleStatusRef = useRef<ModuleStatusDetail>(moduleStatus);
   const appVersionRef = useRef<AppVersionInfo>(appVersion);
@@ -346,6 +350,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   scriptsRef.current = scripts;
   remoteSettingsRef.current = remoteSettings;
   dynamicLibrariesRef.current = dynamicLibraries;
+  bundlesRef.current = bundles;
   isActiveRef.current = isActive;
   moduleStatusRef.current = moduleStatus;
   appVersionRef.current = appVersion;
@@ -498,7 +503,47 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           }));
           setDynamicLibraries(filteredLibs);
           setConfigs(updatedConfigs);
-          await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, true, filteredLibs);
+          await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, true, filteredLibs, bundlesRef.current);
+          return true;
+        },
+        getBundles: () => bundlesRef.current,
+        installBundle: async (base64Data: string) => {
+          if (!XHermesModule?.installBundleFromBase64) {
+            throw new Error('Native bundle installer unsupported');
+          }
+          const resJson = await XHermesModule.installBundleFromBase64(base64Data);
+          const installed: InstalledBundle = JSON.parse(resJson);
+          const current = bundlesRef.current;
+          const exists = current.some(b => b.id === installed.id);
+          const updated = exists
+            ? current.map(b => (b.id === installed.id ? installed : b))
+            : [...current, installed];
+          setBundles(updated);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
+          showToast(`Uzak modül kuruldu: ${installed.name}`);
+          return installed;
+        },
+        toggleBundle: async (id: string, enabled: boolean) => {
+          let matched: InstalledBundle | null = null;
+          const updated = bundlesRef.current.map(b => {
+            if (b.id === id) {
+              matched = { ...b, enabled };
+              return matched;
+            }
+            return b;
+          });
+          if (!matched) return null;
+          setBundles(updated);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
+          return matched;
+        },
+        deleteBundle: async (id: string) => {
+          if (XHermesModule?.deleteBundleFiles) {
+            try { await XHermesModule.deleteBundleFiles(id); } catch {}
+          }
+          const filtered = bundlesRef.current.filter(b => b.id !== id);
+          setBundles(filtered);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, filtered);
           return true;
         },
         getDeviceAbi: () => deviceAbiRef.current,
@@ -617,9 +662,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             if (metadata.webViewUrl && metadata.webViewUrl.trim().startsWith('{')) {
               try {
                 const extra = JSON.parse(metadata.webViewUrl);
-                if (extra.remote || extra.libraries) {
+                if (extra.remote || extra.libraries || extra.bundles) {
                   if (extra.remote) setRemoteSettings(prev => ({ ...prev, ...extra.remote }));
                   if (Array.isArray(extra.libraries)) setDynamicLibraries(extra.libraries);
+                  if (Array.isArray(extra.bundles)) setBundles(extra.bundles);
                 } else {
                   setRemoteSettings(prev => ({ ...prev, ...extra }));
                 }
@@ -705,33 +751,114 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     currentRemote: RemoteSettings = remoteSettingsRef.current,
     fromRemote = false,
     currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
+    currentBundles: InstalledBundle[] = bundlesRef.current,
   ) => {
     setLoading(true);
     try {
       if (XHermesModule) {
-        const resolvedConfigs = currentConfigs.map(c => {
-          const preScript = currentScripts.find(sc => sc.id === c.preScriptId)?.code || '';
-          const postScript = currentScripts.find(sc => sc.id === c.postScriptId)?.code || '';
-          const selectedLibIds = c.dynamicLibraryIds || [];
-          const resolvedLibs = currentLibraries.filter(
-            l => l.enabled && selectedLibIds.includes(l.id),
+        // Zero-conflict merge: combine manual PackageConfigs + enabled InstalledBundles per targetPackage
+        const targetPackages = new Set<string>();
+        currentConfigs.forEach(c => targetPackages.add(c.targetPackage.trim().toLowerCase()));
+        currentBundles.filter(b => b.enabled).forEach(b => targetPackages.add(b.targetPackage.trim().toLowerCase()));
+
+        const resolvedConfigs: any[] = [];
+        for (const pkgLower of targetPackages) {
+          const manual = currentConfigs.find(c => c.targetPackage.trim().toLowerCase() === pkgLower);
+          const matchingBundles = currentBundles.filter(
+            b => b.enabled && b.targetPackage.trim().toLowerCase() === pkgLower,
           );
-          return {
-            id: c.id, targetPackage: c.targetPackage, enabled: c.enabled,
-            preScript, postScript, preScriptEnabled: c.preScriptEnabled,
-            postScriptEnabled: c.postScriptEnabled, blockOriginalBundle: c.blockOriginalBundle,
-            injectWebView: c.injectWebView, enableWebViewDebugging: c.enableWebViewDebugging,
-            webViewUrl: c.webViewUrl, hollowProcess: c.hollowProcess || false,
-            dynamicLibrariesEnabled: c.dynamicLibrariesEnabled || false,
-            dynamicLibraries: resolvedLibs,
-          };
-        });
+
+          const canonicalPkg = manual?.targetPackage || matchingBundles[0]?.targetPackage || pkgLower;
+          const manualEnabled = manual ? manual.enabled : false;
+          const enabled = manualEnabled || matchingBundles.length > 0;
+
+          // Merge Pre-Scripts (enabled bundles + manual)
+          const preParts: string[] = [];
+          for (const b of matchingBundles) {
+            if (b.preScript && b.preScript.trim().length > 0) {
+              preParts.push(`/* [XHermes Bundle Pre: ${b.name} v${b.version}] */\n${b.preScript}`);
+            }
+          }
+          if (manual && manual.enabled && manual.preScriptEnabled) {
+            const manualPre = currentScripts.find(sc => sc.id === manual.preScriptId)?.code || '';
+            if (manualPre.trim().length > 0) preParts.push(manualPre);
+          }
+
+          // Merge Post-Scripts (manual + enabled bundles)
+          const postParts: string[] = [];
+          if (manual && manual.enabled && manual.postScriptEnabled) {
+            const manualPost = currentScripts.find(sc => sc.id === manual.postScriptId)?.code || '';
+            if (manualPost.trim().length > 0) postParts.push(manualPost);
+          }
+          for (const b of matchingBundles) {
+            if (b.postScript && b.postScript.trim().length > 0) {
+              postParts.push(`/* [XHermes Bundle Post: ${b.name} v${b.version}] */\n${b.postScript}`);
+            }
+          }
+
+          // Merge Dynamic Libraries (manual + enabled bundles)
+          const manualLibIds = manual && manual.enabled && manual.dynamicLibrariesEnabled
+            ? (manual.dynamicLibraryIds || [])
+            : [];
+          const manualResolvedLibs = currentLibraries.filter(
+            l => l.enabled && manualLibIds.includes(l.id),
+          );
+          const bundleResolvedLibs: DynamicLibrary[] = [];
+          for (const b of matchingBundles) {
+            if (Array.isArray(b.libraries)) {
+              for (const bl of b.libraries) {
+                if (bl.enabled !== false) bundleResolvedLibs.push(bl);
+              }
+            }
+          }
+          const combinedLibs = [...bundleResolvedLibs, ...manualResolvedLibs];
+
+          // Merge boolean settings (OR across manual + enabled bundles)
+          const blockOriginalBundle =
+            (manualEnabled && Boolean(manual?.blockOriginalBundle)) ||
+            matchingBundles.some(b => Boolean(b.settings?.blockOriginalBundle));
+          const injectWebView =
+            (manualEnabled && Boolean(manual?.injectWebView)) ||
+            matchingBundles.some(b => Boolean(b.settings?.injectWebView));
+          const enableWebViewDebugging =
+            (manualEnabled && Boolean(manual?.enableWebViewDebugging)) ||
+            matchingBundles.some(b => Boolean(b.settings?.enableWebViewDebugging));
+          const hollowProcess =
+            (manualEnabled && Boolean(manual?.hollowProcess)) ||
+            matchingBundles.some(b => Boolean(b.settings?.hollowProcess));
+          const webViewUrl =
+            (manualEnabled && manual?.webViewUrl?.trim()) ||
+            matchingBundles.find(b => b.settings?.webViewUrl?.trim())?.settings?.webViewUrl ||
+            '';
+
+          resolvedConfigs.push({
+            id: manual?.id || `bundle-pkg-${canonicalPkg}`,
+            targetPackage: canonicalPkg,
+            enabled,
+            preScript: preParts.join('\n\n'),
+            postScript: postParts.join('\n\n'),
+            preScriptEnabled: preParts.length > 0,
+            postScriptEnabled: postParts.length > 0,
+            blockOriginalBundle,
+            injectWebView,
+            enableWebViewDebugging,
+            webViewUrl,
+            hollowProcess,
+            dynamicLibrariesEnabled: combinedLibs.length > 0,
+            dynamicLibraries: combinedLibs,
+          });
+        }
+
         const metadataEntry = {
           id: '__metadata__', targetPackage: '__xhermes_metadata__', enabled: false,
           preScript: JSON.stringify(currentScripts), postScript: JSON.stringify(currentConfigs),
           preScriptEnabled: false, postScriptEnabled: false, blockOriginalBundle: false,
           injectWebView: false, enableWebViewDebugging: false,
-          webViewUrl: JSON.stringify({ remote: currentRemote, libraries: currentLibraries }),
+          webViewUrl: JSON.stringify({
+            remote: currentRemote,
+            libraries: currentLibraries,
+            bundles: currentBundles,
+          }),
         };
         await XHermesModule.saveConfigs(JSON.stringify([...resolvedConfigs, metadataEntry]));
         await checkModuleActive();
@@ -740,6 +867,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
           xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
           xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
+          xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
           showToast('Değişiklikler kaydedildi');
         }
       }
@@ -748,6 +876,58 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     } finally {
       setLoading(false);
     }
+  };
+
+  const handlePickAndInstallBundle = async () => {
+    try {
+      if (!XHermesModule?.pickAndInstallBundle) {
+        Alert.alert('Hata', 'Paket yükleyici bu sürümde desteklenmiyor.');
+        return;
+      }
+      const resJson = await XHermesModule.pickAndInstallBundle();
+      const installed: InstalledBundle = JSON.parse(resJson);
+      const exists = bundles.some(b => b.id === installed.id);
+      const updated = exists
+        ? bundles.map(b => (b.id === installed.id ? installed : b))
+        : [...bundles, installed];
+      setBundles(updated);
+      await saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+      showToast(exists ? `Modül güncellendi: ${installed.name}` : `Modül kuruldu: ${installed.name}`);
+    } catch (e: any) {
+      if (e?.code === 'PICK_CANCELLED') return;
+      Alert.alert(
+        e?.code === 'INVALID_BUNDLE' ? 'Geçersiz Paket / Manifest' : 'Paket Yükleme Hatası',
+        e?.message || 'Paket kurulamadı.',
+      );
+    }
+  };
+
+  const handleToggleBundle = (id: string, enabled: boolean) => {
+    const updated = bundles.map(b => (b.id === id ? { ...b, enabled } : b));
+    setBundles(updated);
+    saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+  };
+
+  const handleDeleteBundle = (bundle: InstalledBundle) => {
+    Alert.alert(
+      'Modülü Kaldır',
+      `'${bundle.name}' modülü ve içeriğindeki kütüphaneler kaldırılacak. Manuel ayarlarınız etkilenmez. Devam edilsin mi?`,
+      [
+        { text: 'İptal', style: 'cancel' },
+        {
+          text: 'Kaldır',
+          style: 'destructive',
+          onPress: async () => {
+            if (XHermesModule?.deleteBundleFiles) {
+              try { await XHermesModule.deleteBundleFiles(bundle.id); } catch {}
+            }
+            const filtered = bundles.filter(b => b.id !== bundle.id);
+            setBundles(filtered);
+            await saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, filtered);
+          },
+        },
+      ],
+    );
   };
 
   const handlePickLibraryFile = async () => {
@@ -1321,6 +1501,90 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             </ScrollView>
           )}
 
+          {/* ═══════════ MODULES (BUNDLES) TAB ═══════════ */}
+          {currentTab === 'modules' && (
+            <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Modüller ({bundles.length})</Text>
+                <Text style={s.cardDesc}>
+                  ZIP / .xhermes paketleri yükleyin. Her paket kendi manifest.json, hedef kapsam, Pre/Post betik ve .so kütüphanelerini mevcut manuel ayarlarınızla çakışmadan birleştirir.
+                </Text>
+                <TouchableOpacity
+                  style={[s.btnPrimary, { marginTop: 10, alignSelf: 'stretch' }]}
+                  onPress={handlePickAndInstallBundle}>
+                  <Text style={s.btnPrimaryText}>Paket Yükle (.zip / .xhermes)</Text>
+                </TouchableOpacity>
+              </View>
+
+              {bundles.length === 0 ? (
+                <View style={s.card}>
+                  <Text style={[s.cardDesc, { textAlign: 'center', marginBottom: 0 }]}>
+                    Henüz kurulu modül paketi yok. Cihazdan dosya seçebilir veya XHermes-VSCode / Web Studio üzerinden uzaktan kurabilirsiniz.
+                  </Text>
+                </View>
+              ) : (
+                bundles.map(b => (
+                  <View key={b.id} style={s.card}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <View style={{ flex: 1, marginRight: 10 }}>
+                        <Text style={s.cardTitle}>{b.name}</Text>
+                        <Text style={{ color: C.primary, fontSize: 11, fontWeight: '600', marginTop: 2 }}>
+                          v{b.version}{b.author ? ` • ${b.author}` : ''} • {b.targetPackage}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={b.enabled}
+                        onValueChange={(val) => handleToggleBundle(b.id, val)}
+                        trackColor={{ false: C.surfaceBright, true: C.primaryContainer }}
+                        thumbColor={b.enabled ? C.primary : C.outline}
+                      />
+                    </View>
+                    {!!b.description && (
+                      <Text style={[s.cardDesc, { marginTop: 8, marginBottom: 6 }]}>{b.description}</Text>
+                    )}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {!!b.preScript && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.primaryContainer }}>
+                          <Text style={{ color: C.onPrimaryContainer, fontSize: 11, fontWeight: '600' }}>Pre-Script</Text>
+                        </View>
+                      )}
+                      {!!b.postScript && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.primaryContainer }}>
+                          <Text style={{ color: C.onPrimaryContainer, fontSize: 11, fontWeight: '600' }}>Post-Script</Text>
+                        </View>
+                      )}
+                      {b.libraries.length > 0 && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.successContainer }}>
+                          <Text style={{ color: C.success, fontSize: 11, fontWeight: '600' }}>{b.libraries.length} .so</Text>
+                        </View>
+                      )}
+                      {b.settings?.blockOriginalBundle && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
+                          <Text style={{ color: C.warning, fontSize: 11, fontWeight: '600' }}>Block</Text>
+                        </View>
+                      )}
+                      {b.settings?.injectWebView && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
+                          <Text style={{ color: C.onSurface, fontSize: 11, fontWeight: '600' }}>WebView</Text>
+                        </View>
+                      )}
+                      {b.settings?.hollowProcess && (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surfaceHigh }}>
+                          <Text style={{ color: C.tertiary, fontSize: 11, fontWeight: '600' }}>Hollow</Text>
+                        </View>
+                      )}
+                    </View>
+                    <TouchableOpacity
+                      style={[s.btnDanger, { marginTop: 12 }]}
+                      onPress={() => handleDeleteBundle(b)}>
+                      <Text style={s.btnDangerText}>Modülü Kaldır</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          )}
+
           {/* ═══════════ SCRIPTS TAB ═══════════ */}
           {currentTab === 'scripts' && (
             <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -1736,6 +2000,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           {([
             { key: 'home', label: 'Ana Sayfa', icon: ICONS.home },
             { key: 'apps', label: 'Uygulamalar', icon: ICONS.apps },
+            { key: 'modules', label: 'Modüller', icon: ICONS.modules },
             { key: 'scripts', label: 'Scriptler', icon: ICONS.code },
             { key: 'settings', label: 'Ayarlar', icon: ICONS.settings },
           ] as const).map(tab => {

@@ -21,6 +21,32 @@ export interface DynamicLibrary {
   hermesExportHint?: string;
 }
 
+export interface BundleSettings {
+  blockOriginalBundle: boolean;
+  injectWebView: boolean;
+  enableWebViewDebugging: boolean;
+  webViewUrl: string;
+  hollowProcess: boolean;
+}
+
+export interface InstalledBundle {
+  id: string;
+  manifestVersion: number;
+  name: string;
+  version: string;
+  author?: string;
+  description?: string;
+  targetPackage: string;
+  enabled: boolean;
+  installedAt: number;
+  settings: BundleSettings;
+  preScript: string;
+  postScript: string;
+  preScriptFile?: string;
+  postScriptFile?: string;
+  libraries: DynamicLibrary[];
+}
+
 export interface PackageConfig {
   id: string;
   targetPackage: string;

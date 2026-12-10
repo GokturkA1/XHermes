@@ -1,4 +1,4 @@
-# XHermes (v1.2.2)
+# XHermes (v1.3.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -24,7 +24,10 @@
     ```
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
 - **Uzak Bağlantı ve Senkronizasyon (XHMP v1)**:
-  - JSON-RPC 2.0 over WebSocket tabanlı **XHMP v1** protokolü ile [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server) ve [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode) uzantısına bağlanarak betik, hedef ayarları ve `.so` kütüphanelerini çift yönlü senkronize eder.
+  - JSON-RPC 2.0 over WebSocket tabanlı **XHMP v1** protokolü ile [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server) ve [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode) uzantısına bağlanarak betik, hedef ayarları, `.so` kütüphaneleri ve `.zip`/`.xhermes` modül paketlerini çift yönlü senkronize eder.
+- **Bundle Paket (Modül) Desteği (`.xhermes` / `.zip`)**:
+  - `manifest.json` + Pre/Post script + opsiyonel `.so` kütüphanelerini tek bir ZIP arşivinde toplayarak **Modüller** sekmesinden yükleme, aktif/pasif yapma ve kaldırma (mevcut manuel ayarlarla çakışmadan birleştirilir).
+  - Detaylı paket ve manifest şeması için bkz: [docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md).
 - **Vector Self-Scope Aktiflik Algılama**:
   - Modül kendi kapsamına (`com.xhermes`) alındığında Vector / libxposed API 101+ (ve LSPatch API 82) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; self-scope kapalıysa ortam/IPC tabanlı fallback mekanizması devreye girer.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
