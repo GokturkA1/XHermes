@@ -1,21 +1,38 @@
 # XHermes (v1.2.2)
 
-**XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / LSPatch** modülüdür.
+**XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
 ---
 
 ## 📌 Modül Özellikleri
 
 - **JavaScript Betik Enjeksiyonu**:
-  - **Pre-Script**: Orijinal JS paketi yüklenmeden önce belirtilen harici `.js` dosyasını çalıştırır.
+  - **Pre-Script**: Orijinal JS paketi yüklenmeden önce belirtilen betiği çalıştırır.
   - **Post-Script**: Orijinal JS paketi yüklendikten sonra betiği çalıştırır.
-  - Legacy (`CatalystInstanceImpl`) ve Bridgeless (`ReactInstance`) React Native mimarilerini kancalamayı dener.
+  - Legacy (`CatalystInstanceImpl`) ve Bridgeless (`ReactInstance`) React Native mimarilerini destekler.
+- **Gelişmiş Uygulama İçi Kod Editörü**:
+  - Yüksek kontrastlı JavaScript sözdizimi renklendirmesi, senkronize satır numaraları, hızlı ekleme çubuğu (`Tab`, `{}`, `()`, `[]`, `=>`, `""`, `;`, `console.log()`), Geri Al / İleri Al ve tam ekran düzenleme modu.
+  - **Büyük Dosya Hızlı Modu (`>18 KB`)**: Büyük betiklerde donmayı önlemek için otomatik olarak hafif düz editöre geçer; küçük dosyalarda üst çubuktan tek dokunuşla **Renk / Düz** geçişi yapılabilir.
+- **Dynamic Library Injection (`.so`) ve Hermes FFI Köprüsü**:
+  - Cihazdan **Dosya Seç (SAF)** ile veya uzak sunucu / VS Code üzerinden `.so` kütüphaneleri eklenebilir; kütüphaneler Binder IPC (`SettingsProvider`) üzerinden hedef sürecin özel deposuna aktarılıp ABI uyumluluğuna göre `System.load()` ile yüklenir.
+  - **Yükleme Aşamaları**: `early` (`Application.attach` sonrası), `before_bundle` (bundle & Pre-Script öncesi) ve `after_bundle` (bundle sonrası).
+  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so`)**: `JNI_OnLoad` içeren kütüphanelerin yanı sıra düz `extern "C"` fonksiyonlarını da Hermes JS'ten doğrudan `globalThis.__XHermes` üzerinden çağırabilirsiniz:
+    ```js
+    await globalThis.__XHermes.hasSymbol("libsum.so", "sum");
+    const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
+    const result = await sum(3, 5); // 8
+    ```
+  - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
+- **Uzak Bağlantı ve Senkronizasyon (XHMP v1)**:
+  - JSON-RPC 2.0 over WebSocket tabanlı **XHMP v1** protokolü ile [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server) ve [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode) uzantısına bağlanarak betik, hedef ayarları ve `.so` kütüphanelerini çift yönlü senkronize eder.
+- **Vector Self-Scope Aktiflik Algılama**:
+  - Modül kendi kapsamına (`com.xhermes`) alındığında Vector / libxposed API 101+ (ve LSPatch API 82) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; self-scope kapalıysa ortam/IPC tabanlı fallback mekanizması devreye girer.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
-- **WebView Enjeksiyonu**: React Native Activity açılışında yerel arayüzü ezerek ekrana `android.webkit.WebView` nesnesi yerleştirir.
+- **WebView Enjeksiyonu**: React Native Activity açılışında yerel arayüzü ezerek ekrana `android.webkit.WebView` nesnesi yerleştirir (opsiyonel Chrome DevTools debugging destekli).
 - **Hollow Process (İçi Boş Süreç) Modu**:
-  - Uygulamanın `Application.onCreate` çağrısını ve tanımlı `ContentProvider` yapılarını (Sentry, analitik vb.) atlamayı amaçlar.
+  - Uygulamanın `Application.onCreate` çağrısını ve tanımlı `ContentProvider` yapılarını atlamayı amaçlar.
   - Activity yaşam döngüsü çağrılarındaki (`onCreate`, `onResume`, `onWindowFocusChanged` vb.) unhandled istisnaları bastırmaya çalışır.
-- **React Native Uygulama Tespiti**: Cihazda yüklü paketleri tarayarak React Native kullanan uygulamaları listede gösterir.
+- **React Native Uygulama Tespiti**: Cihazda yüklü paketleri LibChecker kurallarına göre tarayarak React Native kullanan uygulamaları listede işaretler.
 - **XLog**: Logcat üzerinde log takibini `TAG = "XHermes"` etiketi altında toplar.
 
 ---
@@ -46,37 +63,46 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 
 - **Android Sürümü**: Android 7.0 (API 24) ve üzeri.
 - **Xposed Çerçevesi**:
-  - **LSPosed** (Rootlu cihazlar)
+  - **Vector / LSPosed** (Rootlu cihazlar — self-scope aktiflik tespiti için `com.xhermes` kapsamda tutulabilir)
   - **LSPatch** (Rootsuz cihazlar için APK yamalama)
-- **Kapsam (Scope)**: Hedef uygulamanın LSPosed üzerinde modül kapsamına eklenmesi gereklidir.
+- **Kapsam (Scope)**: Hedef uygulamanın Xposed yöneticisi üzerinde modül kapsamına eklenmesi gereklidir.
 - **Önemli**: `android` sistem paketi **asla** modül kapsamına eklenmemelidir (System Server çökmesini önlemek için).
 
 ---
 
 ## 🛠️ Kurulum ve Kullanım
 
-1. **Modülü Aktifleştirin**: XHermes APK'sını yükleyin ve LSPosed / LSPatch üzerinden hedef uygulamayı kapsama ekleyip aktifleştirin.
-2. **Ayarları Yapılandırın**: XHermes uygulamasını açın:
-   - Hedef uygulamayı seçin.
-   - Çalıştırılacak Pre/Post JS betik yollarını belirtin.
-   - WebView kullanacaksanız **Inject WebView** seçeneğini açıp URL girin.
-   - Başlatıcıları devreden çıkarmak istiyorsanız **Hollow Process** modunu seçin.
-3. **Ayarları Kaydedin** ve hedef uygulamayı yeniden başlatın.
+1. **APK Kurulumu**: [Releases](https://github.com/GokturkA1/XHermes/releases) sayfasından güncel `XHermes-v*-release.apk` (veya `debug.apk`) dosyasını indirip kurun.
+2. **Modülü Aktifleştirin**: Vector / LSPosed / LSPatch üzerinden XHermes modülünü aktifleştirip hedef uygulamayı kapsama ekleyin.
+3. **Ayarları Yapılandırın**: XHermes uygulamasını açın:
+   - **Uygulamalar** sekmesinden hedef uygulamayı ekleyin; Pre/Post script, Dynamic Library (`.so`), WebView veya Hollow Process seçeneklerini yapılandırın.
+   - **Scriptler** sekmesinden sözdizimi renklendirmeli editörle betiklerinizi yazın ve `.so` kütüphanelerinizi **Dosya Seç** ile ekleyip sembollerini inceleyin.
+   - **Ayarlar** sekmesinden isteğe bağlı olarak **Uzak Bağlantı (XHMP v1)** bilgilerini girip VS Code veya Web Dashboard ile bağlanın.
+4. **Hedef Uygulamayı Yeniden Başlatın** (Force Stop + yeniden açılış).
 
 ---
 
-## 💻 Kaynak Koddan Derleme
+## 🔗 Ekosistem Depoları
 
-### Gereksinimler
+- **Uzak Yönetim Sunucusu & Web Dashboard:** [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server)
+- **VS Code Uzantısı (`.vsix`):** [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode)
+
+---
+
+## 💻 Kaynak Koddan Derleme & CI/CD
+
+Proje GitHub Actions ([android-build.yml](.github/workflows/android-build.yml)) ile otomatik olarak Debug ve Release APK derler ve `v*` etiketlerinde GitHub Release oluşturur.
+
+### Yerel Derleme Gereksinimleri
 - Node.js `v22+`
-- JDK 17+
-- Android SDK (API 36) & NDK (`27.1.12297006`)
+- JDK `17+`
+- Android SDK (API `36`), Build Tools `36.0.0`, CMake `3.22.1` & NDK `27.1.12297006`
 
 ### Komutlar
 ```bash
 npm install
 
 cd android
-.\gradlew.bat assembleDebug
+./gradlew assembleDebug assembleRelease
 ```
-*Derlenen APK konumu: `android/app/build/outputs/apk/debug/app-debug.apk`*
+*Derlenen APK konumları: `android/app/build/outputs/apk/debug/app-debug.apk` ve `android/app/build/outputs/apk/release/app-release.apk`*
