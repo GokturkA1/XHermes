@@ -2,9 +2,24 @@ package com.xhermes.module
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
+import android.os.Build
+import android.os.Process
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+
+data class DynamicLibRuntimeEntry(
+    val id: String,
+    val name: String,
+    val fileName: String,
+    val abi: String,
+    val loadStage: String,
+    val sourcePath: String,
+    val hermesExportHint: String,
+    var stagedPath: String? = null,
+    var loaded: Boolean = false,
+    var error: String? = null,
+)
 
 object ConfigManager {
     var preScript = ""
@@ -18,12 +33,31 @@ object ConfigManager {
     var hollowProcess = false
     var preScriptPath: String? = null
     var postScriptPath: String? = null
+    var preludeScriptPath: String? = null
+
+    var dynamicLibrariesEnabled = false
+    val dynamicLibraries = mutableListOf<DynamicLibRuntimeEntry>()
+    private val loadedLibraryIds = mutableSetOf<String>()
+
+    fun getProcessAbi(): String {
+        val is64 = try {
+            Process.is64Bit()
+        } catch (_: Throwable) {
+            true
+        }
+        val abis = Build.SUPPORTED_ABIS ?: emptyArray()
+        if (is64) {
+            abis.firstOrNull { it.contains("64") }?.let { return it }
+        } else {
+            abis.firstOrNull { !it.contains("64") }?.let { return it }
+        }
+        return abis.firstOrNull() ?: if (is64) "arm64-v8a" else "armeabi-v7a"
+    }
 
     fun loadConfig(context: Context, packageName: String, moduleAppInfo: android.content.pm.ApplicationInfo?): Boolean {
         try {
             var configsJson: String? = null
-            
-            // Query ContentProvider IPC directly
+
             XLog.i("Querying ContentProvider IPC...")
             var moduleCtx: Context? = null
             if (moduleAppInfo != null) {
@@ -40,34 +74,32 @@ object ConfigManager {
                 }
             }
 
-            // Fallback to createPackageContext if direct instantiation fails
             if (moduleCtx == null) {
                 try {
                     moduleCtx = context.createPackageContext("com.xhermes", Context.CONTEXT_IGNORE_SECURITY)
-                } catch (ignored: Throwable) {}
+                } catch (_: Throwable) {}
             }
 
-                // Query ContentProvider using the module context resolver or fallback context resolver
-                try {
-                    val resolver = moduleCtx?.contentResolver ?: context.contentResolver
-                    val uri = Uri.parse("content://com.xhermes.provider/settings")
-                    val cursor = resolver.query(uri, null, null, null, null)
-                    if (cursor != null) {
-                        cursor.use {
-                            if (it.moveToFirst()) {
-                                val idx = it.getColumnIndex("configs_json")
-                                if (idx != -1) {
-                                    configsJson = it.getString(idx)
-                                    XLog.i("Retrieved configs via SettingsProvider: $configsJson")
-                                }
+            val resolver = moduleCtx?.contentResolver ?: context.contentResolver
+            try {
+                val uri = Uri.parse("content://com.xhermes.provider/settings")
+                val cursor = resolver.query(uri, null, null, null, null)
+                if (cursor != null) {
+                    cursor.use {
+                        if (it.moveToFirst()) {
+                            val idx = it.getColumnIndex("configs_json")
+                            if (idx != -1) {
+                                configsJson = it.getString(idx)
+                                XLog.i("Retrieved configs via SettingsProvider.")
                             }
                         }
-                    } else {
-                        XLog.w("SettingsProvider query returned null cursor.")
                     }
-                } catch (e: Throwable) {
-                    XLog.e("SettingsProvider query failed: " + e.message, e)
+                } else {
+                    XLog.w("SettingsProvider query returned null cursor.")
                 }
+            } catch (e: Throwable) {
+                XLog.e("SettingsProvider query failed: " + e.message, e)
+            }
 
             if (configsJson == null) {
                 XLog.i("Unable to retrieve any configuration json via ContentProvider IPC.")
@@ -75,7 +107,7 @@ object ConfigManager {
             }
 
             val jsonArray = JSONArray(configsJson)
-            var matchedConfig: org.json.JSONObject? = null
+            var matchedConfig: JSONObject? = null
             for (i in 0 until jsonArray.length()) {
                 val config = jsonArray.getJSONObject(i)
                 val target = config.optString("targetPackage", "").trim()
@@ -102,6 +134,17 @@ object ConfigManager {
             enableWebViewDebugging = matchedConfig.optBoolean("enableWebViewDebugging", false)
             webViewUrl = matchedConfig.optString("webViewUrl", "")
             hollowProcess = matchedConfig.optBoolean("hollowProcess", false)
+            dynamicLibrariesEnabled = matchedConfig.optBoolean("dynamicLibrariesEnabled", false)
+
+            // Parse & stage dynamic libraries (.so)
+            dynamicLibraries.clear()
+            loadedLibraryIds.clear()
+            if (dynamicLibrariesEnabled) {
+                val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
+                if (libsJson != null) {
+                    stageDynamicLibraries(context, resolver, libsJson)
+                }
+            }
 
             // Write scripts into the target application's private internal storage
             val filesDir = context.filesDir
@@ -132,6 +175,200 @@ object ConfigManager {
         } catch (t: Throwable) {
             XLog.e("Failed to load config", t)
             return false
+        }
+    }
+
+    private fun stageDynamicLibraries(
+        context: Context,
+        resolver: android.content.ContentResolver,
+        libsJson: JSONArray,
+    ) {
+        val processAbi = getProcessAbi()
+        val targetLibsDir = File(context.filesDir, "xhermes_libs")
+        if (!targetLibsDir.exists()) targetLibsDir.mkdirs()
+
+        for (i in 0 until libsJson.length()) {
+            val obj = libsJson.optJSONObject(i) ?: continue
+            if (!obj.optBoolean("enabled", true)) continue
+
+            val id = obj.optString("id", "lib-$i")
+            val name = obj.optString("name", "unnamed.so")
+            val fileName = File(obj.optString("fileName", name)).name
+            val abi = obj.optString("abi", "any").trim().lowercase()
+            val loadStage = obj.optString("loadStage", "before_bundle").trim().lowercase()
+            val sourcePath = obj.optString("sourcePath", "").trim()
+            val hermesExportHint = obj.optString("hermesExportHint", "").trim()
+
+            if (abi != "any" && abi.isNotEmpty() && !abi.equals(processAbi, ignoreCase = true)) {
+                XLog.i("Skipping dynamic library '$name' (ABI mismatch: lib=$abi, process=$processAbi)")
+                continue
+            }
+
+            val entry = DynamicLibRuntimeEntry(
+                id = id,
+                name = name,
+                fileName = fileName,
+                abi = abi,
+                loadStage = loadStage,
+                sourcePath = sourcePath,
+                hermesExportHint = hermesExportHint,
+            )
+
+            try {
+                val destFile = File(targetLibsDir, fileName)
+                var copied = false
+
+                // 1. Stream binary from XHermes SettingsProvider over Binder IPC
+                if (fileName.isNotEmpty()) {
+                    try {
+                        val libUri = Uri.parse("content://com.xhermes.provider/libs/$fileName")
+                        resolver.openInputStream(libUri)?.use { input ->
+                            destFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                            copied = true
+                        }
+                    } catch (e: Throwable) {
+                        XLog.w("Provider stream failed for '$fileName': ${e.message}")
+                    }
+                }
+
+                // 2. Fallback to direct sourcePath if provided
+                if (!copied && sourcePath.isNotEmpty()) {
+                    val srcFile = File(sourcePath)
+                    if (srcFile.exists() && srcFile.isFile) {
+                        srcFile.copyTo(destFile, overwrite = true)
+                        copied = true
+                    }
+                }
+
+                if (copied && destFile.exists()) {
+                    destFile.setReadable(true, true)
+                    destFile.setExecutable(true, true)
+                    entry.stagedPath = destFile.absolutePath
+                    XLog.i("Staged dynamic library '$name' -> ${destFile.absolutePath}")
+                } else {
+                    entry.error = "Library binary could not be staged"
+                    XLog.w("Failed to stage dynamic library '$name'")
+                }
+            } catch (t: Throwable) {
+                entry.error = t.message ?: "Stage error"
+                XLog.e("Error staging dynamic library '$name'", t)
+            }
+
+            dynamicLibraries.add(entry)
+        }
+    }
+
+    @Synchronized
+    fun loadLibrariesForStage(stage: String) {
+        if (!dynamicLibrariesEnabled || dynamicLibraries.isEmpty()) return
+
+        for (lib in dynamicLibraries) {
+            if (lib.loadStage != stage) continue
+            if (loadedLibraryIds.contains(lib.id)) continue
+
+            val path = lib.stagedPath
+            if (path.isNullOrEmpty()) {
+                if (lib.error == null) lib.error = "No staged path"
+                continue
+            }
+
+            try {
+                XLog.i("Loading dynamic library '${lib.name}' at stage '$stage' from $path")
+                System.load(path)
+                lib.loaded = true
+                lib.error = null
+                loadedLibraryIds.add(lib.id)
+                XLog.i("Successfully loaded dynamic library '${lib.name}' (JNI_OnLoad invoked if present).")
+            } catch (t: Throwable) {
+                lib.loaded = false
+                lib.error = t.message ?: t.javaClass.simpleName
+                XLog.e("Failed to load dynamic library '${lib.name}' at stage '$stage'", t)
+            }
+        }
+    }
+
+    fun writeHermesPreludeFile(context: Context): String? {
+        try {
+            val filesDir = context.filesDir ?: return null
+            val libsArray = JSONArray()
+            for (lib in dynamicLibraries) {
+                libsArray.put(
+                    JSONObject().apply {
+                        put("id", lib.id)
+                        put("name", lib.name)
+                        put("fileName", lib.fileName)
+                        put("abi", lib.abi)
+                        put("loadStage", lib.loadStage)
+                        put("path", lib.stagedPath ?: "")
+                        put("loaded", lib.loaded)
+                        put("error", lib.error ?: JSONObject.NULL)
+                        put("hermesExportHint", lib.hermesExportHint)
+                    }
+                )
+            }
+
+            val abi = getProcessAbi()
+            val preludeJs = """
+                // Auto-generated XHermes Runtime & Dynamic Library Bridge Prelude (v1.0.0)
+                (function() {
+                  var libs = ${libsArray.toString()};
+                  function findLib(nameOrId) {
+                    for (var i = 0; i < libs.length; i++) {
+                      if (libs[i].id === nameOrId || libs[i].name === nameOrId || libs[i].fileName === nameOrId) {
+                        return libs[i];
+                      }
+                    }
+                    return null;
+                  }
+                  function resolveModule(moduleName) {
+                    if (!moduleName) return null;
+                    if (typeof global !== 'undefined' && global[moduleName]) return global[moduleName];
+                    if (typeof globalThis !== 'undefined' && globalThis[moduleName]) return globalThis[moduleName];
+                    if (typeof global !== 'undefined' && typeof global.__turboModuleProxy === 'function') {
+                      try {
+                        var tm = global.__turboModuleProxy(moduleName);
+                        if (tm) return tm;
+                      } catch (_) {}
+                    }
+                    return null;
+                  }
+                  var bridge = {
+                    version: "1.0.0",
+                    abi: "$abi",
+                    libs: libs,
+                    getLib: findLib,
+                    hasLib: function(nameOrId) {
+                      var l = findLib(nameOrId);
+                      return !!(l && l.loaded);
+                    },
+                    getExport: function(nameOrId) {
+                      var l = findLib(nameOrId);
+                      var hint = (l && l.hermesExportHint) ? l.hermesExportHint : nameOrId;
+                      return resolveModule(hint);
+                    },
+                    callNative: function(moduleName, methodName) {
+                      var mod = resolveModule(moduleName);
+                      if (!mod || typeof mod[methodName] !== 'function') {
+                        throw new Error('[XHermes] Native export not found: ' + moduleName + '.' + methodName);
+                      }
+                      var args = Array.prototype.slice.call(arguments, 2);
+                      return mod[methodName].apply(mod, args);
+                    }
+                  };
+                  if (typeof global !== 'undefined') global.__XHermes = bridge;
+                  if (typeof globalThis !== 'undefined') globalThis.__XHermes = bridge;
+                })();
+            """.trimIndent()
+
+            val preludeFile = File(filesDir, "xhermes-runtime-prelude.js")
+            preludeFile.writeText(preludeJs)
+            preludeScriptPath = preludeFile.absolutePath
+            return preludeScriptPath
+        } catch (t: Throwable) {
+            XLog.e("Failed to write Hermes prelude file", t)
+            return null
         }
     }
 }

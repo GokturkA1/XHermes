@@ -25,8 +25,33 @@ class LSPatchEntry : IXposedHookLoadPackage {
         if (lpparam == null) return
         val pkg = lpparam.packageName
 
-        // 1. If loading our own app, mark module as active via SharedPreferences
+        // 1. If loading our own app, hook ModuleStatus self-scope probe AND mark SharedPreferences
         if (pkg == "com.xhermes") {
+            try {
+                XposedHelpers.findAndHookMethod(
+                    "com.xhermes.ModuleStatus",
+                    lpparam.classLoader,
+                    "isSelfHooked",
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            param.result = true
+                        }
+                    }
+                )
+                XposedHelpers.findAndHookMethod(
+                    "com.xhermes.ModuleStatus",
+                    lpparam.classLoader,
+                    "getFrameworkInfo",
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            param.result = "Xposed / LSPatch (API 82)"
+                        }
+                    }
+                )
+                XLog.i("Self-scope ModuleStatus hook installed for com.xhermes (LSPatch).")
+            } catch (t: Throwable) {
+                XLog.e("Failed to hook ModuleStatus (LSPatch)", t)
+            }
             try {
                 XposedHelpers.findAndHookMethod(
                     android.app.Application::class.java,
@@ -124,6 +149,13 @@ class LSPatchEntry : IXposedHookLoadPackage {
         if (!enabled) {
             XLog.i("XHermes", "Target app is not enabled in settings. Skipping hooks (LSPatch).")
             return
+        }
+
+        // Load early-stage dynamic native libraries (.so)
+        try {
+            ConfigManager.loadLibrariesForStage("early")
+        } catch (t: Throwable) {
+            XLog.e("XHermes", "Early dynamic library loading failed (LSPatch)", t)
         }
 
         // Aggressive Hollowing: Setup pre-instantiation & ContentProvider hooks ONLY if hollowProcess is active
@@ -881,6 +913,17 @@ class LSPatchEntry : IXposedHookLoadPackage {
     }
 
     private fun doPreInjection(catalystInstance: Any, loadSynchronously: Boolean) {
+        try {
+            ConfigManager.loadLibrariesForStage("before_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null) {
+                XposedHelpers.callMethod(catalystInstance, "loadScriptFromFile", preludePath, preludePath, loadSynchronously)
+                XLog.i("(Legacy) Injected Hermes runtime prelude (__XHermes) (LSPatch).")
+            }
+        } catch (t: Throwable) {
+            XLog.e("Legacy prelude / before_bundle library injection failed (LSPatch)", t)
+        }
+
         if (ConfigManager.preScriptEnabled && ConfigManager.preScriptPath != null) {
             try {
                 XLog.i("(Legacy) Loading pre-injection JS payload: " + ConfigManager.preScriptPath + " (LSPatch)")
@@ -892,6 +935,16 @@ class LSPatchEntry : IXposedHookLoadPackage {
     }
 
     private fun doPostInjection(catalystInstance: Any, loadSynchronously: Boolean) {
+        try {
+            ConfigManager.loadLibrariesForStage("after_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null && ConfigManager.dynamicLibrariesEnabled && ConfigManager.dynamicLibraries.any { it.loadStage == "after_bundle" }) {
+                XposedHelpers.callMethod(catalystInstance, "loadScriptFromFile", preludePath, preludePath, loadSynchronously)
+            }
+        } catch (t: Throwable) {
+            XLog.e("Legacy after_bundle library injection failed (LSPatch)", t)
+        }
+
         if (ConfigManager.postScriptEnabled && ConfigManager.postScriptPath != null) {
             try {
                 XLog.i("(Legacy) Loading post-injection JS payload: " + ConfigManager.postScriptPath + " (LSPatch)")
@@ -903,6 +956,18 @@ class LSPatchEntry : IXposedHookLoadPackage {
     }
 
     private fun doPreInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+        try {
+            ConfigManager.loadLibrariesForStage("before_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null) {
+                val preludeLoader = XposedHelpers.callStaticMethod(jsBundleLoaderClass, "createFileLoader", preludePath, preludePath, false)
+                XposedHelpers.callMethod(reactInstance, "loadJSBundle", preludeLoader)
+                XLog.i("(Bridgeless) Injected Hermes runtime prelude (__XHermes) (LSPatch).")
+            }
+        } catch (t: Throwable) {
+            XLog.e("Bridgeless prelude / before_bundle library injection failed (LSPatch)", t)
+        }
+
         if (ConfigManager.preScriptEnabled && ConfigManager.preScriptPath != null) {
             try {
                 XLog.i("(Bridgeless) Loading pre-injection JS payload: " + ConfigManager.preScriptPath + " (LSPatch)")
@@ -915,6 +980,17 @@ class LSPatchEntry : IXposedHookLoadPackage {
     }
 
     private fun doPostInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+        try {
+            ConfigManager.loadLibrariesForStage("after_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null && ConfigManager.dynamicLibrariesEnabled && ConfigManager.dynamicLibraries.any { it.loadStage == "after_bundle" }) {
+                val preludeLoader = XposedHelpers.callStaticMethod(jsBundleLoaderClass, "createFileLoader", preludePath, preludePath, false)
+                XposedHelpers.callMethod(reactInstance, "loadJSBundle", preludeLoader)
+            }
+        } catch (t: Throwable) {
+            XLog.e("Bridgeless after_bundle library injection failed (LSPatch)", t)
+        }
+
         if (ConfigManager.postScriptEnabled && ConfigManager.postScriptPath != null) {
             try {
                 XLog.i("(Bridgeless) Loading post-injection JS payload: " + ConfigManager.postScriptPath + " (LSPatch)")

@@ -120,18 +120,175 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun isModuleActive(promise: Promise) {
         try {
-            // 1. System level detection (LSPosed, Zygisk, LSPlant, LSPosed Manager)
+            // 1. Primary: Vector / libxposed / Xposed self-scope hook verification
+            if (ModuleStatus.isSelfHooked()) {
+                promise.resolve(true)
+                return
+            }
+
+            // 2. Fallback: System level detection (LSPosed, Zygisk, LSPlant, LSPosed Manager)
             if (isLSPosedEnvironmentDetected()) {
                 promise.resolve(true)
                 return
             }
 
-            // 2. Persistent activation flag from ContentProvider registration
+            // 3. Fallback: Persistent activation flag from ContentProvider / LSPatch registration
             val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-            val active = prefs.getBoolean("module_active", false)
-            promise.resolve(active)
+            if (prefs.getBoolean("module_active", false)) {
+                promise.resolve(true)
+                return
+            }
+
+            val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
+            promise.resolve(lsPatchPrefs.getBoolean("module_active", false))
         } catch (e: Exception) {
             promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun getModuleStatusDetail(promise: Promise) {
+        try {
+            val result = org.json.JSONObject()
+            if (ModuleStatus.isSelfHooked()) {
+                result.put("active", true)
+                result.put("method", "self-scope")
+                result.put("frameworkInfo", ModuleStatus.getFrameworkInfo().ifBlank { "Vector / libxposed" })
+                promise.resolve(result.toString())
+                return
+            }
+            if (isLSPosedEnvironmentDetected()) {
+                result.put("active", true)
+                result.put("method", "fallback-env")
+                result.put("frameworkInfo", "LSPosed / Zygisk (Fallback)")
+                promise.resolve(result.toString())
+                return
+            }
+            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+            val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("module_active", false) || lsPatchPrefs.getBoolean("module_active", false)) {
+                result.put("active", true)
+                result.put("method", "fallback-ipc")
+                result.put("frameworkInfo", "IPC / LSPatch (Fallback)")
+                promise.resolve(result.toString())
+                return
+            }
+            result.put("active", false)
+            result.put("method", "inactive")
+            result.put("frameworkInfo", "Not detected")
+            promise.resolve(result.toString())
+        } catch (e: Exception) {
+            promise.resolve("""{"active":false,"method":"error","frameworkInfo":""}""")
+        }
+    }
+
+    @ReactMethod
+    fun getAppVersion(promise: Promise) {
+        try {
+            val pm = reactApplicationContext.packageManager
+            val pkgInfo = pm.getPackageInfo(reactApplicationContext.packageName, 0)
+            val versionName = pkgInfo.versionName ?: "1.0.0"
+            val versionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.versionCode.toLong()
+            }
+            val obj = org.json.JSONObject().apply {
+                put("versionName", versionName)
+                put("versionCode", versionCode)
+            }
+            promise.resolve(obj.toString())
+        } catch (e: Exception) {
+            promise.reject("VERSION_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getDeviceAbi(promise: Promise) {
+        try {
+            val abis = android.os.Build.SUPPORTED_ABIS ?: emptyArray()
+            val obj = org.json.JSONObject().apply {
+                put("primary", abis.firstOrNull() ?: "arm64-v8a")
+                put("supported", org.json.JSONArray(abis.toList()))
+            }
+            promise.resolve(obj.toString())
+        } catch (e: Exception) {
+            promise.reject("ABI_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun saveDynamicLibrary(fileName: String, base64Data: String, promise: Promise) {
+        try {
+            val safeName = java.io.File(fileName).name
+            if (safeName.isEmpty() || safeName.contains("..")) {
+                promise.reject("INVALID_NAME", "Invalid library filename")
+                return
+            }
+            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
+            if (!libsDir.exists()) libsDir.mkdirs()
+
+            val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+            val outFile = java.io.File(libsDir, safeName)
+            outFile.writeBytes(bytes)
+
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val sha256 = digest.joinToString("") { "%02x".format(it) }
+
+            val res = org.json.JSONObject().apply {
+                put("fileName", safeName)
+                put("sizeBytes", bytes.size)
+                put("sha256", sha256)
+                put("path", outFile.absolutePath)
+            }
+            promise.resolve(res.toString())
+        } catch (e: Exception) {
+            promise.reject("SAVE_LIB_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun importDynamicLibraryFromPath(sourcePath: String, fileName: String, promise: Promise) {
+        try {
+            val src = java.io.File(sourcePath.trim())
+            if (!src.exists() || !src.isFile) {
+                promise.reject("NOT_FOUND", "Kaynak .so dosyası bulunamadı: $sourcePath")
+                return
+            }
+            val safeName = java.io.File(fileName.ifBlank { src.name }).name
+            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
+            if (!libsDir.exists()) libsDir.mkdirs()
+
+            val bytes = src.readBytes()
+            val outFile = java.io.File(libsDir, safeName)
+            outFile.writeBytes(bytes)
+
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            val sha256 = digest.joinToString("") { "%02x".format(it) }
+
+            val res = org.json.JSONObject().apply {
+                put("fileName", safeName)
+                put("sizeBytes", bytes.size)
+                put("sha256", sha256)
+                put("path", outFile.absolutePath)
+            }
+            promise.resolve(res.toString())
+        } catch (e: Exception) {
+            promise.reject("IMPORT_LIB_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun deleteDynamicLibraryFile(fileName: String, promise: Promise) {
+        try {
+            val safeName = java.io.File(fileName).name
+            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
+            val target = java.io.File(libsDir, safeName)
+            if (target.exists()) target.delete()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DELETE_LIB_ERROR", e.message, e)
         }
     }
 

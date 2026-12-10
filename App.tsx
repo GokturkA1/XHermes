@@ -21,12 +21,18 @@ import {
 import { CodeEditor } from './src/components/CodeEditor';
 import { XhmpDeviceClient } from './src/remote/xhmpClient';
 import {
+  AppVersionInfo,
+  DynamicLibrary,
   InstalledApp,
+  LibraryAbi,
+  LibraryLoadStage,
+  ModuleStatusDetail,
   PackageConfig,
   RemoteConnectionState,
   RemoteSettings,
   SavedScript,
 } from './src/types/xhermes';
+import pkgJson from './package.json';
 
 const { XHermesModule } = NativeModules;
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -154,6 +160,27 @@ const DEFAULT_SCRIPTS: SavedScript[] = [
 `,
     type: 'post',
   },
+  {
+    id: 'default-pre-dynlib',
+    name: 'Dynamic Library (.so) Köprüsü',
+    code: `// Enjekte edilen .so kütüphanelerini Hermes katmanından kontrol ve çağrı şablonu
+(function() {
+  if (typeof global.__XHermes === 'undefined') {
+    console.log("[-] __XHermes köprüsü bulunamadı.");
+    return;
+  }
+  console.log("[+] XHermes v" + global.__XHermes.version + " | ABI: " + global.__XHermes.abi);
+  console.log("[+] Enjekte edilen kütüphaneler:", JSON.stringify(global.__XHermes.libs));
+
+  // Örnek: Belirli bir kütüphane yüklendiyse JNI_OnLoad / JSI export'unu çağır
+  // if (global.__XHermes.hasLib("libmyhook.so")) {
+  //   const res = global.__XHermes.callNative("MyNativePlugin", "ping", "hello");
+  //   console.log("[+] Native yanıt:", res);
+  // }
+})();
+`,
+    type: 'pre',
+  },
 ];
 
 // ── Reusable Components ──────────────────────────────────────────────────────
@@ -275,11 +302,33 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const [remoteState, setRemoteState] = useState<RemoteConnectionState>('disconnected');
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
+  // Module status detail, APK version, ABI, and Dynamic Libraries (.so)
+  const [moduleStatus, setModuleStatus] = useState<ModuleStatusDetail>({
+    active: false,
+    method: 'inactive',
+    frameworkInfo: 'Kontrol ediliyor...',
+  });
+  const [appVersion, setAppVersion] = useState<AppVersionInfo>({
+    versionName: pkgJson.version || '1.0.0',
+    versionCode: 100,
+  });
+  const [deviceAbi, setDeviceAbi] = useState<string>('arm64-v8a');
+  const [dynamicLibraries, setDynamicLibraries] = useState<DynamicLibrary[]>([]);
+  const [newLibName, setNewLibName] = useState('');
+  const [newLibPath, setNewLibPath] = useState('');
+  const [newLibStage, setNewLibStage] = useState<LibraryLoadStage>('before_bundle');
+  const [newLibAbi, setNewLibAbi] = useState<LibraryAbi>('any');
+  const [newLibExportHint, setNewLibExportHint] = useState('');
+
   // Refs for fresh state inside WebSocket RPC callbacks
   const configsRef = useRef<PackageConfig[]>(configs);
   const scriptsRef = useRef<SavedScript[]>(scripts);
   const remoteSettingsRef = useRef<RemoteSettings>(remoteSettings);
+  const dynamicLibrariesRef = useRef<DynamicLibrary[]>(dynamicLibraries);
   const isActiveRef = useRef<boolean>(isActive);
+  const moduleStatusRef = useRef<ModuleStatusDetail>(moduleStatus);
+  const appVersionRef = useRef<AppVersionInfo>(appVersion);
+  const deviceAbiRef = useRef<string>(deviceAbi);
   const installedAppsRef = useRef<InstalledApp[]>(installedApps);
   const hookedPackagesRef = useRef<string[]>(hookedPackages);
   const xhmpClientRef = useRef<XhmpDeviceClient | null>(null);
@@ -287,7 +336,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   configsRef.current = configs;
   scriptsRef.current = scripts;
   remoteSettingsRef.current = remoteSettings;
+  dynamicLibrariesRef.current = dynamicLibraries;
   isActiveRef.current = isActive;
+  moduleStatusRef.current = moduleStatus;
+  appVersionRef.current = appVersion;
+  deviceAbiRef.current = deviceAbi;
   installedAppsRef.current = installedApps;
   hookedPackagesRef.current = hookedPackages;
 
@@ -301,6 +354,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   useEffect(() => {
     loadSettings();
     checkModuleActive();
+    fetchAppVersion();
+    fetchDeviceAbi();
     fetchInstalledApps();
     fetchHookedPackages();
 
@@ -386,9 +441,66 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           await saveStateToNative(updated, scriptsRef.current, remoteSettingsRef.current, true);
           return matched;
         },
+        getLibraries: () => dynamicLibrariesRef.current,
+        uploadLibrary: async (lib: DynamicLibrary, base64Data: string) => {
+          if (!XHermesModule?.saveDynamicLibrary) {
+            throw new Error('Native saveDynamicLibrary unsupported');
+          }
+          const fileName = lib.fileName || `${lib.id}.so`;
+          const resJson = await XHermesModule.saveDynamicLibrary(fileName, base64Data);
+          const meta = JSON.parse(resJson);
+          const storedLib: DynamicLibrary = {
+            ...lib,
+            fileName: meta.fileName,
+            sizeBytes: meta.sizeBytes,
+            sha256: meta.sha256,
+          };
+          const current = dynamicLibrariesRef.current;
+          const exists = current.some(l => l.id === storedLib.id);
+          const updated = exists
+            ? current.map(l => (l.id === storedLib.id ? storedLib : l))
+            : [...current, storedLib];
+          setDynamicLibraries(updated);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, updated);
+          showToast(`Uzak .so yüklendi: ${storedLib.name}`);
+          return storedLib;
+        },
+        upsertLibrary: async (lib: DynamicLibrary) => {
+          const current = dynamicLibrariesRef.current;
+          const exists = current.some(l => l.id === lib.id);
+          const updated = exists
+            ? current.map(l => (l.id === lib.id ? { ...l, ...lib } : l))
+            : [...current, lib];
+          setDynamicLibraries(updated);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, updated);
+          return lib;
+        },
+        deleteLibrary: async (id: string) => {
+          const target = dynamicLibrariesRef.current.find(l => l.id === id);
+          if (target?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
+            try {
+              await XHermesModule.deleteDynamicLibraryFile(target.fileName);
+            } catch {}
+          }
+          const filteredLibs = dynamicLibrariesRef.current.filter(l => l.id !== id);
+          const updatedConfigs = configsRef.current.map(c => ({
+            ...c,
+            dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+          }));
+          setDynamicLibraries(filteredLibs);
+          setConfigs(updatedConfigs);
+          await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, true, filteredLibs);
+          return true;
+        },
+        getDeviceAbi: () => deviceAbiRef.current,
         getInstalledApps: async () => installedAppsRef.current,
         getHookedPackages: async () => hookedPackagesRef.current,
-        getModuleStatus: () => ({ moduleActive: isActiveRef.current, appVersion: '0.6.0' }),
+        getModuleStatus: () => ({
+          moduleActive: isActiveRef.current,
+          appVersion: appVersionRef.current.versionName,
+          activationMethod: moduleStatusRef.current.method,
+          frameworkInfo: moduleStatusRef.current.frameworkInfo,
+        }),
       },
       (state, err) => {
         setRemoteState(state);
@@ -491,8 +603,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             if (loadedConfigs.length > 0) setSelectedConfigId(loadedConfigs[0].id);
             if (metadata.webViewUrl && metadata.webViewUrl.trim().startsWith('{')) {
               try {
-                const loadedRemote = JSON.parse(metadata.webViewUrl);
-                setRemoteSettings(prev => ({ ...prev, ...loadedRemote }));
+                const extra = JSON.parse(metadata.webViewUrl);
+                if (extra.remote || extra.libraries) {
+                  if (extra.remote) setRemoteSettings(prev => ({ ...prev, ...extra.remote }));
+                  if (Array.isArray(extra.libraries)) setDynamicLibraries(extra.libraries);
+                } else {
+                  setRemoteSettings(prev => ({ ...prev, ...extra }));
+                }
               } catch {}
             }
           } else {
@@ -533,9 +650,34 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     if (newConfigsList.length > 0) setSelectedConfigId(newConfigsList[0].id);
   };
 
+  const fetchAppVersion = async () => {
+    try {
+      if (XHermesModule?.getAppVersion) {
+        const json = await XHermesModule.getAppVersion();
+        const parsed: AppVersionInfo = JSON.parse(json);
+        setAppVersion(parsed);
+      }
+    } catch {}
+  };
+
+  const fetchDeviceAbi = async () => {
+    try {
+      if (XHermesModule?.getDeviceAbi) {
+        const json = await XHermesModule.getDeviceAbi();
+        const parsed = JSON.parse(json);
+        if (parsed?.primary) setDeviceAbi(parsed.primary);
+      }
+    } catch {}
+  };
+
   const checkModuleActive = async () => {
     try {
-      if (XHermesModule) {
+      if (XHermesModule?.getModuleStatusDetail) {
+        const json = await XHermesModule.getModuleStatusDetail();
+        const detail: ModuleStatusDetail = JSON.parse(json);
+        setModuleStatus(detail);
+        setIsActive(Boolean(detail.active));
+      } else if (XHermesModule) {
         const active = await XHermesModule.isModuleActive();
         setIsActive(active);
       }
@@ -549,6 +691,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     currentScripts: SavedScript[],
     currentRemote: RemoteSettings = remoteSettingsRef.current,
     fromRemote = false,
+    currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
   ) => {
     setLoading(true);
     try {
@@ -556,12 +699,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         const resolvedConfigs = currentConfigs.map(c => {
           const preScript = currentScripts.find(sc => sc.id === c.preScriptId)?.code || '';
           const postScript = currentScripts.find(sc => sc.id === c.postScriptId)?.code || '';
+          const selectedLibIds = c.dynamicLibraryIds || [];
+          const resolvedLibs = currentLibraries.filter(
+            l => l.enabled && selectedLibIds.includes(l.id),
+          );
           return {
             id: c.id, targetPackage: c.targetPackage, enabled: c.enabled,
             preScript, postScript, preScriptEnabled: c.preScriptEnabled,
             postScriptEnabled: c.postScriptEnabled, blockOriginalBundle: c.blockOriginalBundle,
             injectWebView: c.injectWebView, enableWebViewDebugging: c.enableWebViewDebugging,
             webViewUrl: c.webViewUrl, hollowProcess: c.hollowProcess || false,
+            dynamicLibrariesEnabled: c.dynamicLibrariesEnabled || false,
+            dynamicLibraries: resolvedLibs,
           };
         });
         const metadataEntry = {
@@ -569,7 +718,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           preScript: JSON.stringify(currentScripts), postScript: JSON.stringify(currentConfigs),
           preScriptEnabled: false, postScriptEnabled: false, blockOriginalBundle: false,
           injectWebView: false, enableWebViewDebugging: false,
-          webViewUrl: JSON.stringify(currentRemote),
+          webViewUrl: JSON.stringify({ remote: currentRemote, libraries: currentLibraries }),
         };
         await XHermesModule.saveConfigs(JSON.stringify([...resolvedConfigs, metadataEntry]));
         await checkModuleActive();
@@ -577,6 +726,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         if (!fromRemote) {
           xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
           xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
+          xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
           showToast('Değişiklikler kaydedildi');
         }
       }
@@ -585,6 +735,80 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleImportLibraryFromPath = async () => {
+    const srcPath = newLibPath.trim();
+    const displayName = newLibName.trim() || srcPath.split('/').pop() || '';
+    if (!srcPath || !displayName) {
+      Alert.alert('Uyarı', 'Lütfen geçerli bir .so dosya yolu girin.');
+      return;
+    }
+    const id = `lib-${Math.random().toString(36).substring(2, 9)}`;
+    const safeFileName = displayName.endsWith('.so') ? displayName : `${displayName}.so`;
+    try {
+      let sizeBytes: number | undefined;
+      let sha256: string | undefined;
+      if (XHermesModule?.importDynamicLibraryFromPath) {
+        const resJson = await XHermesModule.importDynamicLibraryFromPath(srcPath, safeFileName);
+        const meta = JSON.parse(resJson);
+        sizeBytes = meta.sizeBytes;
+        sha256 = meta.sha256;
+      }
+      const newLib: DynamicLibrary = {
+        id,
+        name: displayName,
+        fileName: safeFileName,
+        abi: newLibAbi,
+        loadStage: newLibStage,
+        enabled: true,
+        sizeBytes,
+        sha256,
+        sourcePath: srcPath,
+        hermesExportHint: newLibExportHint.trim() || undefined,
+      };
+      const updated = [...dynamicLibraries, newLib];
+      setDynamicLibraries(updated);
+      setNewLibName('');
+      setNewLibPath('');
+      setNewLibExportHint('');
+      await saveStateToNative(configs, scripts, remoteSettings, false, updated);
+    } catch (e: any) {
+      Alert.alert('İçe Aktarma Hatası', e?.message || 'Kütüphane kopyalanamadı.');
+    }
+  };
+
+  const handleDeleteLibrary = (id: string) => {
+    Alert.alert('Kütüphaneyi Sil', 'Bu .so kütüphanesi silinecek. Devam edilsin mi?', [
+      { text: 'İptal', style: 'cancel' },
+      {
+        text: 'Sil',
+        style: 'destructive',
+        onPress: async () => {
+          const target = dynamicLibraries.find(l => l.id === id);
+          if (target?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
+            try { await XHermesModule.deleteDynamicLibraryFile(target.fileName); } catch {}
+          }
+          const filtered = dynamicLibraries.filter(l => l.id !== id);
+          const updatedConfigs = configs.map(c => ({
+            ...c,
+            dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+          }));
+          setDynamicLibraries(filtered);
+          setConfigs(updatedConfigs);
+          await saveStateToNative(updatedConfigs, scripts, remoteSettings, false, filtered);
+        },
+      },
+    ]);
+  };
+
+  const togglePackageLibrary = (libId: string) => {
+    if (!selectedConfig) return;
+    const currentIds = selectedConfig.dynamicLibraryIds || [];
+    const nextIds = currentIds.includes(libId)
+      ? currentIds.filter(id => id !== libId)
+      : [...currentIds, libId];
+    updateConfigField('dynamicLibraryIds', nextIds);
   };
 
   const updateRemoteSetting = <K extends keyof RemoteSettings>(key: K, value: RemoteSettings[K]) => {
@@ -754,7 +978,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <View style={[s.statusBadge, { backgroundColor: isActive ? C.successContainer : C.errorContainer }]}>
                     <Text style={[s.statusBadgeText, { color: isActive ? C.success : C.error }]}>
-                      {isActive ? 'Framework Aktif' : 'Framework Pasif'}
+                      {isActive
+                        ? moduleStatus.method === 'self-scope'
+                          ? 'Aktif (Self-Scope)'
+                          : 'Aktif (Fallback)'
+                        : 'Framework Pasif'}
                     </Text>
                   </View>
                   <TouchableOpacity style={s.refreshBtn} onPress={() => handleResetHookStatus(false)} activeOpacity={0.7}>
@@ -1027,6 +1255,41 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                       ))}
                     </ScrollView>
                   </View>
+
+                  <Divider />
+
+                  {/* Dynamic Library Injection (.so) assignment */}
+                  <View>
+                    <SettingRow
+                      title="Dynamic Library Injection (.so)"
+                      description="Seçili native .so kütüphanelerini hedef sürece yükler ve Hermes global.__XHermes köprüsüne bağlar."
+                      value={selectedConfig.dynamicLibrariesEnabled || false}
+                      onToggle={(val) => updateConfigField('dynamicLibrariesEnabled', val)}
+                    />
+                    {selectedConfig.dynamicLibrariesEnabled && (
+                      <>
+                        <Text style={s.miniLabel}>
+                          Enjekte edilecek .so kütüphaneleri ({(selectedConfig.dynamicLibraryIds || []).length} seçili • Cihaz ABI: {deviceAbi}):
+                        </Text>
+                        {dynamicLibraries.length === 0 ? (
+                          <Text style={s.hintText}>
+                            Henüz .so kütüphanesi eklenmedi. Scriptler sekmesinden veya VSCode uzantısından .so yükleyebilirsiniz.
+                          </Text>
+                        ) : (
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
+                            {dynamicLibraries.map(lib => (
+                              <Pill
+                                key={lib.id}
+                                label={`${lib.name} (${lib.loadStage})`}
+                                selected={(selectedConfig.dynamicLibraryIds || []).includes(lib.id)}
+                                onPress={() => togglePackageLibrary(lib.id)}
+                              />
+                            ))}
+                          </ScrollView>
+                        )}
+                      </>
+                    )}
+                  </View>
                 </View>
               )}
             </ScrollView>
@@ -1096,6 +1359,89 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   )}
                 </View>
               )}
+
+              {/* Dynamic Libraries (.so) Manager */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Dynamic Libraries (.so) ({dynamicLibraries.length})</Text>
+                <Text style={s.cardDesc}>
+                  Cihaz ABI: {deviceAbi}. Yerel yoldan .so içe aktarabilir veya XHermes-VSCode / Remote Server üzerinden doğrudan yükleyebilirsiniz.
+                </Text>
+                <TextInput
+                  style={s.input}
+                  placeholder="Kütüphane Adı (örn: libmyhook.so)"
+                  placeholderTextColor={C.outline}
+                  value={newLibName}
+                  onChangeText={setNewLibName}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TextInput
+                  style={[s.input, { marginTop: 8 }]}
+                  placeholder="Cihazdaki .so Yolu (örn: /data/local/tmp/libmyhook.so)"
+                  placeholderTextColor={C.outline}
+                  value={newLibPath}
+                  onChangeText={setNewLibPath}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TextInput
+                  style={[s.input, { marginTop: 8 }]}
+                  placeholder="Hermes Export Adı (opsiyonel, örn: MyNativePlugin)"
+                  placeholderTextColor={C.outline}
+                  value={newLibExportHint}
+                  onChangeText={setNewLibExportHint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <View style={[s.typeRow, { marginTop: 8 }]}>
+                  <Text style={s.miniLabel}>Aşama: </Text>
+                  <Pill label="Early" selected={newLibStage === 'early'} onPress={() => setNewLibStage('early')} />
+                  <Pill label="Before Bundle" selected={newLibStage === 'before_bundle'} onPress={() => setNewLibStage('before_bundle')} />
+                  <Pill label="After Bundle" selected={newLibStage === 'after_bundle'} onPress={() => setNewLibStage('after_bundle')} />
+                </View>
+                <View style={s.typeRow}>
+                  <Text style={s.miniLabel}>ABI: </Text>
+                  <Pill label="Any" selected={newLibAbi === 'any'} onPress={() => setNewLibAbi('any')} />
+                  <Pill label="arm64-v8a" selected={newLibAbi === 'arm64-v8a'} onPress={() => setNewLibAbi('arm64-v8a')} />
+                  <Pill label="armeabi-v7a" selected={newLibAbi === 'armeabi-v7a'} onPress={() => setNewLibAbi('armeabi-v7a')} />
+                </View>
+                <TouchableOpacity
+                  style={[s.btnPrimary, { marginTop: 10, alignSelf: 'stretch' }]}
+                  onPress={handleImportLibraryFromPath}>
+                  <Text style={s.btnPrimaryText}>.so Kütüphanesini İçe Aktar</Text>
+                </TouchableOpacity>
+
+                {dynamicLibraries.length > 0 && (
+                  <View style={{ marginTop: 14, gap: 8 }}>
+                    {dynamicLibraries.map(lib => (
+                      <View
+                        key={lib.id}
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          backgroundColor: C.surfaceHigh,
+                          flexDirection: 'row',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}>
+                        <View style={{ flex: 1, marginRight: 8 }}>
+                          <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }}>{lib.name}</Text>
+                          <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 2 }}>
+                            {lib.loadStage} • ABI: {lib.abi}
+                            {lib.sizeBytes ? ` • ${(lib.sizeBytes / 1024).toFixed(1)} KB` : ''}
+                            {lib.hermesExportHint ? ` • Export: ${lib.hermesExportHint}` : ''}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => handleDeleteLibrary(lib.id)}
+                          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.errorContainer }}>
+                          <Text style={{ color: C.error, fontSize: 12, fontWeight: '700' }}>Sil</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
             </ScrollView>
           )}
 
@@ -1197,9 +1543,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               {/* About */}
               <View style={s.card}>
                 <Text style={s.cardTitle}>Hakkında</Text>
-                <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>0.6.0</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>{appVersion.versionName} (build {appVersion.versionCode})</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Geliştirici</Text><Text style={s.aboutValue}>GokturkA</Text></View>
-                <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>io.github.libxposed (API 101)</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Cihaz ABI</Text><Text style={s.aboutValue}>{deviceAbi}</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 101)'}</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Algılama Yöntemi</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? 'Vector Self-Scope (Birincil)' : moduleStatus.method}</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Protokol</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Modül Durumu</Text><Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? 'Aktif' : 'Pasif'}</Text></View>
               </View>

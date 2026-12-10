@@ -24,14 +24,49 @@ class ModuleEntry : XposedModule() {
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
         val pkg = param.packageName
-        
-        // Skip System Framework and our own app (module can't hook itself in LSPosed scope)
-        if (pkg == "android" || pkg == "com.xhermes") {
+
+        // Never hook System Server
+        if (pkg == "android") {
+            return
+        }
+
+        // Vector / libxposed self-scope activation check: hook our own ModuleStatus probe
+        if (pkg == "com.xhermes") {
+            installSelfScopeHook(param.classLoader)
             return
         }
 
         packageName = pkg
         installApplicationAttachHook()
+    }
+
+    private fun installSelfScopeHook(classLoader: ClassLoader) {
+        try {
+            val statusClass = classLoader.loadClass("com.xhermes.ModuleStatus")
+            val isSelfHookedMethod = statusClass.getDeclaredMethod("isSelfHooked")
+            hook(isSelfHookedMethod)
+                .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { true }
+
+            val getInfoMethod = statusClass.getDeclaredMethod("getFrameworkInfo")
+            val fwLabel = try {
+                val name = this.javaClass.getMethod("getFrameworkName").invoke(this) as? String ?: "Vector / libxposed"
+                val ver = this.javaClass.getMethod("getFrameworkVersion").invoke(this) as? String ?: ""
+                val api = this.javaClass.getMethod("getApiVersion").invoke(this)?.toString() ?: "101"
+                "$name $ver (API $api)".trim()
+            } catch (_: Throwable) {
+                "Vector / libxposed (API 101)"
+            }
+            hook(getInfoMethod)
+                .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                .intercept { fwLabel }
+
+            XLog.i("Self-scope activation hook installed for com.xhermes ($fwLabel).")
+        } catch (t: Throwable) {
+            XLog.e("Failed to install self-scope activation hook", t)
+        }
     }
 
     @Synchronized
@@ -89,6 +124,13 @@ class ModuleEntry : XposedModule() {
         if (!enabled) {
             XLog.i("Target app is not enabled in settings. Skipping hooks.")
             return
+        }
+
+        // Load early-stage dynamic native libraries (.so) before Application.onCreate / SoLoader
+        try {
+            ConfigManager.loadLibrariesForStage("early")
+        } catch (t: Throwable) {
+            XLog.e("XHermes", "Early dynamic library loading failed", t)
         }
 
         // Aggressive Hollowing: Setup pre-instantiation & ContentProvider hooks ONLY if hollowProcess is active
@@ -768,6 +810,23 @@ class ModuleEntry : XposedModule() {
     }
 
     private fun doPreInjection(catalystInstance: Any, loadSynchronously: Boolean) {
+        try {
+            ConfigManager.loadLibrariesForStage("before_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null) {
+                val fileLoadMethod = catalystInstance.javaClass.getDeclaredMethod(
+                    "loadScriptFromFile",
+                    String::class.java,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType
+                )
+                fileLoadMethod.invoke(catalystInstance, preludePath, preludePath, loadSynchronously)
+                XLog.i("XHermes: (Legacy) Injected Hermes runtime prelude (__XHermes).")
+            }
+        } catch (t: Throwable) {
+            XLog.e("Legacy prelude / before_bundle library injection failed", t)
+        }
+
         if (ConfigManager.preScriptEnabled && ConfigManager.preScriptPath != null) {
             try {
                 XLog.i("XHermes: (Legacy) Loading pre-injection JS payload: " + ConfigManager.preScriptPath)
@@ -785,6 +844,22 @@ class ModuleEntry : XposedModule() {
     }
 
     private fun doPostInjection(catalystInstance: Any, loadSynchronously: Boolean) {
+        try {
+            ConfigManager.loadLibrariesForStage("after_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null && ConfigManager.dynamicLibrariesEnabled && ConfigManager.dynamicLibraries.any { it.loadStage == "after_bundle" }) {
+                val fileLoadMethod = catalystInstance.javaClass.getDeclaredMethod(
+                    "loadScriptFromFile",
+                    String::class.java,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType
+                )
+                fileLoadMethod.invoke(catalystInstance, preludePath, preludePath, loadSynchronously)
+            }
+        } catch (t: Throwable) {
+            XLog.e("Legacy after_bundle library injection failed", t)
+        }
+
         if (ConfigManager.postScriptEnabled && ConfigManager.postScriptPath != null) {
             try {
                 XLog.i("XHermes: (Legacy) Loading post-injection JS payload: " + ConfigManager.postScriptPath)
@@ -802,6 +877,25 @@ class ModuleEntry : XposedModule() {
     }
 
     private fun doPreInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+        try {
+            ConfigManager.loadLibrariesForStage("before_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null) {
+                val createFileLoaderMethod = jsBundleLoaderClass.getDeclaredMethod(
+                    "createFileLoader",
+                    String::class.java,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType
+                )
+                val preludeLoader = createFileLoaderMethod.invoke(null, preludePath, preludePath, false)
+                val loadMethod = reactInstance.javaClass.getDeclaredMethod("loadJSBundle", jsBundleLoaderClass)
+                loadMethod.invoke(reactInstance, preludeLoader)
+                XLog.i("XHermes: (Bridgeless) Injected Hermes runtime prelude (__XHermes).")
+            }
+        } catch (t: Throwable) {
+            XLog.e("Bridgeless prelude / before_bundle library injection failed", t)
+        }
+
         if (ConfigManager.preScriptEnabled && ConfigManager.preScriptPath != null) {
             try {
                 XLog.i("XHermes: (Bridgeless) Loading pre-injection JS payload: " + ConfigManager.preScriptPath)
@@ -821,6 +915,24 @@ class ModuleEntry : XposedModule() {
     }
 
     private fun doPostInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+        try {
+            ConfigManager.loadLibrariesForStage("after_bundle")
+            val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
+            if (preludePath != null && ConfigManager.dynamicLibrariesEnabled && ConfigManager.dynamicLibraries.any { it.loadStage == "after_bundle" }) {
+                val createFileLoaderMethod = jsBundleLoaderClass.getDeclaredMethod(
+                    "createFileLoader",
+                    String::class.java,
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType
+                )
+                val preludeLoader = createFileLoaderMethod.invoke(null, preludePath, preludePath, false)
+                val loadMethod = reactInstance.javaClass.getDeclaredMethod("loadJSBundle", jsBundleLoaderClass)
+                loadMethod.invoke(reactInstance, preludeLoader)
+            }
+        } catch (t: Throwable) {
+            XLog.e("Bridgeless after_bundle library injection failed", t)
+        }
+
         if (ConfigManager.postScriptEnabled && ConfigManager.postScriptPath != null) {
             try {
                 XLog.i("XHermes: (Bridgeless) Loading post-injection JS payload: " + ConfigManager.postScriptPath)

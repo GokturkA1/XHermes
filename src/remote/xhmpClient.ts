@@ -1,4 +1,5 @@
 import {
+  DynamicLibrary,
   InstalledApp,
   PackageConfig,
   RemoteConnectionState,
@@ -14,9 +15,19 @@ export interface XhmpDeviceBridge {
   upsertConfig: (config: PackageConfig) => Promise<PackageConfig>;
   deleteConfig: (id: string) => Promise<boolean>;
   toggleConfig: (id: string, field: keyof PackageConfig, value: boolean) => Promise<PackageConfig | null>;
+  getLibraries: () => DynamicLibrary[];
+  uploadLibrary: (lib: DynamicLibrary, base64Data: string) => Promise<DynamicLibrary>;
+  upsertLibrary: (lib: DynamicLibrary) => Promise<DynamicLibrary>;
+  deleteLibrary: (id: string) => Promise<boolean>;
+  getDeviceAbi: () => string;
   getInstalledApps: () => Promise<InstalledApp[]>;
   getHookedPackages: () => Promise<string[]>;
-  getModuleStatus: () => { moduleActive: boolean; appVersion: string };
+  getModuleStatus: () => {
+    moduleActive: boolean;
+    appVersion: string;
+    activationMethod?: string;
+    frameworkInfo?: string;
+  };
 }
 
 export class XhmpDeviceClient {
@@ -76,6 +87,7 @@ export class XhmpDeviceClient {
               capabilities: [
                 'scripts.crud',
                 'configs.crud',
+                'libs.crud',
                 'apps.list',
                 'status.read',
               ],
@@ -139,7 +151,6 @@ export class XhmpDeviceClient {
       return;
     }
 
-    // Response to our session.hello or session.ping
     if (msg.id && !msg.method) {
       if (String(msg.id).startsWith('hello-')) {
         if (msg.error) {
@@ -202,6 +213,30 @@ export class XhmpDeviceClient {
         case 'configs.toggle': {
           const updated = await this.bridge.toggleConfig(params.id, params.field, Boolean(params.value));
           result = { ok: Boolean(updated), config: updated };
+          break;
+        }
+        case 'libs.list':
+          result = {
+            libs: this.bridge.getLibraries(),
+            deviceAbi: this.bridge.getDeviceAbi(),
+          };
+          break;
+        case 'libs.upload': {
+          if (!params.lib || typeof params.base64Data !== 'string') {
+            throw new Error('Missing lib metadata or base64Data');
+          }
+          const saved = await this.bridge.uploadLibrary(params.lib, params.base64Data);
+          result = { ok: true, lib: saved };
+          break;
+        }
+        case 'libs.upsert': {
+          const saved = await this.bridge.upsertLibrary(params.lib);
+          result = { ok: true, lib: saved };
+          break;
+        }
+        case 'libs.delete': {
+          const ok = await this.bridge.deleteLibrary(params.id);
+          result = { ok };
           break;
         }
         case 'apps.list': {

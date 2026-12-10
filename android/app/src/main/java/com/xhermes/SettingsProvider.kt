@@ -6,6 +6,9 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import java.io.File
+import java.io.FileNotFoundException
 
 class SettingsProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -62,6 +65,24 @@ class SettingsProvider : ContentProvider() {
         }
 
         return null
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+        val context = context ?: throw FileNotFoundException("Context unavailable")
+        val path = uri.path ?: throw FileNotFoundException("Missing URI path")
+        if (!path.startsWith("/libs/")) {
+            throw FileNotFoundException("Unsupported path: $path")
+        }
+        val rawName = path.removePrefix("/libs/")
+        val safeName = File(rawName).name
+        if (safeName.isEmpty() || safeName != rawName || safeName.contains("..")) {
+            throw FileNotFoundException("Invalid library file name")
+        }
+        val libFile = File(File(context.filesDir, "xhermes_libs"), safeName)
+        if (!libFile.exists() || !libFile.isFile) {
+            throw FileNotFoundException("Library not found: $safeName")
+        }
+        return ParcelFileDescriptor.open(libFile, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0

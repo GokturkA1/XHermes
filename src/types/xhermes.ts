@@ -5,6 +5,22 @@ export interface SavedScript {
   type: 'pre' | 'post';
 }
 
+export type LibraryLoadStage = 'early' | 'before_bundle' | 'after_bundle';
+export type LibraryAbi = 'any' | 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86';
+
+export interface DynamicLibrary {
+  id: string;
+  name: string;
+  fileName: string;
+  abi: LibraryAbi;
+  loadStage: LibraryLoadStage;
+  enabled: boolean;
+  sizeBytes?: number;
+  sha256?: string;
+  sourcePath?: string;
+  hermesExportHint?: string;
+}
+
 export interface PackageConfig {
   id: string;
   targetPackage: string;
@@ -18,6 +34,8 @@ export interface PackageConfig {
   enableWebViewDebugging: boolean;
   webViewUrl: string;
   hollowProcess: boolean;
+  dynamicLibrariesEnabled?: boolean;
+  dynamicLibraryIds?: string[];
 }
 
 export interface InstalledApp {
@@ -33,6 +51,17 @@ export interface RemoteSettings {
   token: string;
   deviceId: string;
   deviceName: string;
+}
+
+export interface ModuleStatusDetail {
+  active: boolean;
+  method: 'self-scope' | 'fallback-env' | 'fallback-ipc' | 'inactive' | 'error';
+  frameworkInfo: string;
+}
+
+export interface AppVersionInfo {
+  versionName: string;
+  versionCode: number;
 }
 
 export type RemoteConnectionState =
