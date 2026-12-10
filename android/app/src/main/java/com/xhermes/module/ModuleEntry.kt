@@ -32,7 +32,7 @@ class ModuleEntry : XposedModule() {
 
         // Vector / libxposed self-scope activation check: hook our own ModuleStatus probe
         if (pkg == "com.xhermes") {
-            installSelfScopeHook(param.classLoader)
+            installSelfScopeHook(param.defaultClassLoader)
             return
         }
 
