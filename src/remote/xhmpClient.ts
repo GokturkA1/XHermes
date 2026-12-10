@@ -75,7 +75,14 @@ export class XhmpDeviceClient {
         this.ws.close();
       }
 
-      const ws = new WebSocket(wsUrl);
+      // Pass ngrok-skip-browser-warning & explicit User-Agent so reverse-proxy tunnels
+      // (ngrok free tier, Cloudflare Tunnel, etc.) do not intercept the WebSocket upgrade with HTTP 400/interstitial.
+      const ws = new (WebSocket as any)(wsUrl, undefined, {
+        headers: {
+          'ngrok-skip-browser-warning': 'true',
+          'User-Agent': 'XHermes-Android/1.3',
+        },
+      }) as WebSocket;
       this.ws = ws;
 
       ws.onopen = () => {
@@ -362,11 +369,32 @@ export class XhmpDeviceClient {
     let url = input.trim();
     if (!url) return null;
 
-    if (url.startsWith('http://')) url = 'ws://' + url.slice(7);
-    else if (url.startsWith('https://')) url = 'wss://' + url.slice(8);
-    else if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+    // Strip any accidental query string or fragment pasted from browser URLs
+    const qIdx = url.search(/[?#]/);
+    if (qIdx !== -1) {
+      url = url.slice(0, qIdx).trim();
+    }
+
+    // Case-insensitive scheme handling (mobile keyboards often capitalize Https:// or Wss://)
+    const lower = url.toLowerCase();
+    if (lower.startsWith('http://')) {
+      url = 'ws://' + url.slice(7);
+    } else if (lower.startsWith('https://')) {
+      url = 'wss://' + url.slice(8);
+    } else if (lower.startsWith('ws://')) {
+      url = 'ws://' + url.slice(5);
+    } else if (lower.startsWith('wss://')) {
+      url = 'wss://' + url.slice(6);
+    } else {
       if (url.includes('://')) return null;
-      url = 'ws://' + url;
+      // Default to wss:// for well-known HTTPS tunnel providers (ngrok, Cloudflare, localtunnel, etc.)
+      const hostOnly = url.split('/')[0].toLowerCase();
+      const isHttpsTunnel =
+        hostOnly.endsWith(':443') ||
+        /\.(ngrok-free\.app|ngrok-free\.dev|ngrok\.io|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net|pinggy\.link)$/.test(
+          hostOnly.replace(/:\d+$/, ''),
+        );
+      url = (isHttpsTunnel ? 'wss://' : 'ws://') + url;
     }
 
     url = url.replace(/\/+$/, '');

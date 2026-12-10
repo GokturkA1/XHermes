@@ -345,6 +345,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const hookedPackagesRef = useRef<string[]>(hookedPackages);
   const xhmpClientRef = useRef<XhmpDeviceClient | null>(null);
   const scriptSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   configsRef.current = configs;
   scriptsRef.current = scripts;
@@ -753,7 +754,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
     currentBundles: InstalledBundle[] = bundlesRef.current,
   ) => {
-    setLoading(true);
     try {
       if (XHermesModule) {
         // Zero-conflict merge: combine manual PackageConfigs + enabled InstalledBundles per targetPackage
@@ -873,8 +873,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
     } catch (e) {
       Alert.alert('Hata', 'Değişiklikler kaydedilemedi.');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -1017,7 +1015,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const updateRemoteSetting = <K extends keyof RemoteSettings>(key: K, value: RemoteSettings[K]) => {
     const next = { ...remoteSettingsRef.current, [key]: value };
     setRemoteSettings(next);
-    saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+    if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
+    if (key === 'enabled') {
+      saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+    } else {
+      remoteSaveTimerRef.current = setTimeout(() => {
+        saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+      }, 450);
+    }
   };
 
   // ── App Management ─────────────────────────────────────────────────────────
@@ -1178,7 +1183,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   </View>
                   <View style={s.heroTextWrap}>
                     <Text style={s.heroTitle}>XHermes</Text>
-                    <Text style={s.heroVersion}>v1.2.0 · libxposed API 101</Text>
+                    <Text style={s.heroVersion}>v{appVersion.versionName} · libxposed API 101</Text>
                   </View>
                 </View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1864,7 +1869,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
           {/* ═══════════ SETTINGS TAB ═══════════ */}
           {currentTab === 'settings' && (
-            <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+            <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
               {/* Accessibility offset */}
               <View style={s.card}>
                 <Text style={s.cardTitle}>Ekran Konumu Ayarla</Text>
