@@ -18,6 +18,15 @@ import {
   View,
   Dimensions,
 } from 'react-native';
+import { CodeEditor } from './src/components/CodeEditor';
+import { XhmpDeviceClient } from './src/remote/xhmpClient';
+import {
+  InstalledApp,
+  PackageConfig,
+  RemoteConnectionState,
+  RemoteSettings,
+  SavedScript,
+} from './src/types/xhermes';
 
 const { XHermesModule } = NativeModules;
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -62,35 +71,14 @@ const C = {
   scrim:            '#000000',
 };
 
-// ── Interfaces ───────────────────────────────────────────────────────────────
-interface SavedScript {
-  id: string;
-  name: string;
-  code: string;
-  type: 'pre' | 'post';
-}
-
-interface PackageConfig {
-  id: string;
-  targetPackage: string;
-  enabled: boolean;
-  preScriptId: string | null;
-  postScriptId: string | null;
-  preScriptEnabled: boolean;
-  postScriptEnabled: boolean;
-  blockOriginalBundle: boolean;
-  injectWebView: boolean;
-  enableWebViewDebugging: boolean;
-  webViewUrl: string;
-  hollowProcess: boolean;
-}
-
-interface InstalledApp {
-  label: string;
-  packageName: string;
-  isSystem: boolean;
-  isReactNative: boolean;
-}
+// ── Default Remote Settings ──────────────────────────────────────────────────
+const createDefaultRemoteSettings = (): RemoteSettings => ({
+  enabled: false,
+  serverUrl: 'ws://192.168.1.100:8787',
+  token: '',
+  deviceId: `android-${Math.random().toString(36).substring(2, 10)}`,
+  deviceName: 'Android Device',
+});
 
 // ── Default Scripts ──────────────────────────────────────────────────────────
 const DEFAULT_SCRIPTS: SavedScript[] = [
@@ -282,6 +270,27 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   // Hooked packages from framework
   const [hookedPackages, setHookedPackages] = useState<string[]>([]);
 
+  // Remote XHMP v1 connection state
+  const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>(createDefaultRemoteSettings);
+  const [remoteState, setRemoteState] = useState<RemoteConnectionState>('disconnected');
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
+  // Refs for fresh state inside WebSocket RPC callbacks
+  const configsRef = useRef<PackageConfig[]>(configs);
+  const scriptsRef = useRef<SavedScript[]>(scripts);
+  const remoteSettingsRef = useRef<RemoteSettings>(remoteSettings);
+  const isActiveRef = useRef<boolean>(isActive);
+  const installedAppsRef = useRef<InstalledApp[]>(installedApps);
+  const hookedPackagesRef = useRef<string[]>(hookedPackages);
+  const xhmpClientRef = useRef<XhmpDeviceClient | null>(null);
+
+  configsRef.current = configs;
+  scriptsRef.current = scripts;
+  remoteSettingsRef.current = remoteSettings;
+  isActiveRef.current = isActive;
+  installedAppsRef.current = installedApps;
+  hookedPackagesRef.current = hookedPackages;
+
   // Toast
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const [toastMessage, setToastMessage] = useState('');
@@ -312,8 +321,94 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     return () => {
       subscription.remove();
       clearInterval(interval);
+      xhmpClientRef.current?.disconnect();
     };
   }, []);
+
+  // Initialize XHMP v1 Remote Device Client
+  useEffect(() => {
+    const client = new XhmpDeviceClient(
+      {
+        getScripts: () => scriptsRef.current,
+        upsertScript: async (script: SavedScript) => {
+          const current = scriptsRef.current;
+          const exists = current.some(sc => sc.id === script.id);
+          const updated = exists
+            ? current.map(sc => (sc.id === script.id ? { ...sc, ...script } : sc))
+            : [...current, script];
+          setScripts(updated);
+          await saveStateToNative(configsRef.current, updated, remoteSettingsRef.current, true);
+          showToast(`Uzak senkronizasyon: ${script.name}`);
+          return script;
+        },
+        deleteScript: async (id: string) => {
+          if (id.startsWith('default-')) return false;
+          const filteredScripts = scriptsRef.current.filter(sc => sc.id !== id);
+          const updatedConfigs = configsRef.current.map(c => ({
+            ...c,
+            preScriptId: c.preScriptId === id ? null : c.preScriptId,
+            postScriptId: c.postScriptId === id ? null : c.postScriptId,
+          }));
+          setScripts(filteredScripts);
+          setConfigs(updatedConfigs);
+          await saveStateToNative(updatedConfigs, filteredScripts, remoteSettingsRef.current, true);
+          return true;
+        },
+        getConfigs: () => configsRef.current,
+        upsertConfig: async (config: PackageConfig) => {
+          const current = configsRef.current;
+          const exists = current.some(c => c.id === config.id);
+          const updated = exists
+            ? current.map(c => (c.id === config.id ? { ...c, ...config } : c))
+            : [...current, config];
+          setConfigs(updated);
+          await saveStateToNative(updated, scriptsRef.current, remoteSettingsRef.current, true);
+          showToast(`Uzak ayar güncellendi: ${config.targetPackage}`);
+          return config;
+        },
+        deleteConfig: async (id: string) => {
+          const filtered = configsRef.current.filter(c => c.id !== id);
+          setConfigs(filtered);
+          await saveStateToNative(filtered, scriptsRef.current, remoteSettingsRef.current, true);
+          return true;
+        },
+        toggleConfig: async (id: string, field: keyof PackageConfig, value: boolean) => {
+          let matched: PackageConfig | null = null;
+          const updated = configsRef.current.map(c => {
+            if (c.id === id) {
+              matched = { ...c, [field]: value };
+              return matched;
+            }
+            return c;
+          });
+          if (!matched) return null;
+          setConfigs(updated);
+          await saveStateToNative(updated, scriptsRef.current, remoteSettingsRef.current, true);
+          return matched;
+        },
+        getInstalledApps: async () => installedAppsRef.current,
+        getHookedPackages: async () => hookedPackagesRef.current,
+        getModuleStatus: () => ({ moduleActive: isActiveRef.current, appVersion: '0.6.0' }),
+      },
+      (state, err) => {
+        setRemoteState(state);
+        setRemoteError(err ?? null);
+      },
+    );
+    xhmpClientRef.current = client;
+    return () => {
+      client.disconnect();
+      xhmpClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (remoteSettings.enabled && remoteSettings.serverUrl.trim() && remoteSettings.token.trim()) {
+      xhmpClientRef.current?.connect(remoteSettings);
+    } else {
+      xhmpClientRef.current?.disconnect();
+    }
+  }, [remoteSettings.enabled, remoteSettings.serverUrl, remoteSettings.token, remoteSettings.deviceName]);
 
   const handleResetHookStatus = async (silent = false) => {
     try {
@@ -394,6 +489,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             setScripts(loadedScripts);
             setConfigs(loadedConfigs);
             if (loadedConfigs.length > 0) setSelectedConfigId(loadedConfigs[0].id);
+            if (metadata.webViewUrl && metadata.webViewUrl.trim().startsWith('{')) {
+              try {
+                const loadedRemote = JSON.parse(metadata.webViewUrl);
+                setRemoteSettings(prev => ({ ...prev, ...loadedRemote }));
+              } catch {}
+            }
           } else {
             reconstructLegacyConfig(parsed);
           }
@@ -443,7 +544,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
   };
 
-  const saveStateToNative = async (currentConfigs: PackageConfig[], currentScripts: SavedScript[]) => {
+  const saveStateToNative = async (
+    currentConfigs: PackageConfig[],
+    currentScripts: SavedScript[],
+    currentRemote: RemoteSettings = remoteSettingsRef.current,
+    fromRemote = false,
+  ) => {
     setLoading(true);
     try {
       if (XHermesModule) {
@@ -462,18 +568,29 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           id: '__metadata__', targetPackage: '__xhermes_metadata__', enabled: false,
           preScript: JSON.stringify(currentScripts), postScript: JSON.stringify(currentConfigs),
           preScriptEnabled: false, postScriptEnabled: false, blockOriginalBundle: false,
-          injectWebView: false, enableWebViewDebugging: false, webViewUrl: '',
+          injectWebView: false, enableWebViewDebugging: false,
+          webViewUrl: JSON.stringify(currentRemote),
         };
         await XHermesModule.saveConfigs(JSON.stringify([...resolvedConfigs, metadataEntry]));
         await checkModuleActive();
         await fetchHookedPackages();
-        showToast('Değişiklikler kaydedildi');
+        if (!fromRemote) {
+          xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
+          xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
+          showToast('Değişiklikler kaydedildi');
+        }
       }
     } catch (e) {
       Alert.alert('Hata', 'Değişiklikler kaydedilemedi.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const updateRemoteSetting = <K extends keyof RemoteSettings>(key: K, value: RemoteSettings[K]) => {
+    const next = { ...remoteSettingsRef.current, [key]: value };
+    setRemoteSettings(next);
+    saveStateToNative(configsRef.current, scriptsRef.current, next, true);
   };
 
   // ── App Management ─────────────────────────────────────────────────────────
@@ -640,7 +757,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                       {isActive ? 'Framework Aktif' : 'Framework Pasif'}
                     </Text>
                   </View>
-                  <TouchableOpacity style={s.refreshBtn} onPress={handleResetHookStatus} activeOpacity={0.7}>
+                  <TouchableOpacity style={s.refreshBtn} onPress={() => handleResetHookStatus(false)} activeOpacity={0.7}>
                     <Text style={s.refreshBtnText}>↻ Kancaları Temizle</Text>
                   </TouchableOpacity>
                 </View>
@@ -933,15 +1050,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   <Pill label="Öncül (Pre)" selected={newScriptType === 'pre'} onPress={() => setNewScriptType('pre')} />
                   <Pill label="Ardıl (Post)" selected={newScriptType === 'post'} onPress={() => setNewScriptType('post')} />
                 </View>
-                <TextInput
-                  style={s.codeEditor}
-                  multiline
-                  placeholder="// JavaScript kodlarınızı yazın…"
-                  placeholderTextColor={C.outline}
+                <CodeEditor
                   value={newScriptCode}
                   onChangeText={setNewScriptCode}
-                  autoCapitalize="none"
-                  autoCorrect={false}
+                  placeholder="// JavaScript kodlarınızı yazın…"
+                  minHeight={180}
+                  title={newScriptName.trim() || 'Yeni Script'}
                 />
                 <TouchableOpacity style={[s.btnPrimary, { marginTop: 12, alignSelf: 'stretch' }]} onPress={handleAddNewScript}>
                   <Text style={s.btnPrimaryText}>Kütüphaneye Kaydet</Text>
@@ -967,13 +1081,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               {selectedScript && (
                 <View style={s.card}>
                   <Text style={s.cardTitle}>Düzenle: {selectedScript.name}</Text>
-                  <TextInput
-                    style={[s.codeEditor, { height: 260 }]}
-                    multiline
+                  <CodeEditor
                     value={selectedScript.code}
                     onChangeText={(val) => handleUpdateScript(selectedScript.id, val)}
-                    autoCapitalize="none"
-                    autoCorrect={false}
+                    minHeight={260}
+                    title={`Düzenle: ${selectedScript.name}`}
+                    onSave={() => showToast('Script kaydedildi')}
                   />
                   <Text style={s.hintText}>Değişiklikler otomatik kaydedilir.</Text>
                   {!selectedScript.id.startsWith('default-') && (
@@ -1011,12 +1124,83 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 )}
               </View>
 
+              {/* Remote Server (XHMP v1) */}
+              <View style={s.card}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Text style={s.cardTitle}>Uzak Bağlantı (XHMP v1)</Text>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color:
+                        remoteState === 'connected'
+                          ? C.success
+                          : remoteState === 'connecting'
+                            ? C.warning
+                            : remoteState === 'error'
+                              ? C.error
+                              : C.outline,
+                    }}>
+                    {remoteState === 'connected'
+                      ? '● Bağlı'
+                      : remoteState === 'connecting'
+                        ? '● Bağlanıyor...'
+                        : remoteState === 'error'
+                          ? '● Hata'
+                          : '○ Bağlı Değil'}
+                  </Text>
+                </View>
+                <Text style={s.cardDesc}>
+                  XHermes-Remote-Server ve XHermes-VSCode uzantısı ile çift yönlü betik ve ayar senkronizasyonu.
+                </Text>
+                <SettingRow
+                  title="Uzak Bağlantıyı Etkinleştir"
+                  description="Sunucuya otomatik WebSocket bağlantısı kur"
+                  value={remoteSettings.enabled}
+                  onToggle={(val) => updateRemoteSetting('enabled', val)}
+                />
+                <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Sunucu Adresi (WS / WSS)</Text>
+                <TextInput
+                  style={s.input}
+                  placeholder="ws://192.168.1.100:8787"
+                  placeholderTextColor={C.outline}
+                  value={remoteSettings.serverUrl}
+                  onChangeText={(val) => updateRemoteSetting('serverUrl', val)}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Erişim Tokenı</Text>
+                <TextInput
+                  style={s.input}
+                  placeholder="Sunucu konsolundaki XHERMES_TOKEN"
+                  placeholderTextColor={C.outline}
+                  value={remoteSettings.token}
+                  onChangeText={(val) => updateRemoteSetting('token', val)}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                />
+                <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Cihaz Adı</Text>
+                <TextInput
+                  style={s.input}
+                  placeholder="Android Device"
+                  placeholderTextColor={C.outline}
+                  value={remoteSettings.deviceName}
+                  onChangeText={(val) => updateRemoteSetting('deviceName', val)}
+                />
+                {remoteError && (
+                  <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>Hata: {remoteError}</Text>
+                )}
+                <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
+              </View>
+
               {/* About */}
               <View style={s.card}>
                 <Text style={s.cardTitle}>Hakkında</Text>
-                <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>1.2.0</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>0.6.0</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Geliştirici</Text><Text style={s.aboutValue}>GokturkA</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>io.github.libxposed (API 101)</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Protokol</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
                 <View style={s.aboutRow}><Text style={s.aboutLabel}>Modül Durumu</Text><Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? 'Aktif' : 'Pasif'}</Text></View>
               </View>
 

@@ -81,3 +81,7 @@ yarn-error.log
 # Android extra
 android/.gradle
 android/app/build
+
+# Companion repositories
+XHermes-VSCode/
+XHermes-Remote-Server/

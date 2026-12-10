@@ -1,0 +1,301 @@
+import {
+  InstalledApp,
+  PackageConfig,
+  RemoteConnectionState,
+  RemoteSettings,
+  SavedScript,
+} from '../types/xhermes';
+
+export interface XhmpDeviceBridge {
+  getScripts: () => SavedScript[];
+  upsertScript: (script: SavedScript) => Promise<SavedScript>;
+  deleteScript: (id: string) => Promise<boolean>;
+  getConfigs: () => PackageConfig[];
+  upsertConfig: (config: PackageConfig) => Promise<PackageConfig>;
+  deleteConfig: (id: string) => Promise<boolean>;
+  toggleConfig: (id: string, field: keyof PackageConfig, value: boolean) => Promise<PackageConfig | null>;
+  getInstalledApps: () => Promise<InstalledApp[]>;
+  getHookedPackages: () => Promise<string[]>;
+  getModuleStatus: () => { moduleActive: boolean; appVersion: string };
+}
+
+export class XhmpDeviceClient {
+  private ws: WebSocket | null = null;
+  private settings: RemoteSettings | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private backoffMs = 2000;
+  private manualStop = false;
+  private state: RemoteConnectionState = 'disconnected';
+  private lastError: string | null = null;
+
+  constructor(
+    private readonly bridge: XhmpDeviceBridge,
+    private readonly onStateChange: (state: RemoteConnectionState, error?: string | null) => void,
+  ) {}
+
+  public connect(settings: RemoteSettings): void {
+    this.settings = settings;
+    this.manualStop = false;
+    this.clearTimers();
+
+    if (!settings.enabled || !settings.serverUrl.trim() || !settings.token.trim()) {
+      this.disconnect();
+      return;
+    }
+
+    const wsUrl = this.normalizeDeviceWsUrl(settings.serverUrl.trim());
+    this.setState('connecting', null);
+
+    try {
+      if (this.ws) {
+        this.ws.onclose = null;
+        this.ws.onerror = null;
+        this.ws.onmessage = null;
+        this.ws.close();
+      }
+
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.backoffMs = 2000;
+        const status = this.bridge.getModuleStatus();
+        ws.send(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: `hello-${Date.now()}`,
+            method: 'session.hello',
+            params: {
+              protocolVersion: '1.0',
+              role: 'device',
+              deviceId: settings.deviceId,
+              deviceName: settings.deviceName || 'Android Device',
+              appVersion: status.appVersion,
+              platform: 'android',
+              capabilities: [
+                'scripts.crud',
+                'configs.crud',
+                'apps.list',
+                'status.read',
+              ],
+              auth: { token: settings.token.trim() },
+            },
+          }),
+        );
+      };
+
+      ws.onmessage = (event) => {
+        this.handleRawMessage(String(event.data || ''));
+      };
+
+      ws.onerror = () => {
+        this.setState('error', 'Sunucuya bağlanılamadı');
+      };
+
+      ws.onclose = (ev) => {
+        this.clearPing();
+        if (this.manualStop) {
+          this.setState('disconnected', null);
+          return;
+        }
+        const reason = ev?.code === 4001 ? 'Yetkisiz token (4001)' : null;
+        this.setState(reason ? 'error' : 'disconnected', reason);
+        if (ev?.code !== 4001) {
+          this.scheduleReconnect();
+        }
+      };
+    } catch (e: any) {
+      this.setState('error', e?.message || 'Bağlantı hatası');
+      this.scheduleReconnect();
+    }
+  }
+
+  public disconnect(): void {
+    this.manualStop = true;
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {}
+      this.ws = null;
+    }
+    this.setState('disconnected', null);
+  }
+
+  public notify(method: string, params: Record<string, unknown> = {}): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.state === 'connected') {
+      try {
+        this.ws.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
+      } catch {}
+    }
+  }
+
+  private async handleRawMessage(raw: string): Promise<void> {
+    let msg: any;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    // Response to our session.hello or session.ping
+    if (msg.id && !msg.method) {
+      if (String(msg.id).startsWith('hello-')) {
+        if (msg.error) {
+          this.setState('error', msg.error.message || 'Kimlik doğrulama hatası');
+          this.ws?.close(4001);
+        } else {
+          this.setState('connected', null);
+          this.startPing();
+        }
+      }
+      return;
+    }
+
+    if (!msg.method) return;
+
+    const id = msg.id ?? null;
+    const params = msg.params || {};
+
+    try {
+      let result: unknown;
+      switch (msg.method) {
+        case 'scripts.list':
+          result = { scripts: this.bridge.getScripts() };
+          break;
+        case 'scripts.get': {
+          const found = this.bridge.getScripts().find((s) => s.id === params.id);
+          if (!found) throw new Error(`Script not found: ${params.id}`);
+          result = { script: found };
+          break;
+        }
+        case 'scripts.upsert': {
+          const saved = await this.bridge.upsertScript(params.script);
+          result = { ok: true, script: saved };
+          break;
+        }
+        case 'scripts.delete': {
+          const ok = await this.bridge.deleteScript(params.id);
+          result = { ok };
+          break;
+        }
+        case 'configs.list':
+          result = { configs: this.bridge.getConfigs() };
+          break;
+        case 'configs.get': {
+          const found = this.bridge.getConfigs().find((c) => c.id === params.id);
+          if (!found) throw new Error(`Config not found: ${params.id}`);
+          result = { config: found };
+          break;
+        }
+        case 'configs.upsert': {
+          const saved = await this.bridge.upsertConfig(params.config);
+          result = { ok: true, config: saved };
+          break;
+        }
+        case 'configs.delete': {
+          const ok = await this.bridge.deleteConfig(params.id);
+          result = { ok };
+          break;
+        }
+        case 'configs.toggle': {
+          const updated = await this.bridge.toggleConfig(params.id, params.field, Boolean(params.value));
+          result = { ok: Boolean(updated), config: updated };
+          break;
+        }
+        case 'apps.list': {
+          const apps = await this.bridge.getInstalledApps();
+          result = { apps };
+          break;
+        }
+        case 'apps.hooked': {
+          const packages = await this.bridge.getHookedPackages();
+          result = { packages };
+          break;
+        }
+        case 'status.read':
+          result = this.bridge.getModuleStatus();
+          break;
+        default:
+          this.sendError(id, -32601, `Method not found: ${msg.method}`);
+          return;
+      }
+
+      if (id !== null) {
+        this.sendResult(id, result);
+      }
+    } catch (e: any) {
+      if (id !== null) {
+        this.sendError(id, -32603, e?.message || 'Internal device error');
+      }
+    }
+  }
+
+  private sendResult(id: string | number, result: unknown): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    }
+  }
+
+  private sendError(id: string | number | null, code: number, message: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }));
+    }
+  }
+
+  private startPing(): void {
+    this.clearPing();
+    this.pingTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ jsonrpc: '2.0', id: `ping-${Date.now()}`, method: 'session.ping' }));
+      }
+    }, 25000);
+  }
+
+  private clearPing(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualStop || !this.settings?.enabled) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(this.backoffMs * 2, 30000);
+    this.reconnectTimer = setTimeout(() => {
+      if (this.settings && !this.manualStop) {
+        this.connect(this.settings);
+      }
+    }, delay);
+  }
+
+  private clearTimers(): void {
+    this.clearPing();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private setState(next: RemoteConnectionState, error?: string | null): void {
+    this.state = next;
+    this.lastError = error ?? null;
+    this.onStateChange(next, this.lastError);
+  }
+
+  private normalizeDeviceWsUrl(input: string): string {
+    let url = input;
+    if (url.startsWith('http://')) url = 'ws://' + url.slice(7);
+    else if (url.startsWith('https://')) url = 'wss://' + url.slice(8);
+    else if (!url.startsWith('ws://') && !url.startsWith('wss://')) url = 'ws://' + url;
+
+    url = url.replace(/\/+$/, '');
+    if (!url.endsWith('/ws/device') && !url.endsWith('/ws')) {
+      url += '/ws/device';
+    }
+    return url;
+  }
+}
