@@ -95,3 +95,39 @@ export type RemoteConnectionState =
   | 'connecting'
   | 'connected'
   | 'error';
+
+export interface LiveLogItem {
+  timestamp: string;
+  ts: number;
+  pid: number;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  tag: string;
+  category: string;
+  message: string;
+}
+
+export interface ShizukuStatus {
+  available: boolean;
+  granted: boolean;
+  shouldShowRationale: boolean;
+  version: number;
+  uid: number;
+  isSui: boolean;
+  serviceBound: boolean;
+  mode: string;
+}
+
+export interface UpdateCheckState {
+  checking: boolean;
+  latestVersion?: string;
+  releaseUrl?: string;
+  hasUpdate?: boolean;
+  error?: string | null;
+}
+
+export interface LibrarySymbolsData {
+  functions: string[];
+  objects: string[];
+  other: string[];
+  total: number;
+}
