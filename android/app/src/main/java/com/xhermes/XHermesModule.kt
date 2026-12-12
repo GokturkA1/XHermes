@@ -614,6 +614,31 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun startDaemonService(promise: Promise) {
+        try {
+            XHermesDaemonService.start(reactApplicationContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_START_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopDaemonService(promise: Promise) {
+        try {
+            XHermesDaemonService.stop(reactApplicationContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_STOP_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun isDaemonRunning(promise: Promise) {
+        promise.resolve(XHermesDaemonService.isRunning)
+    }
+
+    @ReactMethod
     fun getShizukuStatus(promise: Promise) {
         try {
             promise.resolve(shizukuManager.getStatusJson().toString())
@@ -776,6 +801,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     logStreamRunning.set(false)
                     promise.reject("LOG_START_ERROR", "Shizuku logcat başlatılamadı.")
                 } else {
+                    val uid = try { svc.uid } catch (_: Throwable) { -1 }
+                    val initEntry = org.json.JSONObject().apply {
+                        put("timestamp", java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()))
+                        put("ts", System.currentTimeMillis())
+                        put("pid", android.os.Process.myPid())
+                        put("level", "info")
+                        put("tag", "XHermes")
+                        put("category", "xhermes")
+                        put("message", "Canlı logcat akışı başlatıldı (Shizuku/Sui UID=$uid)")
+                    }
+                    synchronized(logBufferLock) {
+                        if (recentLogs.size >= MAX_RECENT_LOGS) recentLogs.removeFirst()
+                        recentLogs.addLast(initEntry)
+                    }
+                    emitLogEntry(initEntry)
                     promise.resolve(true)
                 }
             } catch (e: Exception) {

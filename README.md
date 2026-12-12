@@ -1,4 +1,4 @@
-# XHermes (v1.4.1)
+# XHermes (v1.5.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -35,8 +35,12 @@
   - Ana Sayfa'daki aktif modül kartının altında canlı **Shizuku / Sui İndikatörü** (Sui/Shizuku modu, UID, API sürümü ve tek dokunuşla **İzin İste**) bulunur; izin verilmemişse izin gerektiren özellikler otomatik olarak pasif görünür.
 - **Hedef Uygulamayı Yeniden Başlatma (`apps.restart`)**:
   - Shizuku / Sui izni ile hedef uygulamayı Android arayüzünden, Web Studio'dan, VS Code'dan veya MCP üzerinden tek tıkla kapatıp (`am force-stop`) yeniden başlatma.
-- **Canlı Log Akışı (`logs.entry`)**:
-  - Shizuku / Sui UserService üzerinden `XHermes`, `XHermesFFI`, `ReactNativeJS` ve `Vector` logcat çıktılarını canlı olarak izleme, kategoriye göre filtreleme, paylaşma ve eşzamanlı olarak Web Studio, VS Code (`XHermes Device Logs`) ve MCP istemcilerine aktarma.
+- **Canlı Log Akışı (`logs.entry`) & Arkaplan Daemon Servisi**:
+  - Shizuku / Sui UserService üzerinden `XHermes`, `XHermesFFI`, `ReactNativeJS`, `Vector` ve `LSPosed-Bridge` logcat çıktılarını özel **Loglar** sekmesinde canlı izleme, kategoriye göre filtreleme, paylaşma ve eşzamanlı olarak Web Studio / VS Code / MCP istemcilerine aktarma.
+  - **Arkaplan Daemon (`XHermesDaemonService`)**: Android Foreground Service desteğiyle başka bir uygulamaya geçtiğinizde veya ekran kapandığında uzak sunucu bağlantısı ve canlı log toplama akışı kesintisiz çalışmaya devam eder.
+- **Özelleştirilebilir MD3 Arayüz & Modül Detay Ekranı**:
+  - **Görünüm & Stil**: Ayarlar sekmesinden **Koyu / Açık Tema** ve **Yüzen Alt Çubuk (Floating Navbar) / Kenar Çubuğu (Sidebar)** arasında anlık geçiş.
+  - **Modül Detay Ekranı**: Kurulu `.xhermes` modüllerinin metadata, hedef ayarlar, gömülü `.so` listesi ve Pre/Post betik önizlemelerini uygulama içinden inceleme ve hedef uygulamayı tek dokunuşla yeniden başlatma.
 - **Yedekleme / Geri Yükleme & Güncelleme Kontrolü**:
   - Tüm hedef uygulama ayarlarını ve özel betikleri tek bir `.json` dosyası olarak dışa aktarma ve geri yükleme (Android, Web Studio, VS Code ve MCP uyumlu).
   - Ayarlar sekmesinden GitHub Releases API üzerinden tek dokunuşla yeni sürüm kontrolü.

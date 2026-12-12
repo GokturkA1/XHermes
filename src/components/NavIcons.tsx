@@ -1,31 +1,30 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 
-export type NavTabKey = 'home' | 'apps' | 'modules' | 'scripts' | 'settings';
+export type NavTabKey = 'home' | 'apps' | 'modules' | 'scripts' | 'logs' | 'settings';
 
 interface NavIconProps {
   name: NavTabKey;
   color: string;
   active?: boolean;
+  bgColor?: string;
 }
 
 /**
  * Pure React Native geometric icons inside a uniform 20x20dp optical box.
  * Avoids mismatched Unicode glyph sizes/baselines across Android system fonts.
  */
-export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false }) => {
+export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false, bgColor = '#1B1921' }) => {
   switch (name) {
     case 'home':
       return (
         <View style={styles.box}>
-          {/* Roof (rotated chevron) */}
           <View
             style={[
               styles.homeRoof,
               { borderTopColor: color, borderLeftColor: color },
             ]}
           />
-          {/* House body */}
           <View
             style={[
               styles.homeBody,
@@ -59,7 +58,6 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
     case 'modules':
       return (
         <View style={styles.box}>
-          {/* Top stacked layer */}
           <View
             style={[
               styles.modTop,
@@ -69,7 +67,6 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
               },
             ]}
           />
-          {/* Bottom stacked layers */}
           <View style={[styles.modLine, { backgroundColor: color, width: 15, marginTop: 2.5 }]} />
           <View style={[styles.modLine, { backgroundColor: color, width: 12, marginTop: 2.5, opacity: active ? 0.9 : 0.7 }]} />
         </View>
@@ -78,22 +75,37 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
     case 'scripts':
       return (
         <View style={[styles.box, styles.codeWrap]}>
-          {/* Left chevron < */}
           <View
             style={[
               styles.chevronLeft,
               { borderLeftColor: color, borderBottomColor: color },
             ]}
           />
-          {/* Center slash / */}
           <View style={[styles.codeSlash, { backgroundColor: color }]} />
-          {/* Right chevron > */}
           <View
             style={[
               styles.chevronRight,
               { borderRightColor: color, borderTopColor: color },
             ]}
           />
+        </View>
+      );
+
+    case 'logs':
+      return (
+        <View
+          style={[
+            styles.box,
+            styles.logsFrame,
+            {
+              borderColor: color,
+              backgroundColor: active ? 'rgba(208, 188, 255, 0.14)' : 'transparent',
+            },
+          ]}
+        >
+          <View style={[styles.logLine, { backgroundColor: color, width: 10 }]} />
+          <View style={[styles.logLine, { backgroundColor: color, width: 7, marginTop: 2.5 }]} />
+          <View style={[styles.logLine, { backgroundColor: color, width: 11, marginTop: 2.5 }]} />
         </View>
       );
 
@@ -108,7 +120,7 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
                 {
                   left: 3,
                   borderColor: color,
-                  backgroundColor: active ? color : '#1B1921',
+                  backgroundColor: active ? color : bgColor,
                 },
               ]}
             />
@@ -121,7 +133,7 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
                 {
                   right: 3,
                   borderColor: color,
-                  backgroundColor: active ? color : '#1B1921',
+                  backgroundColor: active ? color : bgColor,
                 },
               ]}
             />
@@ -134,7 +146,7 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false })
                 {
                   left: 6,
                   borderColor: color,
-                  backgroundColor: active ? color : '#1B1921',
+                  backgroundColor: active ? color : bgColor,
                 },
               ]}
             />
@@ -151,7 +163,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Home
   homeRoof: {
     width: 11,
     height: 11,
@@ -169,7 +180,6 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 2.5,
     borderBottomRightRadius: 2.5,
   },
-  // Apps (2x2 grid)
   gridWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -185,7 +195,6 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     borderWidth: 1.7,
   },
-  // Modules (stacked package)
   modTop: {
     width: 16,
     height: 7,
@@ -196,7 +205,6 @@ const styles = StyleSheet.create({
     height: 2,
     borderRadius: 1,
   },
-  // Scripts (< / >)
   codeWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -227,7 +235,19 @@ const styles = StyleSheet.create({
     transform: [{ rotate: '45deg' }],
     marginLeft: 1,
   },
-  // Settings (MD3 sliders)
+  logsFrame: {
+    width: 18,
+    height: 16,
+    borderWidth: 1.7,
+    borderRadius: 3.5,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
+  logLine: {
+    height: 1.8,
+    borderRadius: 1,
+  },
   slidersWrap: {
     justifyContent: 'space-between',
     paddingVertical: 2.5,

@@ -78,18 +78,21 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         val t = Thread {
             var proc: java.lang.Process? = null
             try {
-                proc = Runtime.getRuntime().exec(
-                    arrayOf(
-                        "logcat",
-                        "-v", "threadtime",
-                        "-T", "1",
-                        "XHermes:V",
-                        "XHermesFFI:V",
-                        "ReactNativeJS:V",
-                        "Vector:W",
-                        "*:S"
-                    )
+                val pb = ProcessBuilder(
+                    "logcat",
+                    "-v", "threadtime",
+                    "-T", "80",
+                    "-b", "main,crash",
+                    "XHermes:V",
+                    "XHermesFFI:V",
+                    "XHermes-FFI:V",
+                    "ReactNativeJS:V",
+                    "Vector:V",
+                    "LSPosed-Bridge:I",
+                    "*:S"
                 )
+                pb.redirectErrorStream(true)
+                proc = pb.start()
                 logProc = proc
                 val reader = BufferedReader(InputStreamReader(proc.inputStream))
                 while (logRunning.get()) {
@@ -100,8 +103,10 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                         break
                     }
                 }
-            } catch (_: Throwable) {
-                // Stream closed
+            } catch (e: Throwable) {
+                try {
+                    callback.onLogLine("00-00 00:00:00.000 0 0 E XHermes: Logcat hatası: ${e.message}")
+                } catch (_: Throwable) {}
             } finally {
                 try {
                     proc?.destroy()

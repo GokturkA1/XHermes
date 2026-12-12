@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useContext, useMemo } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -9,6 +9,7 @@ import {
   Modal,
   NativeEventEmitter,
   NativeModules,
+  PermissionsAndroid,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -43,36 +44,29 @@ import pkgJson from './package.json';
 const { XHermesModule } = NativeModules;
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-// ── MD3 Material You (Dark) Palette ──────────────────────────────────────────
-const C = {
-  // Backgrounds & Tonal Surfaces
+// ── MD3 Material You Palettes (Dark & Light) ─────────────────────────────────
+const DARK_PALETTE = {
   bg:               '#110F15',
   surfaceLowest:    '#15131A',
   surface:          '#1B1921',
   surfaceContainer: '#1D1A24',
   surfaceHigh:      '#26232F',
   surfaceBright:    '#332F3D',
-  // Primary tonal
   primary:          '#D0BCFF',
   primaryDim:       '#B69DF8',
   onPrimary:        '#381E72',
   primaryContainer: '#4F378B',
   onPrimaryContainer:'#EADDFF',
-  // Secondary
   secondary:        '#CCC2DC',
   secondaryContainer:'#4A4458',
   onSecondaryContainer:'#E8DEF8',
-  // Tertiary
   tertiary:         '#EFB8C8',
   tertiaryContainer:'#633B48',
-  // Text
   onBg:             '#E6E0E9',
   onSurface:        '#ECE6F0',
   onSurfaceVar:     '#B8B2C2',
-  // Utility
   outline:          '#8E8899',
   outlineVar:       '#363240',
-  // Semantic
   success:          '#A8DAB5',
   successContainer: '#174A24',
   error:            '#F2B8B5',
@@ -80,9 +74,49 @@ const C = {
   onError:          '#601410',
   warning:          '#FFD599',
   warningContainer: '#4A3615',
-  // Elevation overlay
   scrim:            '#000000',
 };
+
+const LIGHT_PALETTE: typeof DARK_PALETTE = {
+  bg:               '#F6F4FA',
+  surfaceLowest:    '#FFFFFF',
+  surface:          '#FFFFFF',
+  surfaceContainer: '#EFEBF7',
+  surfaceHigh:      '#E7E1F2',
+  surfaceBright:    '#DDD5EC',
+  primary:          '#6750A4',
+  primaryDim:       '#7E67BE',
+  onPrimary:        '#FFFFFF',
+  primaryContainer: '#EADDFF',
+  onPrimaryContainer:'#21005D',
+  secondary:        '#625B71',
+  secondaryContainer:'#E8DEF8',
+  onSecondaryContainer:'#1D192B',
+  tertiary:         '#7D5260',
+  tertiaryContainer:'#FFD8E4',
+  onBg:             '#1C1B1F',
+  onSurface:        '#1D1B20',
+  onSurfaceVar:     '#49454F',
+  outline:          '#79747E',
+  outlineVar:       '#D6CFE3',
+  success:          '#1B6E33',
+  successContainer: '#D7F3DF',
+  error:            '#B3261E',
+  errorContainer:   '#F9DEDC',
+  onError:          '#FFFFFF',
+  warning:          '#8A5200',
+  warningContainer: '#FFE8C2',
+  scrim:            '#000000',
+};
+
+type ThemePalette = typeof DARK_PALETTE;
+type ThemeMode = 'dark' | 'light';
+type NavLayoutMode = 'floating' | 'sidebar';
+
+const ThemeCtx = React.createContext<{ C: ThemePalette; s: ReturnType<typeof createStyles> }>({
+  C: DARK_PALETTE,
+  s: null as any,
+});
 
 // ── Default Remote Settings ──────────────────────────────────────────────────
 const createDefaultRemoteSettings = (): RemoteSettings => ({
@@ -211,12 +245,15 @@ const ICONS = {
   shield: '◆',
 };
 
-const SectionHeader = ({ title, subtitle }: { title: string; subtitle?: string }) => (
-  <View style={s.sectionHeader}>
-    <Text style={s.sectionTitle}>{title}</Text>
-    {subtitle && <Text style={s.sectionSubtitle}>{subtitle}</Text>}
-  </View>
-);
+const SectionHeader = ({ title, subtitle }: { title: string; subtitle?: string }) => {
+  const { s } = useContext(ThemeCtx);
+  return (
+    <View style={s.sectionHeader}>
+      <Text style={s.sectionTitle}>{title}</Text>
+      {subtitle && <Text style={s.sectionSubtitle}>{subtitle}</Text>}
+    </View>
+  );
+};
 
 const SettingRow = ({
   title,
@@ -230,26 +267,29 @@ const SettingRow = ({
   value: boolean;
   onToggle: (val: boolean) => void;
   disabled?: boolean;
-}) => (
-  <TouchableOpacity
-    style={[s.settingRow, disabled && { opacity: 0.4 }]}
-    activeOpacity={0.65}
-    disabled={disabled}
-    onPress={() => onToggle(!value)}
-  >
-    <View style={s.settingTextWrap}>
-      <Text style={s.settingTitle}>{title}</Text>
-      {description && <Text style={s.settingDesc}>{description}</Text>}
-    </View>
-    <Switch
-      value={value}
-      onValueChange={onToggle}
+}) => {
+  const { C, s } = useContext(ThemeCtx);
+  return (
+    <TouchableOpacity
+      style={[s.settingRow, disabled && { opacity: 0.4 }]}
+      activeOpacity={0.65}
       disabled={disabled}
-      trackColor={{ false: C.outlineVar, true: C.primaryContainer }}
-      thumbColor={value && !disabled ? C.primary : C.outline}
-    />
-  </TouchableOpacity>
-);
+      onPress={() => onToggle(!value)}
+    >
+      <View style={s.settingTextWrap}>
+        <Text style={s.settingTitle}>{title}</Text>
+        {description && <Text style={s.settingDesc}>{description}</Text>}
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onToggle}
+        disabled={disabled}
+        trackColor={{ false: C.outlineVar, true: C.primaryContainer }}
+        thumbColor={value && !disabled ? C.primary : C.outline}
+      />
+    </TouchableOpacity>
+  );
+};
 
 const Pill = ({
   label,
@@ -261,23 +301,41 @@ const Pill = ({
   selected: boolean;
   onPress: () => void;
   disabled?: boolean;
-}) => (
-  <TouchableOpacity
-    style={[s.pill, selected && s.pillSelected, disabled && { opacity: 0.45 }]}
-    onPress={onPress}
-    disabled={disabled}
-    activeOpacity={0.7}
-  >
-    <Text style={[s.pillText, selected && s.pillTextSelected]} numberOfLines={1}>
-      {selected ? `✓ ${label}` : label}
-    </Text>
-  </TouchableOpacity>
-);
+}) => {
+  const { s } = useContext(ThemeCtx);
+  return (
+    <TouchableOpacity
+      style={[s.pill, selected && s.pillSelected, disabled && { opacity: 0.45 }]}
+      onPress={onPress}
+      disabled={disabled}
+      activeOpacity={0.7}
+    >
+      <Text style={[s.pillText, selected && s.pillTextSelected]} numberOfLines={1}>
+        {selected ? `✓ ${label}` : label}
+      </Text>
+    </TouchableOpacity>
+  );
+};
 
-const Divider = () => <View style={s.divider} />;
+const Divider = () => {
+  const { s } = useContext(ThemeCtx);
+  return <View style={s.divider} />;
+};
 
 // ── Main App ─────────────────────────────────────────────────────────────────
 export default function App() {
+  const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
+  const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
+  const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
+  const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
+  const themeModeRef = useRef<ThemeMode>('dark');
+  const navLayoutRef = useRef<NavLayoutMode>('floating');
+  themeModeRef.current = themeMode;
+  navLayoutRef.current = navLayout;
+
+  const C = themeMode === 'light' ? LIGHT_PALETTE : DARK_PALETTE;
+  const s = useMemo(() => createStyles(C), [C]);
+
   const [isActive, setIsActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [currentTab, setCurrentTab] = useState<NavTabKey>('home');
@@ -324,7 +382,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
   const [liveLogs, setLiveLogs] = useState<LiveLogItem[]>([]);
   const [logStreaming, setLogStreaming] = useState(false);
-  const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [logFilterCat, setLogFilterCat] = useState<'all' | 'xhermes' | 'js' | 'ffi' | 'error'>('all');
 
   // GitHub Release Update Checker state
@@ -738,9 +795,65 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
   };
 
+  const refreshDaemonStatus = useCallback(async () => {
+    try {
+      if (XHermesModule?.isDaemonRunning) {
+        const running = await XHermesModule.isDaemonRunning();
+        setDaemonRunning(Boolean(running));
+      }
+    } catch {}
+  }, []);
+
+  const hydrateRecentLogs = useCallback(async () => {
+    try {
+      if (XHermesModule?.getRecentLogs) {
+        const raw = await XHermesModule.getRecentLogs(250);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setLiveLogs(parsed);
+        }
+      }
+    } catch {}
+  }, []);
+
+  const handleToggleDaemon = async (enable: boolean) => {
+    try {
+      if (enable) {
+        if (Platform.OS === 'android' && Platform.Version >= 33) {
+          try {
+            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+          } catch {}
+        }
+        await XHermesModule?.startDaemonService?.();
+        setDaemonRunning(true);
+        showToast('Arkaplan Daemon başlatıldı');
+      } else {
+        await XHermesModule?.stopDaemonService?.();
+        setDaemonRunning(false);
+        showToast('Arkaplan Daemon durduruldu');
+      }
+    } catch (e: any) {
+      Alert.alert('Daemon Hatası', e?.message || 'Arkaplan servisi değiştirilemedi.');
+    }
+  };
+
+  const updateThemeMode = (next: ThemeMode) => {
+    setThemeMode(next);
+    themeModeRef.current = next;
+    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
+  };
+
+  const updateNavLayout = (next: NavLayoutMode) => {
+    setNavLayout(next);
+    navLayoutRef.current = next;
+    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
+  };
+
   useEffect(() => {
     if (!XHermesModule) return;
     refreshShizukuStatus();
+    refreshDaemonStatus();
+    hydrateRecentLogs();
     const emitter = new NativeEventEmitter(XHermesModule);
     const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
@@ -756,12 +869,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         setShizukuStatus(parsed);
       } catch {}
     });
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshShizukuStatus();
+        refreshDaemonStatus();
+        hydrateRecentLogs();
+      }
+    });
     return () => {
       logSub.remove();
       shizukuSub.remove();
-      try { XHermesModule?.stopLogStream?.(); } catch {}
+      appStateSub.remove();
     };
-  }, [refreshShizukuStatus]);
+  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs]);
 
   useEffect(() => {
     if (!remoteSettings.enabled || !remoteSettings.serverUrl.trim() || !remoteSettings.token.trim()) {
@@ -1010,10 +1130,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             if (metadata.webViewUrl && metadata.webViewUrl.trim().startsWith('{')) {
               try {
                 const extra = JSON.parse(metadata.webViewUrl);
-                if (extra.remote || extra.libraries || extra.bundles) {
+                if (extra.remote || extra.libraries || extra.bundles || extra.uiPrefs) {
                   if (extra.remote) setRemoteSettings(prev => ({ ...prev, ...extra.remote }));
                   if (Array.isArray(extra.libraries)) setDynamicLibraries(extra.libraries);
                   if (Array.isArray(extra.bundles)) setBundles(extra.bundles);
+                  if (extra.uiPrefs) {
+                    if (extra.uiPrefs.themeMode === 'light' || extra.uiPrefs.themeMode === 'dark') {
+                      setThemeMode(extra.uiPrefs.themeMode);
+                    }
+                    if (extra.uiPrefs.navLayout === 'sidebar' || extra.uiPrefs.navLayout === 'floating') {
+                      setNavLayout(extra.uiPrefs.navLayout);
+                    }
+                  }
                 } else {
                   setRemoteSettings(prev => ({ ...prev, ...extra }));
                 }
@@ -1205,6 +1333,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             remote: currentRemote,
             libraries: currentLibraries,
             bundles: currentBundles,
+            uiPrefs: {
+              themeMode: themeModeRef.current,
+              navLayout: navLayoutRef.current,
+            },
           }),
         };
         await XHermesModule.saveConfigs(JSON.stringify([...resolvedConfigs, metadataEntry]));
@@ -1498,22 +1630,34 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           ? 'Modüller'
           : currentTab === 'scripts'
             ? 'Scriptler'
-            : 'Ayarlar';
+            : currentTab === 'logs'
+              ? 'Canlı Loglar'
+              : 'Ayarlar';
 
   // ── Render ──────────────────────────────────────────────────────────────────
   if (loading && configs.length === 0) {
     return (
       <View style={s.loadingWrap}>
-        <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+        <StatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={C.bg} />
         <ActivityIndicator size="large" color={C.primary} />
         <Text style={s.loadingText}>Yükleniyor…</Text>
       </View>
     );
   }
 
+  const navTabs: { key: NavTabKey; label: string; shortLabel: string }[] = [
+    { key: 'home', label: 'Ana Sayfa', shortLabel: 'Ana' },
+    { key: 'apps', label: 'Uygulamalar', shortLabel: 'Uyg.' },
+    { key: 'modules', label: 'Modüller', shortLabel: 'Modül' },
+    { key: 'scripts', label: 'Scriptler', shortLabel: 'Kod' },
+    { key: 'logs', label: 'Loglar', shortLabel: 'Log' },
+    { key: 'settings', label: 'Ayarlar', shortLabel: 'Ayar' },
+  ];
+
   return (
+    <ThemeCtx.Provider value={{ C, s }}>
     <SafeAreaView style={s.root}>
-      <StatusBar barStyle="light-content" backgroundColor={C.bg} />
+      <StatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={C.bg} />
 
       {/* ── Toast ──────────────────────────────────────────────────────── */}
       <Animated.View style={[s.toast, { opacity: toastOpacity }]} pointerEvents="none">
@@ -1521,6 +1665,43 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       </Animated.View>
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
+        <View style={{ flex: 1, flexDirection: navLayout === 'sidebar' ? 'row' : 'column' }}>
+
+        {/* ── Sidebar Navigation Rail (when navLayout === 'sidebar') ─── */}
+        {navLayout === 'sidebar' && (
+          <View style={[s.sidebarRail, { paddingTop: Math.max(14, (Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 8) + 8 + uiOffset) }]}>
+            {navTabs.map(tab => {
+              const active = currentTab === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  style={s.sidebarItem}
+                  onPress={() => {
+                    setCurrentTab(tab.key);
+                    if (tab.key === 'logs') hydrateRecentLogs();
+                  }}
+                  activeOpacity={0.75}
+                >
+                  <View style={[s.sidebarIndicator, active && s.navIndicatorActive]}>
+                    <NavIcon
+                      name={tab.key}
+                      active={active}
+                      color={active ? C.onPrimaryContainer : C.onSurfaceVar}
+                      bgColor={C.surfaceContainer}
+                    />
+                  </View>
+                  <Text
+                    style={[s.navLabel, { fontSize: 10 }, active && s.navLabelActive]}
+                    numberOfLines={1}
+                    allowFontScaling={false}
+                  >
+                    {tab.shortLabel}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
 
         {/* ── Content ────────────────────────────────────────────────── */}
         <View style={{ flex: 1 }}>
@@ -1535,6 +1716,15 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               )}
             </View>
             <View style={s.topBarRight}>
+              {daemonRunning && (
+                <TouchableOpacity
+                  style={[s.topRemotePill, { backgroundColor: C.tertiaryContainer }]}
+                  onPress={() => setCurrentTab('settings')}
+                  activeOpacity={0.7}>
+                  <View style={[s.topDot, { backgroundColor: C.tertiary }]} />
+                  <Text style={[s.topRemoteText, { color: C.tertiary }]}>BG</Text>
+                </TouchableOpacity>
+              )}
               {remoteState === 'connected' && (
                 <TouchableOpacity
                   style={s.topRemotePill}
@@ -1592,13 +1782,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     style={[
                       s.refreshBtn,
                       logStreaming && { backgroundColor: C.primaryContainer, borderColor: C.primary },
-                      !shizukuReady && { opacity: 0.4 },
                     ]}
-                    disabled={!shizukuReady}
-                    onPress={() => setLogsModalOpen(true)}
+                    onPress={() => {
+                      setCurrentTab('logs');
+                      hydrateRecentLogs();
+                    }}
                     activeOpacity={0.7}>
                     <Text style={[s.refreshBtnText, logStreaming && { color: C.onPrimaryContainer }]}>
-                      {logStreaming ? '● Canlı Loglar' : 'Canlı Loglar'}
+                      {logStreaming ? '● Canlı Loglar' : 'Canlı Loglar ›'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1847,15 +2038,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                           </View>
                         </View>
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[s.pkgDel, { marginRight: 6, backgroundColor: C.surfaceBright }, !shizukuReady && { opacity: 0.35 }]}
-                        disabled={!shizukuReady}
-                        onPress={() => handleRestartPackage(config.targetPackage)}>
-                        <Text style={[s.pkgDelText, { color: C.primary }]}>↻</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={s.pkgDel} onPress={() => handleDeletePackage(config.id)}>
-                        <Text style={s.pkgDelText}>{ICONS.remove}</Text>
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 10 }}>
+                        <TouchableOpacity
+                          style={[s.pkgIconBtn, { backgroundColor: C.surfaceHigh }, !shizukuReady && { opacity: 0.35 }]}
+                          disabled={!shizukuReady}
+                          onPress={() => handleRestartPackage(config.targetPackage)}>
+                          <Text style={[s.pkgDelText, { color: C.primary, fontSize: 15 }]}>↻</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[s.pkgIconBtn, { backgroundColor: C.errorContainer }]}
+                          onPress={() => handleDeletePackage(config.id)}>
+                          <Text style={[s.pkgDelText, { fontSize: 13 }]}>{ICONS.remove}</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   )})
                 )}
@@ -2042,7 +2237,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 </View>
               ) : (
                 bundles.map(b => (
-                  <View key={b.id} style={[s.card, b.enabled && { borderColor: 'rgba(208,188,255,0.28)' }]}>
+                  <TouchableOpacity
+                    key={b.id}
+                    activeOpacity={0.85}
+                    onPress={() => setSelectedBundleDetail(b)}
+                    style={[s.card, b.enabled && { borderColor: C.primaryDim }]}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                       <View style={{ flex: 1, marginRight: 12 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -2098,13 +2297,28 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                         </View>
                       )}
                     </View>
-                    <TouchableOpacity
-                      style={[s.btnDangerCompact, { marginTop: 12 }]}
-                      onPress={() => handleDeleteBundle(b)}
-                      activeOpacity={0.75}>
-                      <Text style={s.btnDangerText}>Modülü Kaldır</Text>
-                    </TouchableOpacity>
-                  </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 }}>
+                      <TouchableOpacity
+                        style={[s.refreshBtn, { flex: 1, alignItems: 'center', paddingVertical: 9 }]}
+                        onPress={() => setSelectedBundleDetail(b)}
+                        activeOpacity={0.75}>
+                        <Text style={s.refreshBtnText}>Detaylar ›</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.pkgIconBtn, { backgroundColor: C.surfaceHigh }, !shizukuReady && { opacity: 0.35 }]}
+                        disabled={!shizukuReady}
+                        onPress={() => handleRestartPackage(b.targetPackage)}
+                        activeOpacity={0.75}>
+                        <Text style={[s.pkgDelText, { color: C.primary, fontSize: 15 }]}>↻</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.pkgIconBtn, { backgroundColor: C.errorContainer }]}
+                        onPress={() => handleDeleteBundle(b)}
+                        activeOpacity={0.75}>
+                        <Text style={[s.pkgDelText, { fontSize: 13 }]}>{ICONS.remove}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </TouchableOpacity>
                 ))
               )}
             </ScrollView>
@@ -2513,38 +2727,40 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
               </View>
 
-              {/* Live Logs Card */}
+              {/* Appearance & Style Card */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Görünüm & Stil</Text>
+                <Text style={s.miniLabel}>Tema</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 }}>
+                  <Pill label="Koyu Tema" selected={themeMode === 'dark'} onPress={() => updateThemeMode('dark')} />
+                  <Pill label="Açık Tema" selected={themeMode === 'light'} onPress={() => updateThemeMode('light')} />
+                </View>
+                <Text style={s.miniLabel}>Navigasyon Stili</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                  <Pill label="Yüzen Alt Çubuk" selected={navLayout === 'floating'} onPress={() => updateNavLayout('floating')} />
+                  <Pill label="Kenar Çubuğu (Sidebar)" selected={navLayout === 'sidebar'} onPress={() => updateNavLayout('sidebar')} />
+                </View>
+              </View>
+
+              {/* Background Daemon Card */}
               <View style={s.card}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={s.cardTitle}>Canlı Log Akışı</Text>
-                  <View style={[s.metaChip, { backgroundColor: logStreaming ? C.successContainer : C.surfaceHigh }]}>
-                    <Text style={[s.metaChipText, { color: logStreaming ? C.success : C.outline }]}>
-                      {logStreaming ? `● Akıyor (${liveLogs.length})` : '○ Durduruldu'}
+                  <Text style={s.cardTitle}>Arkaplan Daemon Servisi</Text>
+                  <View style={[s.metaChip, { backgroundColor: daemonRunning ? C.successContainer : C.surfaceHigh }]}>
+                    <Text style={[s.metaChipText, { color: daemonRunning ? C.success : C.outline }]}>
+                      {daemonRunning ? '● Çalışıyor' : '○ Kapalı'}
                     </Text>
                   </View>
                 </View>
                 <Text style={s.cardDesc}>
-                  XHermes, FFI ve ReactNativeJS logcat çıktılarını canlı olarak izleyin ve bağlı Web Studio / VS Code istemcilerine aktarın.
+                  Başka bir uygulamaya geçtiğinizde veya ekran kapandığında uzak sunucu bağlantısını ve canlı logcat toplama akışını canlı tutar.
                 </Text>
-                {!shizukuReady && (
-                  <Text style={[s.hintText, { color: C.warning, marginBottom: 6 }]}>
-                    Bu özellik için Ana Sayfa üzerinden Shizuku / Sui izni verilmelidir.
-                  </Text>
-                )}
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                  <TouchableOpacity
-                    style={[s.btnPrimary, { flex: 1 }, !shizukuReady && { opacity: 0.4 }]}
-                    disabled={!shizukuReady}
-                    onPress={handleToggleLogStream}>
-                    <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }, !shizukuReady && { opacity: 0.4 }]}
-                    disabled={!shizukuReady}
-                    onPress={() => setLogsModalOpen(true)}>
-                    <Text style={s.refreshBtnText}>Logları Görüntüle</Text>
-                  </TouchableOpacity>
-                </View>
+                <SettingRow
+                  title="Arkaplan Daemon'u Etkinleştir"
+                  description="Kalıcı düşük öncelikli bildirimle süreci uyanık tutar"
+                  value={daemonRunning}
+                  onToggle={handleToggleDaemon}
+                />
               </View>
 
               {/* Backup & Restore Card */}
@@ -2624,145 +2840,288 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               </View>
             </ScrollView>
           )}
-        </View>
 
-        {/* ── MD3 Navigation Bar ─────────────────────────────────────── */}
-        <View style={s.bottomNav}>
-          {([
-            { key: 'home', label: 'Ana Sayfa' },
-            { key: 'apps', label: 'Uygulamalar' },
-            { key: 'modules', label: 'Modüller' },
-            { key: 'scripts', label: 'Scriptler' },
-            { key: 'settings', label: 'Ayarlar' },
-          ] as { key: NavTabKey; label: string }[]).map(tab => {
-            const active = currentTab === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                style={s.navItem}
-                onPress={() => setCurrentTab(tab.key)}
-                activeOpacity={0.75}
-              >
-                <View style={[s.navIndicator, active && s.navIndicatorActive]}>
-                  <NavIcon
-                    name={tab.key}
-                    active={active}
-                    color={active ? C.onPrimaryContainer : C.onSurfaceVar}
-                  />
+          {/* ═══════════ LIVE LOGS TAB ═══════════ */}
+          {currentTab === 'logs' && (
+            <View style={{ flex: 1 }}>
+              <View style={[s.card, { marginHorizontal: 16, marginTop: 12, marginBottom: 8 }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={[s.cardTitle, { marginBottom: 0 }]}>Logcat Akışı</Text>
+                    <View style={s.versionChip}>
+                      <Text style={s.versionChipText}>{liveLogs.length}</Text>
+                    </View>
+                  </View>
+                  <View style={[s.metaChip, { backgroundColor: logStreaming ? C.successContainer : C.surfaceHigh }]}>
+                    <Text style={[s.metaChipText, { color: logStreaming ? C.success : C.outline }]}>
+                      {logStreaming ? '● Akıyor' : '○ Durduruldu'}
+                    </Text>
+                  </View>
                 </View>
-                <Text
-                  style={[s.navLabel, active && s.navLabelActive]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                  allowFontScaling={false}
-                >
-                  {tab.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
+
+                {!shizukuReady && (
+                  <Text style={[s.hintText, { color: C.warning, marginTop: 0, marginBottom: 8 }]}>
+                    Canlı logcat akışı için Ana Sayfa üzerinden Shizuku / Sui izni verilmelidir.
+                  </Text>
+                )}
+
+                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                  <TouchableOpacity
+                    style={[s.btnPrimary, { paddingVertical: 8, paddingHorizontal: 14 }, !shizukuReady && { opacity: 0.4 }]}
+                    disabled={!shizukuReady}
+                    onPress={handleToggleLogStream}>
+                    <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.refreshBtn} onPress={hydrateRecentLogs}>
+                    <Text style={s.refreshBtnText}>↻ Yenile</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.refreshBtn} onPress={handleClearLogs}>
+                    <Text style={s.refreshBtnText}>Temizle</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.refreshBtn} onPress={handleExportLogs}>
+                    <Text style={s.refreshBtnText}>Paylaş</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+                  {([
+                    { k: 'all', label: 'Tümü' },
+                    { k: 'xhermes', label: 'XHermes' },
+                    { k: 'js', label: 'JS' },
+                    { k: 'ffi', label: 'FFI' },
+                    { k: 'error', label: 'Hatalar' },
+                  ] as const).map(f => (
+                    <Pill
+                      key={f.k}
+                      label={f.label}
+                      selected={logFilterCat === f.k}
+                      onPress={() => setLogFilterCat(f.k)}
+                    />
+                  ))}
+                </ScrollView>
+              </View>
+
+              <ScrollView style={{ flex: 1, paddingHorizontal: 16 }} contentContainerStyle={{ paddingBottom: 24 }}>
+                {liveLogs
+                  .filter(l => {
+                    if (logFilterCat === 'all') return true;
+                    if (logFilterCat === 'error') return l.level === 'error' || l.level === 'warn';
+                    return l.category === logFilterCat;
+                  })
+                  .slice(-200)
+                  .reverse()
+                  .map((l, idx) => (
+                    <View
+                      key={`${l.ts}-${idx}`}
+                      style={{
+                        backgroundColor: C.surfaceContainer,
+                        borderLeftWidth: 3,
+                        borderLeftColor:
+                          l.level === 'error' ? C.error : l.level === 'warn' ? C.warning : l.category === 'ffi' ? C.tertiary : C.primary,
+                        borderRadius: 10,
+                        padding: 9,
+                        marginBottom: 6,
+                        borderWidth: 1,
+                        borderColor: C.outlineVar,
+                      }}>
+                      <Text style={{ fontSize: 10, color: C.onSurfaceVar, fontFamily: 'monospace' }}>
+                        {l.timestamp} · [{l.tag}] ({String(l.category || 'xhermes').toUpperCase()})
+                      </Text>
+                      <Text style={{ fontSize: 12, color: C.onSurface, fontFamily: 'monospace', marginTop: 2 }}>
+                        {l.message}
+                      </Text>
+                    </View>
+                  ))}
+                {liveLogs.length === 0 && (
+                  <View style={s.card}>
+                    <Text style={[s.emptyText, { paddingVertical: 12 }]}>
+                      Henüz log kaydı yok. Shizuku izni verdikten sonra ▶ Başlat butonuna dokunun; arkaplanda log toplamak için Ayarlar'dan Arkaplan Daemon'u açabilirsiniz.
+                    </Text>
+                  </View>
+                )}
+              </ScrollView>
+            </View>
+          )}
         </View>
 
+        {/* ── Floating Rounded Navigation Bar (when navLayout === 'floating') ── */}
+        {navLayout === 'floating' && (
+          <View style={s.floatingNavWrap}>
+            <View style={s.floatingNav}>
+              {navTabs.map(tab => {
+                const active = currentTab === tab.key;
+                return (
+                  <TouchableOpacity
+                    key={tab.key}
+                    style={s.navItem}
+                    onPress={() => {
+                      setCurrentTab(tab.key);
+                      if (tab.key === 'logs') hydrateRecentLogs();
+                    }}
+                    activeOpacity={0.75}
+                  >
+                    <View style={[s.navIndicator, active && s.navIndicatorActive]}>
+                      <NavIcon
+                        name={tab.key}
+                        active={active}
+                        color={active ? C.onPrimaryContainer : C.onSurfaceVar}
+                        bgColor={C.surfaceContainer}
+                      />
+                    </View>
+                    <Text
+                      style={[s.navLabel, active && s.navLabelActive]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                      allowFontScaling={false}
+                    >
+                      {tab.shortLabel}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
+        </View>
       </KeyboardAvoidingView>
 
-      {/* ── Live Logs Modal ─────────────────────────────────────────────── */}
+      {/* ── Module (Bundle) Detail Modal ─────────────────────────────────── */}
       <Modal
-        visible={logsModalOpen}
+        visible={Boolean(selectedBundleDetail)}
         animationType="slide"
-        onRequestClose={() => setLogsModalOpen(false)}
+        onRequestClose={() => setSelectedBundleDetail(null)}
       >
-        <SafeAreaView style={s.root}>
-          <View style={[s.topBar, { paddingTop: ADAPTIVE_TOP_OFFSET - 36 }]}>
-            <View style={s.topBarLeft}>
-              <Text style={s.topBarTitle}>Canlı Loglar</Text>
-              <View style={s.versionChip}>
-                <Text style={s.versionChipText}>{liveLogs.length}</Text>
-              </View>
-            </View>
-            <TouchableOpacity
-              style={s.refreshBtn}
-              onPress={() => setLogsModalOpen(false)}
-            >
-              <Text style={s.refreshBtnText}>✕ Kapat</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 10, flexWrap: 'wrap' }}>
-            <TouchableOpacity
-              style={[s.btnPrimary, { paddingVertical: 8, paddingHorizontal: 14 }, !shizukuReady && { opacity: 0.4 }]}
-              disabled={!shizukuReady}
-              onPress={handleToggleLogStream}>
-              <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={s.refreshBtn} onPress={handleClearLogs}>
-              <Text style={s.refreshBtnText}>Temizle</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={s.refreshBtn} onPress={handleExportLogs}>
-              <Text style={s.refreshBtnText}>Paylaş / Dışa Aktar</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 16, paddingBottom: 8, flexWrap: 'wrap' }}>
-            {([
-              { k: 'all', label: 'Tümü' },
-              { k: 'xhermes', label: 'XHermes' },
-              { k: 'js', label: 'JS' },
-              { k: 'ffi', label: 'FFI' },
-              { k: 'error', label: 'Hatalar' },
-            ] as const).map(f => (
-              <Pill
-                key={f.k}
-                label={f.label}
-                selected={logFilterCat === f.k}
-                onPress={() => setLogFilterCat(f.k)}
-              />
-            ))}
-          </View>
-
-          <ScrollView style={{ flex: 1, paddingHorizontal: 12 }} contentContainerStyle={{ paddingBottom: 24 }}>
-            {liveLogs
-              .filter(l => {
-                if (logFilterCat === 'all') return true;
-                if (logFilterCat === 'error') return l.level === 'error' || l.level === 'warn';
-                return l.category === logFilterCat;
-              })
-              .slice(-200)
-              .reverse()
-              .map((l, idx) => (
-                <View
-                  key={`${l.ts}-${idx}`}
-                  style={{
-                    backgroundColor: C.surfaceContainer,
-                    borderLeftWidth: 3,
-                    borderLeftColor:
-                      l.level === 'error' ? C.error : l.level === 'warn' ? C.warning : l.category === 'ffi' ? C.tertiary : C.primary,
-                    borderRadius: 8,
-                    padding: 8,
-                    marginBottom: 6,
-                  }}>
-                  <Text style={{ fontSize: 10, color: C.onSurfaceVar, fontFamily: 'monospace' }}>
-                    {l.timestamp} · [{l.tag}] ({l.category.toUpperCase()})
-                  </Text>
-                  <Text style={{ fontSize: 12, color: C.onSurface, fontFamily: 'monospace', marginTop: 2 }}>
-                    {l.message}
-                  </Text>
+        {selectedBundleDetail && (
+          <SafeAreaView style={s.root}>
+            <View style={[s.topBar, { paddingTop: Math.max(12, (Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 8) + 8) }]}>
+              <View style={s.topBarLeft}>
+                <Text style={s.topBarTitle} numberOfLines={1}>{selectedBundleDetail.name}</Text>
+                <View style={s.versionChip}>
+                  <Text style={s.versionChipText}>v{selectedBundleDetail.version}</Text>
                 </View>
-              ))}
-            {liveLogs.length === 0 && (
-              <Text style={[s.emptyText, { textAlign: 'center', marginTop: 32 }]}>
-                Henüz log kaydı yok. İzlemeyi başlatmak için ▶ Başlat butonuna dokunun.
-              </Text>
-            )}
-          </ScrollView>
-        </SafeAreaView>
+              </View>
+              <TouchableOpacity style={s.refreshBtn} onPress={() => setSelectedBundleDetail(null)}>
+                <Text style={s.refreshBtnText}>✕ Kapat</Text>
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+              {/* Action bar */}
+              <View style={[s.card, { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }]}>
+                <TouchableOpacity
+                  style={[s.btnPrimary, { flex: 1 }]}
+                  onPress={() => {
+                    const nextEnabled = !selectedBundleDetail.enabled;
+                    handleToggleBundle(selectedBundleDetail.id, nextEnabled);
+                    setSelectedBundleDetail({ ...selectedBundleDetail, enabled: nextEnabled });
+                  }}>
+                  <Text style={s.btnPrimaryText}>
+                    {selectedBundleDetail.enabled ? '● Aktif (Kapat)' : '○ Pasif (Aç)'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[s.refreshBtn, { paddingVertical: 11, paddingHorizontal: 14 }, !shizukuReady && { opacity: 0.4 }]}
+                  disabled={!shizukuReady}
+                  onPress={() => handleRestartPackage(selectedBundleDetail.targetPackage)}>
+                  <Text style={s.refreshBtnText}>↻ Yeniden Başlat</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[s.btnDangerCompact, { paddingVertical: 11 }]}
+                  onPress={() => {
+                    const target = selectedBundleDetail;
+                    setSelectedBundleDetail(null);
+                    handleDeleteBundle(target);
+                  }}>
+                  <Text style={s.btnDangerText}>Kaldır</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Metadata */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Modül Bilgileri</Text>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>ID</Text><Text style={s.aboutValue}>{selectedBundleDetail.id}</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Hedef Paket</Text><Text style={s.aboutValue}>{selectedBundleDetail.targetPackage}</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Yazar</Text><Text style={s.aboutValue}>{selectedBundleDetail.author || '—'}</Text></View>
+                <View style={s.aboutRow}><Text style={s.aboutLabel}>Kurulum</Text><Text style={s.aboutValue}>{selectedBundleDetail.installedAt ? new Date(selectedBundleDetail.installedAt).toLocaleString() : '—'}</Text></View>
+                {!!selectedBundleDetail.description && (
+                  <Text style={[s.cardDesc, { marginTop: 10, marginBottom: 0 }]}>{selectedBundleDetail.description}</Text>
+                )}
+              </View>
+
+              {/* Target Settings */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Hedef Uygulama Ayarları</Text>
+                {[
+                  ['Orijinal Bundle Engelle', Boolean(selectedBundleDetail.settings?.blockOriginalBundle)],
+                  ['WebView Enjekte Et', Boolean(selectedBundleDetail.settings?.injectWebView)],
+                  ['WebView Debugging', Boolean(selectedBundleDetail.settings?.enableWebViewDebugging)],
+                  ['Hollow Process', Boolean(selectedBundleDetail.settings?.hollowProcess)],
+                ].map(([label, on], idx, arr) => (
+                  <View key={String(label)} style={[s.aboutRow, idx === arr.length - 1 && !selectedBundleDetail.settings?.webViewUrl && { borderBottomWidth: 0 }]}>
+                    <Text style={s.aboutLabel}>{String(label)}</Text>
+                    <Text style={[s.aboutValue, { color: on ? C.success : C.outline }]}>{on ? 'Açık' : 'Kapalı'}</Text>
+                  </View>
+                ))}
+                {!!selectedBundleDetail.settings?.webViewUrl && (
+                  <View style={[s.aboutRow, { borderBottomWidth: 0 }]}>
+                    <Text style={s.aboutLabel}>WebView URL</Text>
+                    <Text style={s.aboutValue}>{selectedBundleDetail.settings.webViewUrl}</Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Embedded Libraries */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Gömülü Kütüphaneler ({selectedBundleDetail.libraries.length})</Text>
+                {selectedBundleDetail.libraries.length === 0 ? (
+                  <Text style={s.cardDesc}>Bu modül .so kütüphanesi içermiyor.</Text>
+                ) : (
+                  selectedBundleDetail.libraries.map((bl, idx) => (
+                    <View key={`${bl.fileName}-${idx}`} style={[s.aboutRow, { flexDirection: 'column', alignItems: 'flex-start', gap: 3 }]}>
+                      <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }}>{bl.name}</Text>
+                      <Text style={{ color: C.primary, fontSize: 11 }}>{bl.loadStage} · ABI: {bl.abi}{bl.sizeBytes ? ` · ${(bl.sizeBytes / 1024).toFixed(1)} KB` : ''}</Text>
+                      {!!bl.sha256 && (
+                        <Text style={{ color: C.onSurfaceVar, fontSize: 10, fontFamily: 'monospace' }} numberOfLines={1} ellipsizeMode="middle">
+                          SHA256: {bl.sha256}
+                        </Text>
+                      )}
+                    </View>
+                  ))
+                )}
+              </View>
+
+              {/* Pre-Script Preview */}
+              {!!selectedBundleDetail.preScript && (
+                <View style={s.card}>
+                  <Text style={s.cardTitle}>Pre-Script Önizleme</Text>
+                  <ScrollView horizontal style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}>
+                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurface }}>{selectedBundleDetail.preScript}</Text>
+                  </ScrollView>
+                </View>
+              )}
+
+              {/* Post-Script Preview */}
+              {!!selectedBundleDetail.postScript && (
+                <View style={s.card}>
+                  <Text style={s.cardTitle}>Post-Script Önizleme</Text>
+                  <ScrollView horizontal style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}>
+                    <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurface }}>{selectedBundleDetail.postScript}</Text>
+                  </ScrollView>
+                </View>
+              )}
+            </ScrollView>
+          </SafeAreaView>
+        )}
       </Modal>
     </SafeAreaView>
+    </ThemeCtx.Provider>
   );
 }
 
 // ── Styles ────────────────────────────────────────────────────────────────────
-const s = StyleSheet.create({
+const createStyles = (C: ThemePalette) => StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: C.bg,
@@ -3264,8 +3623,17 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
   pkgDel: {
-    paddingHorizontal: 18,
-    paddingVertical: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  pkgIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: C.outlineVar,
   },
   pkgDelText: {
     color: C.error,
@@ -3441,7 +3809,51 @@ const s = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // ─ MD3 Docked Navigation Bar ─
+  // ─ Floating Pill Navigation Bar ─
+  floatingNavWrap: {
+    paddingHorizontal: 12,
+    paddingTop: 4,
+    paddingBottom: Platform.OS === 'ios' ? 20 : 14,
+    backgroundColor: 'transparent',
+  },
+  floatingNav: {
+    flexDirection: 'row',
+    backgroundColor: C.surfaceContainer,
+    borderRadius: 28,
+    borderWidth: 1,
+    borderColor: C.outlineVar,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    elevation: 10,
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  // ─ Sidebar Navigation Rail ─
+  sidebarRail: {
+    width: 68,
+    backgroundColor: C.surfaceContainer,
+    borderRightWidth: 1,
+    borderRightColor: C.outlineVar,
+    alignItems: 'center',
+    paddingBottom: 16,
+    gap: 8,
+  },
+  sidebarItem: {
+    width: 56,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 4,
+  },
+  sidebarIndicator: {
+    width: 44,
+    height: 32,
+    borderRadius: 999,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: C.surfaceContainer,
@@ -3459,12 +3871,12 @@ const s = StyleSheet.create({
     paddingHorizontal: 2,
   },
   navIndicator: {
-    width: 54,
-    height: 30,
+    width: 44,
+    height: 28,
     borderRadius: 999,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 4,
+    marginBottom: 3,
   },
   navIndicatorActive: {
     backgroundColor: C.primaryContainer,
