@@ -17,6 +17,7 @@ export interface XhmpDeviceBridge {
   deleteConfig: (id: string) => Promise<boolean>;
   toggleConfig: (id: string, field: keyof PackageConfig, value: boolean) => Promise<PackageConfig | null>;
   getLibraries: () => DynamicLibrary[];
+  getLibrarySymbols: (fileName: string) => Promise<{ functions: string[]; objects: string[]; other: string[]; total: number }>;
   uploadLibrary: (lib: DynamicLibrary, base64Data: string) => Promise<DynamicLibrary>;
   upsertLibrary: (lib: DynamicLibrary) => Promise<DynamicLibrary>;
   deleteLibrary: (id: string) => Promise<boolean>;
@@ -244,6 +245,19 @@ export class XhmpDeviceClient {
             deviceAbi: this.bridge.getDeviceAbi(),
           };
           break;
+        case 'libs.symbols': {
+          const targetFile = String(params.fileName || '').trim();
+          const libEntry = !targetFile && params.id
+            ? this.bridge.getLibraries().find((l) => l.id === params.id)
+            : null;
+          const resolvedFile = targetFile || libEntry?.fileName || '';
+          if (!resolvedFile) {
+            throw new Error('Missing fileName or id for libs.symbols');
+          }
+          const symbols = await this.bridge.getLibrarySymbols(resolvedFile);
+          result = { fileName: resolvedFile, symbols };
+          break;
+        }
         case 'libs.upload': {
           if (!params.lib || typeof params.base64Data !== 'string') {
             throw new Error('Missing lib metadata or base64Data');

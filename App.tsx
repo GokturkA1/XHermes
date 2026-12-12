@@ -461,6 +461,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           return matched;
         },
         getLibraries: () => dynamicLibrariesRef.current,
+        getLibrarySymbols: async (fileName: string) => {
+          if (!XHermesModule?.listLibrarySymbols) {
+            throw new Error('Native listLibrarySymbols unsupported');
+          }
+          const resJson = await XHermesModule.listLibrarySymbols(fileName);
+          return JSON.parse(resJson);
+        },
         uploadLibrary: async (lib: DynamicLibrary, base64Data: string) => {
           if (!XHermesModule?.saveDynamicLibrary) {
             throw new Error('Native saveDynamicLibrary unsupported');

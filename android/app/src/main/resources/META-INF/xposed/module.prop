@@ -1,7 +1,7 @@
 id=com.xhermes.module
 name=XHermes Module
-version=v1.3.5
-versionCode=135
+version=v1.3.6
+versionCode=136
 author=Antigravity
 description=React Native Hermes JS Injector module
 minApiVersion=101
