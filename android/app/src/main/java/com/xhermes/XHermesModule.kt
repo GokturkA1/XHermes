@@ -441,10 +441,15 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun listLibrarySymbols(fileName: String, promise: Promise) {
         try {
-            val safeName = java.io.File(fileName).name
-            val libFile = java.io.File(java.io.File(reactApplicationContext.filesDir, "xhermes_libs"), safeName)
-            if (!libFile.exists()) {
-                promise.reject("NOT_FOUND", "Kütüphane dosyası bulunamadı: $safeName")
+            val relPath = fileName.replace('\\', '/').trimStart('/')
+            if (relPath.isEmpty() || relPath.contains("..")) {
+                promise.reject("INVALID_PATH", "Geçersiz kütüphane yolu: $fileName")
+                return
+            }
+            val libsRoot = java.io.File(reactApplicationContext.filesDir, "xhermes_libs").canonicalFile
+            val libFile = java.io.File(libsRoot, relPath).canonicalFile
+            if (!libFile.path.startsWith(libsRoot.path + java.io.File.separator) || !libFile.exists()) {
+                promise.reject("NOT_FOUND", "Kütüphane dosyası bulunamadı: $relPath")
                 return
             }
             val parsed = ElfSymbolParser.parseExportedSymbols(libFile)

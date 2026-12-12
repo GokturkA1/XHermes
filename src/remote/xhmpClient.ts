@@ -24,6 +24,7 @@ export interface XhmpDeviceBridge {
   getBundles: () => InstalledBundle[];
   installBundle: (base64Data: string) => Promise<InstalledBundle>;
   toggleBundle: (id: string, enabled: boolean) => Promise<InstalledBundle | null>;
+  setBundleOptions: (id: string, optionValues: Record<string, any>) => Promise<InstalledBundle | null>;
   deleteBundle: (id: string) => Promise<boolean>;
   getDeviceAbi: () => string;
   getInstalledApps: () => Promise<InstalledApp[]>;
@@ -301,6 +302,15 @@ export class XhmpDeviceClient {
         }
         case 'bundles.toggle': {
           const updated = await this.bridge.toggleBundle(String(params.id || ''), Boolean(params.enabled));
+          result = { ok: Boolean(updated), bundle: updated };
+          break;
+        }
+        case 'bundles.setOptions': {
+          const vals =
+            params.optionValues && typeof params.optionValues === 'object'
+              ? (params.optionValues as Record<string, any>)
+              : {};
+          const updated = await this.bridge.setBundleOptions(String(params.id || ''), vals);
           result = { ok: Boolean(updated), bundle: updated };
           break;
         }

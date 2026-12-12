@@ -110,14 +110,17 @@ class SettingsProvider : ContentProvider() {
         if (!path.startsWith("/libs/")) {
             throw FileNotFoundException("Unsupported path: $path")
         }
-        val rawName = path.removePrefix("/libs/")
-        val safeName = File(rawName).name
-        if (safeName.isEmpty() || safeName != rawName || safeName.contains("..")) {
-            throw FileNotFoundException("Invalid library file name")
+        val relPath = path.removePrefix("/libs/").replace('\\', '/').trimStart('/')
+        if (relPath.isEmpty() || relPath.contains("..")) {
+            throw FileNotFoundException("Invalid library file path: $relPath")
         }
-        val libFile = File(File(context.filesDir, "xhermes_libs"), safeName)
+        val libsRoot = File(context.filesDir, "xhermes_libs").canonicalFile
+        val libFile = File(libsRoot, relPath).canonicalFile
+        if (!libFile.path.startsWith(libsRoot.path + File.separator)) {
+            throw FileNotFoundException("Library path escapes sandbox: $relPath")
+        }
         if (!libFile.exists() || !libFile.isFile) {
-            throw FileNotFoundException("Library not found: $safeName")
+            throw FileNotFoundException("Library not found: $relPath")
         }
         return ParcelFileDescriptor.open(libFile, ParcelFileDescriptor.MODE_READ_ONLY)
     }

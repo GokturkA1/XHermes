@@ -36,6 +36,7 @@ object ConfigManager {
     var preludeScriptPath: String? = null
 
     var dynamicLibrariesEnabled = false
+    var bundleOptionsJson: JSONObject = JSONObject()
     val dynamicLibraries = mutableListOf<DynamicLibRuntimeEntry>()
     private val loadedLibraryIds = mutableSetOf<String>()
 
@@ -135,6 +136,7 @@ object ConfigManager {
             webViewUrl = matchedConfig.optString("webViewUrl", "")
             hollowProcess = matchedConfig.optBoolean("hollowProcess", false)
             dynamicLibrariesEnabled = matchedConfig.optBoolean("dynamicLibrariesEnabled", false)
+            bundleOptionsJson = matchedConfig.optJSONObject("bundleOptions") ?: JSONObject()
 
             // Parse & stage dynamic libraries (.so) + built-in FFI bridge
             dynamicLibraries.clear()
@@ -225,7 +227,8 @@ object ConfigManager {
 
             val id = obj.optString("id", "lib-$i")
             val name = obj.optString("name", "unnamed.so")
-            val fileName = File(obj.optString("fileName", name)).name
+            val rawRelPath = obj.optString("fileName", name).replace('\\', '/').trimStart('/')
+            val safeRelPath = if (rawRelPath.isEmpty() || rawRelPath.contains("..")) File(name).name else rawRelPath
             val abi = obj.optString("abi", "any").trim().lowercase()
             val loadStage = obj.optString("loadStage", "before_bundle").trim().lowercase()
             val sourcePath = obj.optString("sourcePath", "").trim()
@@ -239,7 +242,7 @@ object ConfigManager {
             val entry = DynamicLibRuntimeEntry(
                 id = id,
                 name = name,
-                fileName = fileName,
+                fileName = safeRelPath,
                 abi = abi,
                 loadStage = loadStage,
                 sourcePath = sourcePath,
@@ -247,13 +250,14 @@ object ConfigManager {
             )
 
             try {
-                val destFile = File(targetLibsDir, fileName)
+                val destFile = File(targetLibsDir, safeRelPath)
+                destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
                 var copied = false
 
                 // 1. Stream binary from XHermes SettingsProvider over Binder IPC
-                if (fileName.isNotEmpty()) {
+                if (safeRelPath.isNotEmpty()) {
                     try {
-                        val libUri = Uri.parse("content://com.xhermes.provider/libs/$fileName")
+                        val libUri = Uri.parse("content://com.xhermes.provider/libs/$safeRelPath")
                         resolver.openInputStream(libUri)?.use { input ->
                             destFile.outputStream().use { output ->
                                 input.copyTo(output)
@@ -261,7 +265,7 @@ object ConfigManager {
                             copied = true
                         }
                     } catch (e: Throwable) {
-                        XLog.w("Provider stream failed for '$fileName': ${e.message}")
+                        XLog.w("Provider stream failed for '$safeRelPath': ${e.message}")
                     }
                 }
 
@@ -347,17 +351,20 @@ object ConfigManager {
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
 
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.1.0)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.6.0)
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
+                  var bundleOptions = ${bundleOptionsJson.toString()};
                   var FFI_PORT = $ffiPort;
                   var FFI_KEY = "$ffiKey";
                   var FFI_READY = $ffiReady;
 
                   function findLib(nameOrId) {
+                    if (!nameOrId) return null;
                     for (var i = 0; i < libs.length; i++) {
-                      if (libs[i].id === nameOrId || libs[i].name === nameOrId || libs[i].fileName === nameOrId) {
+                      var fn = libs[i].fileName || '';
+                      if (libs[i].id === nameOrId || libs[i].name === nameOrId || fn === nameOrId || fn.slice(fn.lastIndexOf('/') + 1) === nameOrId) {
                         return libs[i];
                       }
                     }
@@ -425,10 +432,15 @@ object ConfigManager {
                   }
 
                   var bridge = {
-                    version: "1.1.0",
+                    version: "1.6.0",
                     abi: "$abi",
                     ffiReady: FFI_READY,
                     libs: libs,
+                    bundleOptions: bundleOptions,
+                    getBundleOptions: function(bundleId) {
+                      if (!bundleId || !bundleOptions || !bundleOptions[bundleId]) return {};
+                      return bundleOptions[bundleId];
+                    },
                     getLib: findLib,
                     hasLib: function(nameOrId) {
                       var l = findLib(nameOrId);

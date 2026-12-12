@@ -17,9 +17,11 @@ class BundleValidationException(message: String) : Exception(message)
  */
 object BundlePackageManager {
     private val ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")
+    private val OPT_KEY_REGEX = Regex("^[a-zA-Z0-9_.-]{1,64}$")
     private val PKG_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
     private val VALID_ABIS = setOf("any", "arm64-v8a", "armeabi-v7a", "x86_64", "x86")
     private val VALID_STAGES = setOf("early", "before_bundle", "after_bundle")
+    private val VALID_OPT_TYPES = setOf("boolean", "string", "number", "select")
 
     fun installFromBytes(context: Context, zipBytes: ByteArray): JSONObject {
         if (zipBytes.size < 4 ||
@@ -132,20 +134,103 @@ object BundlePackageManager {
             }
         }
 
-        // Dynamic Libraries (.so)
+        // User-configurable Options Schema (manifest.options)
+        val optionsSchema = JSONArray()
+        val defaultOptionValues = JSONObject()
+        val rawOptions = manifest.optJSONArray("options")
+        if (rawOptions != null) {
+            val seenKeys = mutableSetOf<String>()
+            for (i in 0 until rawOptions.length()) {
+                val opt = rawOptions.optJSONObject(i)
+                    ?: throw BundleValidationException("Hatalı manifest: options[$i] bir JSON nesnesi olmalıdır.")
+                val key = opt.optString("key", "").trim()
+                if (!OPT_KEY_REGEX.matches(key)) {
+                    throw BundleValidationException("Hatalı manifest: options[$i].key ('$key') geçersiz.")
+                }
+                if (!seenKeys.add(key)) {
+                    throw BundleValidationException("Hatalı manifest: options[$i].key ('$key') tekrar ediyor.")
+                }
+                val label = opt.optString("label", "").trim()
+                if (label.isEmpty()) {
+                    throw BundleValidationException("Hatalı manifest: options[$i].label boş olamaz.")
+                }
+                val type = opt.optString("type", "").trim().lowercase()
+                if (!VALID_OPT_TYPES.contains(type)) {
+                    throw BundleValidationException("Hatalı manifest: options[$i].type ('$type') geçersiz. Geçerli değerler: $VALID_OPT_TYPES")
+                }
+                val desc = opt.optString("description", "").trim()
+                val normalizedOpt = JSONObject().apply {
+                    put("key", key)
+                    put("label", label)
+                    put("type", type)
+                    if (desc.isNotEmpty()) put("description", desc)
+                }
+
+                when (type) {
+                    "boolean" -> {
+                        val defVal = opt.optBoolean("default", false)
+                        normalizedOpt.put("default", defVal)
+                        defaultOptionValues.put(key, defVal)
+                    }
+                    "number" -> {
+                        val defVal = if (opt.has("default") && !opt.isNull("default")) opt.optDouble("default", 0.0) else 0.0
+                        normalizedOpt.put("default", defVal)
+                        defaultOptionValues.put(key, defVal)
+                    }
+                    "select" -> {
+                        val choicesArr = opt.optJSONArray("choices")
+                        if (choicesArr == null || choicesArr.length() == 0) {
+                            throw BundleValidationException("Hatalı manifest: options[$i] (select) için boş olmayan 'choices' dizisi zorunludur.")
+                        }
+                        val cleanChoices = JSONArray()
+                        var firstChoice = ""
+                        for (c in 0 until choicesArr.length()) {
+                            val ch = choicesArr.optString(c, "").trim()
+                            if (ch.isNotEmpty()) {
+                                if (firstChoice.isEmpty()) firstChoice = ch
+                                cleanChoices.put(ch)
+                            }
+                        }
+                        if (cleanChoices.length() == 0) {
+                            throw BundleValidationException("Hatalı manifest: options[$i].choices geçerli seçenek içermiyor.")
+                        }
+                        val defVal = opt.optString("default", "").trim().ifEmpty { firstChoice }
+                        normalizedOpt.put("choices", cleanChoices)
+                        normalizedOpt.put("default", defVal)
+                        defaultOptionValues.put(key, defVal)
+                    }
+                    else -> {
+                        val defVal = opt.optString("default", "")
+                        normalizedOpt.put("default", defVal)
+                        defaultOptionValues.put(key, defVal)
+                    }
+                }
+                optionsSchema.put(normalizedOpt)
+            }
+        }
+
+        // Dynamic Libraries (.so) — isolated per-bundle directory preserving original SONAMEs
         val libsDir = File(context.filesDir, "xhermes_libs")
         if (!libsDir.exists()) libsDir.mkdirs()
 
-        val safeBundlePrefix = "bundle_${id.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_"
-        // Clean previous extracted .so files for this bundle ID on upgrade
+        val safeBundleId = id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val bundleLibsDir = File(File(libsDir, "bundles"), safeBundleId)
+        // Clean previous isolated directory and any legacy prefixed files on upgrade
+        if (bundleLibsDir.exists()) {
+            bundleLibsDir.deleteRecursively()
+        }
+        val legacyPrefix = "bundle_${safeBundleId}_"
         libsDir.listFiles()?.forEach { existing ->
-            if (existing.name.startsWith(safeBundlePrefix)) {
+            if (existing.isFile && existing.name.startsWith(legacyPrefix)) {
                 existing.delete()
             }
         }
 
         val libsJson = manifest.optJSONArray("libraries") ?: JSONArray()
         val installedLibs = JSONArray()
+        if (libsJson.length() > 0 && !bundleLibsDir.exists()) {
+            bundleLibsDir.mkdirs()
+        }
         for (i in 0 until libsJson.length()) {
             val item = libsJson.optJSONObject(i)
                 ?: throw BundleValidationException("Hatalı manifest: libraries[$i] bir JSON nesnesi olmalıdır.")
@@ -176,8 +261,8 @@ object BundlePackageManager {
 
             val origBaseName = File(relFile).name
             val displayName = item.optString("name", "").trim().ifEmpty { origBaseName }
-            val storedFileName = "$safeBundlePrefix$origBaseName"
-            val outFile = File(libsDir, storedFileName)
+            val storedRelPath = "bundles/$safeBundleId/$origBaseName"
+            val outFile = File(bundleLibsDir, origBaseName)
             outFile.writeBytes(soBytes)
 
             val sha256 = MessageDigest.getInstance("SHA-256")
@@ -188,7 +273,7 @@ object BundlePackageManager {
                 JSONObject().apply {
                     put("id", "blib_${id}_$i")
                     put("name", displayName)
-                    put("fileName", storedFileName)
+                    put("fileName", storedRelPath)
                     put("abi", abi)
                     put("loadStage", loadStage)
                     put("enabled", true)
@@ -215,15 +300,22 @@ object BundlePackageManager {
             put("preScriptFile", preScriptFile)
             put("postScriptFile", postScriptFile)
             put("libraries", installedLibs)
+            put("optionsSchema", optionsSchema)
+            put("optionValues", defaultOptionValues)
         }
     }
 
     fun deleteBundleFiles(context: Context, bundleId: String) {
         val libsDir = File(context.filesDir, "xhermes_libs")
         if (!libsDir.exists()) return
-        val prefix = "bundle_${bundleId.replace(Regex("[^a-zA-Z0-9._-]"), "_")}_"
+        val safeBundleId = bundleId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val bundleLibsDir = File(File(libsDir, "bundles"), safeBundleId)
+        if (bundleLibsDir.exists()) {
+            bundleLibsDir.deleteRecursively()
+        }
+        val prefix = "bundle_${safeBundleId}_"
         libsDir.listFiles()?.forEach { f ->
-            if (f.name.startsWith(prefix)) f.delete()
+            if (f.isFile && f.name.startsWith(prefix)) f.delete()
         }
     }
 

@@ -6,9 +6,11 @@ import {
   ScrollView,
   StatusBar,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Pill, SettingRow } from './UiPrimitives';
 import { ThemeCtx } from '../theme/theme';
 import { InstalledBundle } from '../types/xhermes';
 
@@ -17,6 +19,7 @@ interface BundleDetailModalProps {
   shizukuReady: boolean;
   onClose: () => void;
   onToggleEnabled: (bundle: InstalledBundle, enabled: boolean) => void;
+  onUpdateOptions: (bundle: InstalledBundle, nextValues: Record<string, any>) => void;
   onRestartPackage: (pkg: string) => void;
   onDeleteBundle: (bundle: InstalledBundle) => void;
 }
@@ -26,6 +29,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
   shizukuReady,
   onClose,
   onToggleEnabled,
+  onUpdateOptions,
   onRestartPackage,
   onDeleteBundle,
 }) => {
@@ -97,6 +101,80 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 <Text style={s.btnDangerText}>Kaldır</Text>
               </TouchableOpacity>
             </View>
+
+            {/* Bundle User Options (manifest.options) */}
+            {bundle.optionsSchema && bundle.optionsSchema.length > 0 && (
+              <View style={s.card}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <Text style={[s.cardTitle, { marginBottom: 0 }]}>Modül Ayarları ({bundle.optionsSchema.length})</Text>
+                  <TouchableOpacity
+                    style={s.refreshBtn}
+                    onPress={() => {
+                      const defaults: Record<string, any> = {};
+                      bundle.optionsSchema?.forEach(opt => {
+                        defaults[opt.key] = opt.default ?? (opt.type === 'boolean' ? false : opt.type === 'number' ? 0 : '');
+                      });
+                      onUpdateOptions(bundle, defaults);
+                    }}
+                  >
+                    <Text style={s.refreshBtnText}>Sıfırla</Text>
+                  </TouchableOpacity>
+                </View>
+                {bundle.optionsSchema.map(opt => {
+                  const curVal =
+                    bundle.optionValues && opt.key in bundle.optionValues
+                      ? bundle.optionValues[opt.key]
+                      : opt.default;
+                  const setOpt = (val: any) =>
+                    onUpdateOptions(bundle, { ...(bundle.optionValues || {}), [opt.key]: val });
+
+                  if (opt.type === 'boolean') {
+                    return (
+                      <SettingRow
+                        key={opt.key}
+                        title={opt.label}
+                        description={opt.description}
+                        value={Boolean(curVal)}
+                        onToggle={val => setOpt(val)}
+                      />
+                    );
+                  }
+                  if (opt.type === 'select') {
+                    return (
+                      <View key={opt.key} style={{ marginTop: 10 }}>
+                        <Text style={s.miniLabel}>{opt.label}</Text>
+                        {!!opt.description && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          {(opt.choices || []).map(ch => (
+                            <Pill
+                              key={ch}
+                              label={ch}
+                              selected={String(curVal ?? '') === ch}
+                              onPress={() => setOpt(ch)}
+                            />
+                          ))}
+                        </View>
+                      </View>
+                    );
+                  }
+                  return (
+                    <View key={opt.key} style={{ marginTop: 10 }}>
+                      <Text style={s.miniLabel}>{opt.label}</Text>
+                      {!!opt.description && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
+                      <TextInput
+                        style={s.input}
+                        value={String(curVal ?? '')}
+                        keyboardType={opt.type === 'number' ? 'numeric' : 'default'}
+                        placeholderTextColor={C.outline}
+                        onChangeText={txt => setOpt(opt.type === 'number' ? Number(txt) || 0 : txt)}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                    </View>
+                  );
+                })}
+              </View>
+            )}
 
             {/* Metadata */}
             <View style={s.card}>

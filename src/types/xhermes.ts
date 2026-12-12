@@ -29,6 +29,17 @@ export interface BundleSettings {
   hollowProcess: boolean;
 }
 
+export type BundleOptionType = 'boolean' | 'string' | 'number' | 'select';
+
+export interface BundleOptionSchema {
+  key: string;
+  label: string;
+  type: BundleOptionType;
+  description?: string;
+  choices?: string[];
+  default?: boolean | string | number;
+}
+
 export interface InstalledBundle {
   id: string;
   manifestVersion: number;
@@ -45,6 +56,8 @@ export interface InstalledBundle {
   preScriptFile?: string;
   postScriptFile?: string;
   libraries: DynamicLibrary[];
+  optionsSchema?: BundleOptionSchema[];
+  optionValues?: Record<string, boolean | string | number>;
 }
 
 export interface PackageConfig {

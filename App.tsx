@@ -342,9 +342,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             throw new Error('Native bundle installer unsupported');
           }
           const resJson = await XHermesModule.installBundleFromBase64(base64Data);
-          const installed: InstalledBundle = JSON.parse(resJson);
+          const installedRaw: InstalledBundle = JSON.parse(resJson);
           const current = bundlesRef.current;
-          const exists = current.some(b => b.id === installed.id);
+          const prevBundle = current.find(b => b.id === installedRaw.id);
+          const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
+          if (prevBundle?.optionValues && installedRaw.optionsSchema) {
+            for (const opt of installedRaw.optionsSchema) {
+              if (opt.key in prevBundle.optionValues) {
+                mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
+              }
+            }
+          }
+          const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
+          const exists = Boolean(prevBundle);
           const updated = exists
             ? current.map(b => (b.id === installed.id ? installed : b))
             : [...current, installed];
@@ -358,6 +368,20 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           const updated = bundlesRef.current.map(b => {
             if (b.id === id) {
               matched = { ...b, enabled };
+              return matched;
+            }
+            return b;
+          });
+          if (!matched) return null;
+          setBundles(updated);
+          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
+          return matched;
+        },
+        setBundleOptions: async (id: string, optionValues: Record<string, any>) => {
+          let matched: InstalledBundle | null = null;
+          const updated = bundlesRef.current.map(b => {
+            if (b.id === id) {
+              matched = { ...b, optionValues: { ...(b.optionValues || {}), ...optionValues } };
               return matched;
             }
             return b;
@@ -1004,6 +1028,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             matchingBundles.find(b => b.settings?.webViewUrl?.trim())?.settings?.webViewUrl ||
             '';
 
+          const bundleOptions: Record<string, Record<string, any>> = {};
+          for (const b of matchingBundles) {
+            if (b.optionValues && Object.keys(b.optionValues).length > 0) {
+              bundleOptions[b.id] = b.optionValues;
+            }
+          }
+
           resolvedConfigs.push({
             id: manual?.id || `bundle-pkg-${canonicalPkg}`,
             targetPackage: canonicalPkg,
@@ -1019,6 +1050,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             hollowProcess,
             dynamicLibrariesEnabled: combinedLibs.length > 0,
             dynamicLibraries: combinedLibs,
+            bundleOptions,
           });
         }
 
@@ -1060,8 +1092,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         return;
       }
       const resJson = await XHermesModule.pickAndInstallBundle();
-      const installed: InstalledBundle = JSON.parse(resJson);
-      const exists = bundles.some(b => b.id === installed.id);
+      const installedRaw: InstalledBundle = JSON.parse(resJson);
+      const prevBundle = bundles.find(b => b.id === installedRaw.id);
+      const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
+      if (prevBundle?.optionValues && installedRaw.optionsSchema) {
+        for (const opt of installedRaw.optionsSchema) {
+          if (opt.key in prevBundle.optionValues) {
+            mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
+          }
+        }
+      }
+      const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
+      const exists = Boolean(prevBundle);
       const updated = exists
         ? bundles.map(b => (b.id === installed.id ? installed : b))
         : [...bundles, installed];
@@ -1079,6 +1121,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   const handleToggleBundle = (id: string, enabled: boolean) => {
     const updated = bundles.map(b => (b.id === id ? { ...b, enabled } : b));
+    setBundles(updated);
+    saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+  };
+
+  const handleUpdateBundleOptions = (id: string, nextValues: Record<string, any>) => {
+    const updated = bundles.map(b => (b.id === id ? { ...b, optionValues: nextValues } : b));
     setBundles(updated);
     saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
   };
@@ -1637,6 +1685,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         onToggleEnabled={(bundle, enabled) => {
           handleToggleBundle(bundle.id, enabled);
           setSelectedBundleDetail({ ...bundle, enabled });
+        }}
+        onUpdateOptions={(bundle, nextValues) => {
+          handleUpdateBundleOptions(bundle.id, nextValues);
+          setSelectedBundleDetail({ ...bundle, optionValues: nextValues });
         }}
         onRestartPackage={handleRestartPackage}
         onDeleteBundle={handleDeleteBundle}

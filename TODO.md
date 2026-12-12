@@ -22,9 +22,9 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### 4. ⚡ Native FFI & Bundle (`.xhermes`) Sistemi İyileştirmeleri
 - **Synchronous FFI (JSI `HostFunction`)**: Mevcut async loopback (`fetch` / `Promise`) FFI köprüsüne ek olarak gerçek JSI `HostFunction` bağlama ile mikrosaniye gecikmeli senkron native çağrı desteği.
 - **Native → JS Olay / Callback Kuyruğu**: Vivox vb. native SDK'lardan gelen asenkron olayları JS tarafına iletmek için standart `globalThis.__XHermes.onEvent(topic, fn)` mekanizması.
-- **Bundle `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)**: Bundle içinden çıkan `.so` dosyalarını önekli isim (`bundle_<id>_...`) yerine `xhermes_libs/bundles/<bundleId>/libxxx.so` alt klasörüne çıkararak orijinal dosya adlarını ve `DT_NEEDED` bağımlılıklarını tam koruma.
-- **Bundle Ayarları UI (`manifest.json` `options` Şeması)**: Modüllerin kendi kullanıcı ayarlarını (boolean, string, select) tanımlayabilmesi ve Android **Modüller** sekmesinde her modül için otomatik ayar penceresi üretilmesi.
-- **`.xhermes` Paketleyici CLI & VS Code Komutu**: `manifest.json` + betik + `.so` klasörünü doğrulayıp `.xhermes` arşivine paketleyen ve tek komutla bağlı cihaza kuran araç (`XHermes: Pack & Install Bundle`).
+- ~~**Bundle `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)**: Bundle içinden çıkan `.so` dosyalarını `xhermes_libs/bundles/<bundleId>/libxxx.so` alt klasörüne çıkararak orijinal dosya adlarını ve `DT_NEEDED` bağımlılıklarını tam koruma.~~ *(Tamamlandı — v1.6.0)*
+- ~~**Bundle Ayarları UI (`manifest.json` `options` Şeması)**: Modüllerin kendi kullanıcı ayarlarını (boolean, string, number, select) tanımlayabilmesi, Android / Web Studio / VS Code'da otomatik ayar penceresi üretilmesi ve `globalThis.__XHermes.getBundleOptions(id)` erişimi.~~ *(Tamamlandı — v1.6.0)*
+- ~~**`.xhermes` Paketleyici CLI & VS Code Komutu**: `xhermes-server pack <folder>` CLI alt komutu ve VS Code `XHermes: Pack & Install Bundle from Folder` komutu.~~ *(Tamamlandı — v1.6.0 / v1.7.0 / v1.5.0)*
 
 ### 5. 🌐 WebView Mimarisinin Tam Optimizasyonu
 - **Tüm RN ve Yerel Uygulama Uyumluluğu**:

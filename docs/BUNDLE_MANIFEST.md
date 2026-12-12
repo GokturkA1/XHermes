@@ -118,12 +118,64 @@ XHermes, **Modüller** sekmesindeki aktif paketleri mevcut manuel ayarlarınızl
 ## 5. Paket Oluşturma Örneği
 
 ```bash
-# Paket klasörünün içinden zip/xhermes arşivi oluşturma
+# 1. Önerilen: XHermes-Remote-Server yerleşik CLI paketleyici ile (manifest + ELF doğrulamalı)
+xhermes-server pack ./my-module-folder -o ./my-module.xhermes
+
+# 2. Alternatif: Standart zip komutu
 cd my-module-folder
 zip -r ../my-module.xhermes manifest.json scripts/ libs/
 ```
 
-Oluşturulan `.xhermes` veya `.zip` dosyasını şu üç yoldan herhangi biriyle kurabilirsiniz:
+Oluşturulan `.xhermes` veya `.zip` dosyasını şu yollarla kurabilirsiniz:
 1. **XHermes Android Uygulaması:** `Modüller` sekmesi → **Paket Yükle (.zip / .xhermes)**
 2. **XHermes-Remote-Server Web Studio:** `Modüller` sekmesi → `.zip / .xhermes` yükle
-3. **XHermes-VSCode:** Kenar çubuğunda `Modules (Bundles)` → **Install Bundle (.zip / .xhermes)**
+3. **XHermes-VSCode:** Kenar çubuğunda `Modules (Bundles)` → **Pack & Install Bundle from Folder (`$(file-zip)`)** veya **Install Bundle (.zip / .xhermes)**
+
+---
+
+## ⚙️ Modül Ayarları (`options` Şeması — v1.6.0+)
+
+Modüller kullanıcı tarafından yapılandırılabilir ayarlar tanımlayabilir. XHermes Android, Web Studio ve VS Code bu şemadan otomatik ayar arayüzü üretir ve değerleri hedef uygulamada `globalThis.__XHermes.getBundleOptions(bundleId)` üzerinden erişilebilir kılar:
+
+```json
+"options": [
+  {
+    "key": "debugMode",
+    "label": "Hata Ayıklama Modu",
+    "description": "Detaylı log çıktısını açar",
+    "type": "boolean",
+    "default": false
+  },
+  {
+    "key": "apiHost",
+    "label": "API Sunucusu",
+    "type": "string",
+    "default": "https://api.example.com"
+  },
+  {
+    "key": "retryCount",
+    "label": "Yeniden Deneme",
+    "type": "number",
+    "default": 3
+  },
+  {
+    "key": "region",
+    "label": "Bölge",
+    "type": "select",
+    "choices": ["eu", "us", "asia"],
+    "default": "eu"
+  }
+]
+```
+
+JS betiğinden okuma:
+```js
+const opts = globalThis.__XHermes.getBundleOptions("com.example.my_module");
+if (opts.debugMode) console.log("[MyModule] Region:", opts.region);
+```
+
+---
+
+## 🧩 `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu — v1.6.0+)
+
+Bundle içindeki `.so` kütüphaneleri artık önekli isim yerine izole `xhermes_libs/bundles/<bundleId>/<orijinalAd>.so` klasörüne çıkarılır ve hedef sürece de aynı izole alt klasörle aktarılır. Böylece çoklu `.so` bağımlılıklarında (`DT_NEEDED`, `SONAME`, `dlopen(..., RTLD_NOLOAD)`) orijinal dosya adları %100 korunur.

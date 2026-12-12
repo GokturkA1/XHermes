@@ -206,7 +206,8 @@ object NativeFfiBridge {
         if (libRef.isBlank()) return null
         if (libRef.startsWith("/")) return libRef
         val matched = ConfigManager.dynamicLibraries.firstOrNull {
-            it.id == libRef || it.name == libRef || it.fileName == libRef
+            val base = it.fileName.substringAfterLast('/')
+            it.id == libRef || it.name == libRef || it.fileName == libRef || base == libRef
         }
         return matched?.stagedPath
     }
