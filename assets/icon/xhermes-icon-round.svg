@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bgGrad" cx="35%" cy="25%" r="85%">
+      <stop offset="0%" stop-color="#281E46" />
+      <stop offset="55%" stop-color="#151024" />
+      <stop offset="100%" stop-color="#0B0812" />
+    </radialGradient>
+    <linearGradient id="wingGradL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EADDFF" />
+      <stop offset="55%" stop-color="#C4A7FF" />
+      <stop offset="100%" stop-color="#7C5CE6" />
+    </linearGradient>
+    <linearGradient id="wingGradR" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9BEBFF" />
+      <stop offset="55%" stop-color="#6DD5FA" />
+      <stop offset="100%" stop-color="#8A6EF5" />
+    </linearGradient>
+    <linearGradient id="xBlade1" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#F3EAFF" />
+      <stop offset="50%" stop-color="#D0BCFF" />
+      <stop offset="100%" stop-color="#8B68F5" />
+    </linearGradient>
+    <linearGradient id="xBlade2" x1="85%" y1="15%" x2="15%" y2="85%">
+      <stop offset="0%" stop-color="#9EF0FF" />
+      <stop offset="50%" stop-color="#7CE0FF" />
+      <stop offset="100%" stop-color="#A88BFF" />
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="45%" stop-color="#7CE0FF" />
+      <stop offset="100%" stop-color="#7CE0FF" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="circleClip">
+      <circle cx="256" cy="256" r="256" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#circleClip)">
+    <rect width="512" height="512" fill="url(#bgGrad)" />
+    <circle cx="256" cy="256" r="248" fill="none" stroke="#D0BCFF" stroke-opacity="0.18" stroke-width="5" />
+
+    <ellipse cx="256" cy="256" rx="192" ry="72" fill="none" stroke="#D0BCFF" stroke-opacity="0.14" stroke-width="5" transform="rotate(-28 256 256)" />
+    <ellipse cx="256" cy="256" rx="192" ry="72" fill="none" stroke="#7CE0FF" stroke-opacity="0.14" stroke-width="5" transform="rotate(28 256 256)" />
+
+    <circle cx="256" cy="256" r="136" fill="url(#coreGlow)" opacity="0.22" />
+
+    <path d="M 168 188 L 76 132 L 96 168 L 154 202 Z" fill="url(#wingGradL)" opacity="0.95" />
+    <path d="M 152 216 L 68 184 L 88 214 L 146 234 Z" fill="url(#wingGradL)" opacity="0.82" />
+    <path d="M 144 246 L 86 234 L 104 256 L 144 264 Z" fill="url(#wingGradL)" opacity="0.65" />
+
+    <path d="M 344 188 L 436 132 L 416 168 L 358 202 Z" fill="url(#wingGradR)" opacity="0.95" />
+    <path d="M 360 216 L 444 184 L 424 214 L 366 234 Z" fill="url(#wingGradR)" opacity="0.82" />
+    <path d="M 368 246 L 426 234 L 408 256 L 368 264 Z" fill="url(#wingGradR)" opacity="0.65" />
+
+    <path d="M 148 128 L 198 128 L 364 384 L 314 384 Z" fill="url(#xBlade1)" />
+    <path d="M 314 128 L 364 128 L 198 384 L 148 384 Z" fill="url(#xBlade2)" />
+
+    <polygon points="256,220 290,256 256,292 222,256" fill="#120D20" stroke="#7CE0FF" stroke-width="6" />
+    <polygon points="256,236 274,256 256,276 238,256" fill="#FFFFFF" />
+  </g>
+</svg>
