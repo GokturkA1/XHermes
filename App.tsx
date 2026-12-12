@@ -5,11 +5,14 @@ import {
   Animated,
   AppState,
   KeyboardAvoidingView,
+  Linking,
   Modal,
+  NativeEventEmitter,
   NativeModules,
   Platform,
   SafeAreaView,
   ScrollView,
+  Share,
   StatusBar,
   StyleSheet,
   Switch,
@@ -308,6 +311,30 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   // Remote XHMP v1 connection state
   const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>(createDefaultRemoteSettings);
   const [remoteState, setRemoteState] = useState<RemoteConnectionState>('disconnected');
+
+  // Live Logcat Stream state
+  type LiveLogItem = {
+    timestamp: string;
+    ts: number;
+    pid: number;
+    level: 'debug' | 'info' | 'warn' | 'error';
+    tag: string;
+    category: string;
+    message: string;
+  };
+  const [liveLogs, setLiveLogs] = useState<LiveLogItem[]>([]);
+  const [logStreaming, setLogStreaming] = useState(false);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
+  const [logFilterCat, setLogFilterCat] = useState<'all' | 'xhermes' | 'js' | 'ffi' | 'error'>('all');
+
+  // GitHub Release Update Checker state
+  const [updateCheck, setUpdateCheck] = useState<{
+    checking: boolean;
+    latestVersion?: string;
+    releaseUrl?: string;
+    hasUpdate?: boolean;
+    error?: string | null;
+  }>({ checking: false });
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   // Module status detail, APK version, ABI, and Dynamic Libraries (.so)
@@ -561,6 +588,85 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         getDeviceAbi: () => deviceAbiRef.current,
         getInstalledApps: async () => installedAppsRef.current,
         getHookedPackages: async () => hookedPackagesRef.current,
+        restartApp: async (packageName: string) => {
+          if (!XHermesModule?.restartPackage) {
+            throw new Error('Native restartPackage unsupported');
+          }
+          const raw = await XHermesModule.restartPackage(packageName);
+          return JSON.parse(raw);
+        },
+        startLogStream: async (packageFilter?: string) => {
+          if (!XHermesModule?.startLogStream) {
+            throw new Error('Native startLogStream unsupported');
+          }
+          const ok = await XHermesModule.startLogStream(packageFilter ?? null);
+          setLogStreaming(Boolean(ok));
+          return Boolean(ok);
+        },
+        stopLogStream: async () => {
+          if (XHermesModule?.stopLogStream) {
+            await XHermesModule.stopLogStream();
+          }
+          setLogStreaming(false);
+          return true;
+        },
+        getRecentLogs: async (limit = 100) => {
+          if (!XHermesModule?.getRecentLogs) return [];
+          const raw = await XHermesModule.getRecentLogs(limit);
+          return JSON.parse(raw);
+        },
+        exportBackup: async () => ({
+          schemaVersion: 1,
+          appVersion: appVersionRef.current.versionName,
+          exportedAt: new Date().toISOString(),
+          configs: configsRef.current,
+          scripts: scriptsRef.current.filter(sc => !sc.id.startsWith('default-')),
+          librariesMeta: dynamicLibrariesRef.current,
+        }),
+        importBackup: async (payload: Record<string, unknown>) => {
+          const incomingConfigs = Array.isArray(payload.configs) ? (payload.configs as PackageConfig[]) : [];
+          const incomingScripts = Array.isArray(payload.scripts) ? (payload.scripts as SavedScript[]) : [];
+
+          const mergedScripts = [...DEFAULT_SCRIPTS];
+          for (const sc of scriptsRef.current) {
+            if (!sc.id.startsWith('default-') && !mergedScripts.some(x => x.id === sc.id)) {
+              mergedScripts.push(sc);
+            }
+          }
+          for (const sc of incomingScripts) {
+            if (!sc?.id || sc.id.startsWith('default-')) continue;
+            const idx = mergedScripts.findIndex(x => x.id === sc.id);
+            if (idx >= 0) mergedScripts[idx] = sc;
+            else mergedScripts.push(sc);
+          }
+
+          const mergedConfigs = [...configsRef.current];
+          for (const cfg of incomingConfigs) {
+            if (!cfg?.targetPackage) continue;
+            const idx = mergedConfigs.findIndex(
+              c => c.id === cfg.id || c.targetPackage === cfg.targetPackage,
+            );
+            if (idx >= 0) mergedConfigs[idx] = cfg;
+            else mergedConfigs.push(cfg);
+          }
+
+          setScripts(mergedScripts);
+          setConfigs(mergedConfigs);
+          await saveStateToNative(
+            mergedConfigs,
+            mergedScripts,
+            remoteSettingsRef.current,
+            true,
+            dynamicLibrariesRef.current,
+            bundlesRef.current,
+          );
+          showToast(`Yedek yüklendi (${incomingConfigs.length} uyg., ${incomingScripts.length} script)`);
+          return {
+            ok: true,
+            configsCount: incomingConfigs.length,
+            scriptsCount: incomingScripts.length,
+          };
+        },
         getModuleStatus: () => ({
           moduleActive: isActiveRef.current,
           appVersion: appVersionRef.current.versionName,
@@ -577,6 +683,24 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     return () => {
       client.disconnect();
       xhmpClientRef.current = null;
+    };
+  }, []);
+
+  // Subscribe to native XHermesLogEntry events and forward to XHMP hub
+  useEffect(() => {
+    if (!XHermesModule) return;
+    const emitter = new NativeEventEmitter(XHermesModule);
+    const sub = emitter.addListener('XHermesLogEntry', (entry: any) => {
+      if (!entry) return;
+      setLiveLogs(prev => {
+        const next = prev.length >= 250 ? prev.slice(prev.length - 249) : prev;
+        return [...next, entry];
+      });
+      xhmpClientRef.current?.notify('logs.entry', entry);
+    });
+    return () => {
+      sub.remove();
+      try { XHermesModule?.stopLogStream?.(); } catch {}
     };
   }, []);
 
@@ -605,6 +729,159 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
     } catch (e) {
       console.warn('Failed to clear hooked status:', e);
+    }
+  };
+
+  const handleRestartPackage = async (pkg: string) => {
+    try {
+      if (!XHermesModule?.restartPackage) {
+        Alert.alert('Hata', 'Yeniden başlatma bu sürümde desteklenmiyor.');
+        return;
+      }
+      const raw = await XHermesModule.restartPackage(pkg);
+      const res = JSON.parse(raw);
+      if (res.ok) {
+        showToast(`${pkg} yeniden başlatıldı${res.usedRoot ? ' (root)' : ''}`);
+      } else {
+        Alert.alert('Uyarı', `${pkg} başlatılamadı.`);
+      }
+    } catch (e: any) {
+      Alert.alert('Yeniden Başlatma Hatası', e?.message || 'Uygulama yeniden başlatılamadı.');
+    }
+  };
+
+  const handleToggleLogStream = async () => {
+    try {
+      if (logStreaming) {
+        await XHermesModule?.stopLogStream?.();
+        setLogStreaming(false);
+        showToast('Canlı log akışı durduruldu');
+      } else {
+        await XHermesModule?.startLogStream?.(null);
+        setLogStreaming(true);
+        showToast('Canlı log akışı başlatıldı');
+      }
+    } catch (e: any) {
+      Alert.alert('Log Akışı Hatası', e?.message || 'Logcat başlatılamadı.');
+    }
+  };
+
+  const handleClearLogs = async () => {
+    setLiveLogs([]);
+    try { await XHermesModule?.clearRecentLogs?.(); } catch {}
+  };
+
+  const handleExportLogs = async () => {
+    if (liveLogs.length === 0) {
+      showToast('Dışa aktarılacak log yok');
+      return;
+    }
+    const text = liveLogs
+      .map(l => `[${l.timestamp || ''}] [${String(l.level).toUpperCase()}] [${l.tag}] ${l.message}`)
+      .join('\n');
+    try {
+      await Share.share({ message: text, title: 'XHermes Canlı Loglar' });
+    } catch {}
+  };
+
+  const handleExportBackup = async () => {
+    const payload = {
+      schemaVersion: 1,
+      appVersion: appVersion.versionName,
+      exportedAt: new Date().toISOString(),
+      configs,
+      scripts: scripts.filter(sc => !sc.id.startsWith('default-')),
+      librariesMeta: dynamicLibraries,
+    };
+    try {
+      await Share.share({
+        message: JSON.stringify(payload, null, 2),
+        title: `xhermes-backup-v${appVersion.versionName}.json`,
+      });
+    } catch {}
+  };
+
+  const handleImportBackup = async () => {
+    try {
+      if (!XHermesModule?.pickBackupJson) {
+        Alert.alert('Hata', 'Dosya seçici bu sürümde desteklenmiyor.');
+        return;
+      }
+      const raw = await XHermesModule.pickBackupJson();
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.configs) && !Array.isArray(parsed.scripts))) {
+        Alert.alert('Geçersiz Yedek', 'Seçilen dosya geçerli bir XHermes yedek JSON dosyası değil.');
+        return;
+      }
+      const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as PackageConfig[]) : [];
+      const incomingScripts = Array.isArray(parsed.scripts) ? (parsed.scripts as SavedScript[]) : [];
+
+      const mergedScripts = [...DEFAULT_SCRIPTS];
+      for (const sc of scripts) {
+        if (!sc.id.startsWith('default-') && !mergedScripts.some(x => x.id === sc.id)) {
+          mergedScripts.push(sc);
+        }
+      }
+      for (const sc of incomingScripts) {
+        if (!sc?.id || sc.id.startsWith('default-')) continue;
+        const idx = mergedScripts.findIndex(x => x.id === sc.id);
+        if (idx >= 0) mergedScripts[idx] = sc;
+        else mergedScripts.push(sc);
+      }
+
+      const mergedConfigs = [...configs];
+      for (const cfg of incomingConfigs) {
+        if (!cfg?.targetPackage) continue;
+        const idx = mergedConfigs.findIndex(c => c.id === cfg.id || c.targetPackage === cfg.targetPackage);
+        if (idx >= 0) mergedConfigs[idx] = cfg;
+        else mergedConfigs.push(cfg);
+      }
+
+      setScripts(mergedScripts);
+      setConfigs(mergedConfigs);
+      await saveStateToNative(mergedConfigs, mergedScripts, remoteSettings, false, dynamicLibraries, bundles);
+      showToast(`Yedek geri yüklendi (${incomingConfigs.length} uyg., ${incomingScripts.length} script)`);
+    } catch (e: any) {
+      if (e?.code === 'PICK_CANCELLED') return;
+      Alert.alert('Geri Yükleme Hatası', e?.message || 'Yedek dosyası okunamadı.');
+    }
+  };
+
+  const compareSemver = (a: string, b: string): number => {
+    const pa = a.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = b.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da !== db) return da > db ? 1 : -1;
+    }
+    return 0;
+  };
+
+  const handleCheckForUpdates = async () => {
+    setUpdateCheck({ checking: true, error: null });
+    try {
+      const res = await fetch('https://api.github.com/repos/GokturkA1/XHermes/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+      const data = await res.json();
+      const latestTag = String(data.tag_name || '').replace(/^v/i, '');
+      const releaseUrl = String(data.html_url || 'https://github.com/GokturkA1/XHermes/releases');
+      const hasUpdate = latestTag ? compareSemver(latestTag, appVersion.versionName) > 0 : false;
+      setUpdateCheck({
+        checking: false,
+        latestVersion: latestTag,
+        releaseUrl,
+        hasUpdate,
+        error: null,
+      });
+      showToast(hasUpdate ? `Yeni sürüm mevcut: v${latestTag}` : 'XHermes güncel');
+    } catch (e: any) {
+      setUpdateCheck({
+        checking: false,
+        error: e?.message || 'Güncelleme kontrol edilemedi',
+      });
     }
   };
 
@@ -1252,6 +1529,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                   <TouchableOpacity style={s.refreshBtn} onPress={() => handleResetHookStatus(false)} activeOpacity={0.7}>
                     <Text style={s.refreshBtnText}>↻ Kancaları Temizle</Text>
                   </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.refreshBtn, logStreaming && { backgroundColor: C.primaryContainer, borderColor: C.primary }]}
+                    onPress={() => setLogsModalOpen(true)}
+                    activeOpacity={0.7}>
+                    <Text style={[s.refreshBtnText, logStreaming && { color: C.onPrimaryContainer }]}>
+                      {logStreaming ? '● Canlı Loglar' : 'Canlı Loglar'}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
                 {!isActive && (
                   <Text style={s.heroHint}>
@@ -1436,6 +1721,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                           </View>
                         </View>
                       </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.pkgDel, { marginRight: 6, backgroundColor: C.surfaceBright }]}
+                        onPress={() => handleRestartPackage(config.targetPackage)}>
+                        <Text style={[s.pkgDelText, { color: C.primary }]}>↻</Text>
+                      </TouchableOpacity>
                       <TouchableOpacity style={s.pkgDel} onPress={() => handleDeletePackage(config.id)}>
                         <Text style={s.pkgDelText}>{ICONS.remove}</Text>
                       </TouchableOpacity>
@@ -1447,7 +1737,17 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               {/* Selected config detail */}
               {selectedConfig && (
                 <View style={s.card}>
-                  <Text style={s.cardTitle}>{selectedConfig.targetPackage}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+                    <Text style={[s.cardTitle, { flex: 1, marginBottom: 0 }]} numberOfLines={1} ellipsizeMode="middle">
+                      {selectedConfig.targetPackage}
+                    </Text>
+                    <TouchableOpacity
+                      style={[s.refreshBtn, { paddingVertical: 6, paddingHorizontal: 10 }]}
+                      onPress={() => handleRestartPackage(selectedConfig.targetPackage)}
+                      activeOpacity={0.7}>
+                      <Text style={s.refreshBtnText}>↻ Yeniden Başlat</Text>
+                    </TouchableOpacity>
+                  </View>
 
                   <SettingRow
                     title="Enjeksiyonu Etkinleştir"
@@ -2085,6 +2385,86 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
               </View>
 
+              {/* Live Logs Card */}
+              <View style={s.card}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={s.cardTitle}>Canlı Log Akışı</Text>
+                  <View style={[s.metaChip, { backgroundColor: logStreaming ? C.successContainer : C.surfaceHigh }]}>
+                    <Text style={[s.metaChipText, { color: logStreaming ? C.success : C.outline }]}>
+                      {logStreaming ? `● Akıyor (${liveLogs.length})` : '○ Durduruldu'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={s.cardDesc}>
+                  XHermes, FFI ve ReactNativeJS logcat çıktılarını canlı olarak izleyin ve bağlı Web Studio / VS Code istemcilerine aktarın.
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity
+                    style={[s.btnPrimary, { flex: 1 }]}
+                    onPress={handleToggleLogStream}>
+                    <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
+                    onPress={() => setLogsModalOpen(true)}>
+                    <Text style={s.refreshBtnText}>Logları Görüntüle</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Backup & Restore Card */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Yedekleme & Geri Yükleme</Text>
+                <Text style={s.cardDesc}>
+                  Tüm hedef uygulama yapılandırmalarını ve özel betikleri tek bir JSON dosyası olarak dışa aktarın veya geri yükleyin.
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity style={[s.btnPrimary, { flex: 1 }]} onPress={handleExportBackup}>
+                    <Text style={s.btnPrimaryText}>Yedeği Dışa Aktar</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
+                    onPress={handleImportBackup}>
+                    <Text style={s.refreshBtnText}>JSON Geri Yükle</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Update Checker Card */}
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Güncelleme Kontrolü</Text>
+                <Text style={s.cardDesc}>
+                  Mevcut sürüm: v{appVersion.versionName} (build {appVersion.versionCode})
+                </Text>
+                {updateCheck.error && (
+                  <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>Hata: {updateCheck.error}</Text>
+                )}
+                {updateCheck.latestVersion && !updateCheck.error && (
+                  <Text style={[s.hintText, { color: updateCheck.hasUpdate ? C.warning : C.success, marginBottom: 8 }]}>
+                    {updateCheck.hasUpdate
+                      ? `Yeni sürüm mevcut: v${updateCheck.latestVersion}`
+                      : `En güncel sürümü kullanıyorsunuz (v${updateCheck.latestVersion}).`}
+                  </Text>
+                )}
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    style={[s.btnPrimary, { flex: 1 }]}
+                    disabled={updateCheck.checking}
+                    onPress={handleCheckForUpdates}>
+                    <Text style={s.btnPrimaryText}>
+                      {updateCheck.checking ? 'Kontrol ediliyor…' : 'Güncellemeleri Kontrol Et'}
+                    </Text>
+                  </TouchableOpacity>
+                  {updateCheck.hasUpdate && updateCheck.releaseUrl && (
+                    <TouchableOpacity
+                      style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
+                      onPress={() => Linking.openURL(updateCheck.releaseUrl!)}>
+                      <Text style={s.refreshBtnText}>GitHub Release ↗</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+
               {/* About */}
               <View style={s.card}>
                 <Text style={s.cardTitle}>Hakkında</Text>
@@ -2150,6 +2530,95 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         </View>
 
       </KeyboardAvoidingView>
+
+      {/* ── Live Logs Modal ─────────────────────────────────────────────── */}
+      <Modal
+        visible={logsModalOpen}
+        animationType="slide"
+        onRequestClose={() => setLogsModalOpen(false)}
+      >
+        <SafeAreaView style={s.root}>
+          <View style={[s.topBar, { paddingTop: ADAPTIVE_TOP_OFFSET - 36 }]}>
+            <View style={s.topBarLeft}>
+              <Text style={s.topBarTitle}>Canlı Loglar</Text>
+              <View style={s.versionChip}>
+                <Text style={s.versionChipText}>{liveLogs.length}</Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={s.refreshBtn}
+              onPress={() => setLogsModalOpen(false)}
+            >
+              <Text style={s.refreshBtnText}>✕ Kapat</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 10, flexWrap: 'wrap' }}>
+            <TouchableOpacity style={[s.btnPrimary, { paddingVertical: 8, paddingHorizontal: 14 }]} onPress={handleToggleLogStream}>
+              <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.refreshBtn} onPress={handleClearLogs}>
+              <Text style={s.refreshBtnText}>Temizle</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.refreshBtn} onPress={handleExportLogs}>
+              <Text style={s.refreshBtnText}>Paylaş / Dışa Aktar</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 16, paddingBottom: 8, flexWrap: 'wrap' }}>
+            {([
+              { k: 'all', label: 'Tümü' },
+              { k: 'xhermes', label: 'XHermes' },
+              { k: 'js', label: 'JS' },
+              { k: 'ffi', label: 'FFI' },
+              { k: 'error', label: 'Hatalar' },
+            ] as const).map(f => (
+              <Pill
+                key={f.k}
+                label={f.label}
+                selected={logFilterCat === f.k}
+                onPress={() => setLogFilterCat(f.k)}
+              />
+            ))}
+          </View>
+
+          <ScrollView style={{ flex: 1, paddingHorizontal: 12 }} contentContainerStyle={{ paddingBottom: 24 }}>
+            {liveLogs
+              .filter(l => {
+                if (logFilterCat === 'all') return true;
+                if (logFilterCat === 'error') return l.level === 'error' || l.level === 'warn';
+                return l.category === logFilterCat;
+              })
+              .slice(-200)
+              .reverse()
+              .map((l, idx) => (
+                <View
+                  key={`${l.ts}-${idx}`}
+                  style={{
+                    backgroundColor: C.surfaceContainer,
+                    borderLeftWidth: 3,
+                    borderLeftColor:
+                      l.level === 'error' ? C.error : l.level === 'warn' ? C.warning : l.category === 'ffi' ? C.tertiary : C.primary,
+                    borderRadius: 8,
+                    padding: 8,
+                    marginBottom: 6,
+                  }}>
+                  <Text style={{ fontSize: 10, color: C.onSurfaceVar, fontFamily: 'monospace' }}>
+                    {l.timestamp} · [{l.tag}] ({l.category.toUpperCase()})
+                  </Text>
+                  <Text style={{ fontSize: 12, color: C.onSurface, fontFamily: 'monospace', marginTop: 2 }}>
+                    {l.message}
+                  </Text>
+                </View>
+              ))}
+            {liveLogs.length === 0 && (
+              <Text style={[s.emptyText, { textAlign: 'center', marginTop: 32 }]}>
+                Henüz log kaydı yok. İzlemeyi başlatmak için ▶ Başlat butonuna dokunun.
+              </Text>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }

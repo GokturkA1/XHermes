@@ -28,6 +28,12 @@ export interface XhmpDeviceBridge {
   getDeviceAbi: () => string;
   getInstalledApps: () => Promise<InstalledApp[]>;
   getHookedPackages: () => Promise<string[]>;
+  restartApp: (packageName: string) => Promise<{ ok: boolean; packageName: string; usedRoot: boolean; launched: boolean }>;
+  startLogStream: (packageFilter?: string) => Promise<boolean>;
+  stopLogStream: () => Promise<boolean>;
+  getRecentLogs: (limit?: number) => Promise<any[]>;
+  exportBackup: () => Promise<Record<string, unknown>>;
+  importBackup: (payload: Record<string, unknown>) => Promise<{ ok: boolean; configsCount: number; scriptsCount: number }>;
   getModuleStatus: () => {
     moduleActive: boolean;
     appVersion: string;
@@ -107,6 +113,9 @@ export class XhmpDeviceClient {
                 'libs.crud',
                 'bundles.crud',
                 'apps.list',
+                'apps.restart',
+                'logs.stream',
+                'backup.sync',
                 'status.read',
               ],
               auth: { token: settings.token.trim() },
@@ -305,6 +314,40 @@ export class XhmpDeviceClient {
         case 'apps.hooked': {
           const packages = await this.bridge.getHookedPackages();
           result = { packages };
+          break;
+        }
+        case 'apps.restart': {
+          const pkg = String(params.packageName || '').trim();
+          if (!pkg) throw new Error('Missing packageName for apps.restart');
+          result = await this.bridge.restartApp(pkg);
+          break;
+        }
+        case 'logs.start': {
+          const ok = await this.bridge.startLogStream(
+            typeof params.packageFilter === 'string' ? params.packageFilter : undefined,
+          );
+          result = { ok, streaming: ok };
+          break;
+        }
+        case 'logs.stop': {
+          const ok = await this.bridge.stopLogStream();
+          result = { ok, streaming: false };
+          break;
+        }
+        case 'logs.recent': {
+          const limit = typeof params.limit === 'number' ? params.limit : 100;
+          const logs = await this.bridge.getRecentLogs(limit);
+          result = { logs };
+          break;
+        }
+        case 'backup.export': {
+          const backup = await this.bridge.exportBackup();
+          result = { ok: true, backup };
+          break;
+        }
+        case 'backup.import': {
+          const payload = (params.backup && typeof params.backup === 'object') ? params.backup : params;
+          result = await this.bridge.importBackup(payload as Record<string, unknown>);
           break;
         }
         case 'status.read':

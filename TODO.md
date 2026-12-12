@@ -6,14 +6,14 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ## 🚀 Planlanan Geliştirmeler & TODO
 
-### 1. 🪵 Canlı Log Akışı (In-App + Web Studio + VS Code + MCP)
-- Hedef uygulamadaki `console.log`/`warn`/`error` ve `XHermes` (`XLog`) çıktılarını loopback / `SettingsProvider` köprüsü üzerinden canlı olarak toplama.
-- Protokolde rezerve edilmiş olan `XHMP v1` `logs.entry` olayını aktif ederek logları eşzamanlı olarak Android arayüzüne, Web Studio'ya, VS Code Output kanalına ve MCP istemcilerine akıtma.
-- Filtrelenebilir log kategorileri (Info, Warning, Error, FFI/Native, Frida) ve logları dosyaya aktarma (Export) özelliği.
+### ~~1. 🪵 Canlı Log Akışı (In-App + Web Studio + VS Code + MCP)~~ *(Tamamlandı — v1.4.0)*
+- ~~Hedef uygulamadaki `console.log`/`warn`/`error` ve `XHermes` (`XLog`) çıktılarını canlı logcat akışı üzerinden toplama.~~
+- ~~`XHMP v1` `logs.entry` olayını aktif ederek logları eşzamanlı olarak Android arayüzüne, Web Studio'ya, VS Code `XHermes Device Logs` kanalına ve MCP istemcilerine (`xhermes_get_logs`) akıtma.~~
+- ~~Filtrelenebilir log kategorileri (XHermes, JS, FFI, Hata/Uyarı) ve logları dosyaya aktarma (Export) özelliği.~~
 
-### 2. 🔄 Hedef Uygulamayı Uzaktan Yeniden Başlatma (`apps.restart`)
-- VS Code, Web Studio, MCP veya Android arayüzünden betik / `.xhermes` modülü güncellendiğinde hedef uygulamayı tek tıkla kapatıp yeniden başlatma (**Kaydet ve Hedefi Yeniden Başlat**).
-- Root / LSPosed ortamında `am force-stop` + paket başlatma entegrasyonu.
+### ~~2. 🔄 Hedef Uygulamayı Uzaktan Yeniden Başlatma (`apps.restart`)~~ *(Tamamlandı — v1.4.0)*
+- ~~VS Code, Web Studio (`Kaydet & ↻`), MCP (`xhermes_restart_app`) ve Android arayüzünden hedef uygulamayı tek tıkla kapatıp yeniden başlatma.~~
+- ~~Root / LSPosed ortamında `am force-stop` + paket başlatma entegrasyonu.~~
 
 ### 3. 💬 Canlı Hermes REPL (Etkileşimli JS Konsolu)
 - Hedef süreçte çalışan yerel loopback köprüsüne (`/eval` veya WebSocket REPL kanalı) canlı JS değerlendirme desteği ekleme.
@@ -38,8 +38,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
   - `hermesc` entegrasyonu ile betikleri doğrudan Hermes Bytecode (`.hbc`) formatına derleyerek çalışma zamanında yüksek performans sağlama.
 - **Canlı Metro / Expo Dev-Server Entegrasyonu**:
   - Geliştirme esnasında yerel geliştirme sunucusundan (`http://127.0.0.1:8081` / Expo dev-server) canlı JS paketi çekebilme ve HMR / Live Reload desteği.
-- **Ayar, Betik & Modül Yedekleme / Dışa Aktarma (Backup & Restore)**:
-  - Tüm hedef uygulama yapılandırmalarını, özel betikleri ve kütüphane metadatalarını tek bir JSON/ZIP dosyasına yedekleyip farklı cihaza veya sıfırlama sonrasına tek dokunuşla geri yükleme.
+- ~~**Ayar, Betik & Modül Yedekleme / Dışa Aktarma (Backup & Restore)**: Tüm hedef uygulama yapılandırmalarını, özel betikleri ve kütüphane metadatalarını tek bir JSON dosyasına yedekleyip tek dokunuşla geri yükleme.~~ *(Tamamlandı — v1.4.0)*
   - ~~Uygulamalara özel betik kütüphanesi ve aktif betikleri dinamik açıp kapama anahtarları.~~ *(Tamamlandı — ayrıca `.xhermes` Bundle sistemiyle çakışmasız çoklu modül birleştirme eklendi)*
 
 ### 7. 💉 Frida Gadget Hazır Modu
@@ -50,7 +49,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### 8. 🔗 Dağıtım, Güvenlik & Bağlantı Kolaylıkları
 - **QR Kod ile Tek Dokunuşta Uzak Bağlantı**: Web Studio / `XHermes-Remote-Server` bağlantı URL'si (yerel IP veya ngrok) + Auth Token içeren QR kod üretimi ve Android uygulamasından tarayarak tek seferde bağlanma.
 - **Sabit Release Keystore İmzası**: GitHub Actions Release APK'larının `debug.keystore` yerine GitHub Secrets üzerinden sabit bir release keystore ile imzalanması (veri kaybetmeden üzerine güncelleme için).
-- **Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden yeni XHermes sürümlerini kontrol edip bildirim gösterme.
+- ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden yeni XHermes sürümlerini kontrol edip bildirim gösterme.~~ *(Tamamlandı — v1.4.0)*
 
 ---
 

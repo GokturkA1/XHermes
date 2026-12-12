@@ -5,25 +5,62 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.Promise
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.ArrayDeque
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
     private var pendingPickPromise: Promise? = null
     private var pendingPickCustomName: String = ""
     private var pendingBundlePromise: Promise? = null
+    private var pendingBackupPickPromise: Promise? = null
+
+    private val logStreamRunning = AtomicBoolean(false)
+    @Volatile
+    private var logcatProcess: Process? = null
+    private var logcatThread: Thread? = null
+    private val logBufferLock = Any()
+    private val recentLogs = ArrayDeque<org.json.JSONObject>(320)
 
     companion object {
         private const val REQUEST_PICK_SO = 9481
         private const val REQUEST_PICK_BUNDLE = 9482
+        private const val REQUEST_PICK_BACKUP = 9483
+        private const val MAX_RECENT_LOGS = 300
+        private val PKG_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+        private val LOGCAT_LINE_REGEX = Regex("^(\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFA])\\s+([^:]+):\\s?(.*)$")
     }
 
     init {
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode == REQUEST_PICK_BACKUP) {
+                    val promise = pendingBackupPickPromise ?: return
+                    pendingBackupPickPromise = null
+                    if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                        promise.reject("PICK_CANCELLED", "Yedek seçimi iptal edildi.")
+                        return
+                    }
+                    try {
+                        val uri: Uri = data.data!!
+                        val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw Exception("Seçilen yedek dosyası okunamadı.")
+                        promise.resolve(String(bytes, Charsets.UTF_8))
+                    } catch (e: Exception) {
+                        promise.reject("BACKUP_PICK_ERROR", e.message, e)
+                    }
+                    return
+                }
+
                 if (requestCode == REQUEST_PICK_BUNDLE) {
                     val promise = pendingBundlePromise ?: return
                     pendingBundlePromise = null
@@ -564,6 +601,277 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             }
         } catch (_: Throwable) {}
         return false
+    }
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+        // Required for React Native NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+        // Required for React Native NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun restartPackage(packageName: String, promise: Promise) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) {
+            promise.reject("INVALID_PACKAGE", "Geçersiz paket adı: $pkg")
+            return
+        }
+
+        Thread {
+            try {
+                var usedRoot = false
+                try {
+                    val stopProc = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $pkg"))
+                    if (stopProc.waitFor(3, TimeUnit.SECONDS) && stopProc.exitValue() == 0) {
+                        usedRoot = true
+                    } else {
+                        stopProc.destroy()
+                    }
+                } catch (_: Throwable) {
+                    // Fallback without root
+                }
+
+                try {
+                    Thread.sleep(300)
+                } catch (_: InterruptedException) {}
+
+                var launched = false
+                try {
+                    val launchIntent = reactApplicationContext.packageManager.getLaunchIntentForPackage(pkg)
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        reactApplicationContext.startActivity(launchIntent)
+                        launched = true
+                    }
+                } catch (_: Throwable) {}
+
+                if (!launched && usedRoot) {
+                    try {
+                        val monkeyProc = Runtime.getRuntime().exec(
+                            arrayOf("su", "-c", "monkey -p $pkg -c android.intent.category.LAUNCHER 1")
+                        )
+                        if (monkeyProc.waitFor(3, TimeUnit.SECONDS) && monkeyProc.exitValue() == 0) {
+                            launched = true
+                        } else {
+                            monkeyProc.destroy()
+                        }
+                    } catch (_: Throwable) {}
+                }
+
+                val res = org.json.JSONObject().apply {
+                    put("ok", usedRoot || launched)
+                    put("packageName", pkg)
+                    put("usedRoot", usedRoot)
+                    put("launched", launched)
+                }
+                promise.resolve(res.toString())
+            } catch (e: Exception) {
+                promise.reject("RESTART_ERROR", e.message, e)
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun pickBackupJson(promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Aktif ekran bulunamadı.")
+            return
+        }
+        if (pendingBackupPickPromise != null) {
+            pendingBackupPickPromise?.reject("PICK_REPLACED", "Yeni dosya seçimi başlatıldı.")
+            pendingBackupPickPromise = null
+        }
+        try {
+            pendingBackupPickPromise = promise
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            activity.startActivityForResult(intent, REQUEST_PICK_BACKUP)
+        } catch (e: Exception) {
+            pendingBackupPickPromise = null
+            promise.reject("PICK_LAUNCH_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun startLogStream(packageFilter: String?, promise: Promise) {
+        try {
+            if (logStreamRunning.get()) {
+                promise.resolve(true)
+                return
+            }
+            logStreamRunning.set(true)
+            val filterLower = (packageFilter ?: "").trim().lowercase()
+
+            val t = Thread {
+                val cmdSpec = "logcat -v threadtime -T 1 XHermes:V XHermesFFI:V ReactNativeJS:V Vector:W *:S"
+                var proc: Process? = null
+                try {
+                    proc = try {
+                        Runtime.getRuntime().exec(arrayOf("su", "-c", cmdSpec))
+                    } catch (_: Throwable) {
+                        Runtime.getRuntime().exec(arrayOf("sh", "-c", cmdSpec))
+                    }
+                    logcatProcess = proc
+                    val reader = BufferedReader(InputStreamReader(proc.inputStream))
+                    while (logStreamRunning.get()) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank() || line.startsWith("---------")) continue
+                        val entry = parseLogcatLine(line) ?: continue
+                        if (filterLower.isNotEmpty()) {
+                            val combined = "${entry.optString("tag")} ${entry.optString("message")}".lowercase()
+                            if (!combined.contains(filterLower)) continue
+                        }
+                        synchronized(logBufferLock) {
+                            if (recentLogs.size >= MAX_RECENT_LOGS) {
+                                recentLogs.removeFirst()
+                            }
+                            recentLogs.addLast(entry)
+                        }
+                        emitLogEntry(entry)
+                    }
+                } catch (_: Throwable) {
+                    // Stream terminated or unavailable
+                } finally {
+                    try {
+                        proc?.destroy()
+                    } catch (_: Throwable) {}
+                    if (logcatProcess === proc) {
+                        logcatProcess = null
+                    }
+                    logStreamRunning.set(false)
+                }
+            }
+            t.isDaemon = true
+            t.name = "XHermesLogcatStream"
+            logcatThread = t
+            t.start()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            logStreamRunning.set(false)
+            promise.reject("LOG_START_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun stopLogStream(promise: Promise) {
+        stopLogStreamInternal()
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun getRecentLogs(limit: Int, promise: Promise) {
+        try {
+            val safeLimit = if (limit <= 0) 100 else limit.coerceAtMost(MAX_RECENT_LOGS)
+            val arr = org.json.JSONArray()
+            synchronized(logBufferLock) {
+                val list = recentLogs.toList()
+                val start = (list.size - safeLimit).coerceAtLeast(0)
+                for (i in start until list.size) {
+                    arr.put(list[i])
+                }
+            }
+            promise.resolve(arr.toString())
+        } catch (e: Exception) {
+            promise.resolve("[]")
+        }
+    }
+
+    @ReactMethod
+    fun clearRecentLogs(promise: Promise) {
+        synchronized(logBufferLock) {
+            recentLogs.clear()
+        }
+        promise.resolve(true)
+    }
+
+    override fun invalidate() {
+        stopLogStreamInternal()
+        super.invalidate()
+    }
+
+    private fun stopLogStreamInternal() {
+        logStreamRunning.set(false)
+        try {
+            logcatProcess?.destroy()
+        } catch (_: Throwable) {}
+        logcatProcess = null
+        try {
+            logcatThread?.interrupt()
+        } catch (_: Throwable) {}
+        logcatThread = null
+    }
+
+    private fun parseLogcatLine(line: String): org.json.JSONObject? {
+        val m = LOGCAT_LINE_REGEX.matchEntire(line)
+        val ts: String
+        val pid: Int
+        val lvlChar: String
+        val tag: String
+        val msg: String
+        if (m != null) {
+            ts = m.groupValues[1]
+            pid = m.groupValues[2].toIntOrNull() ?: 0
+            lvlChar = m.groupValues[4]
+            tag = m.groupValues[5].trim()
+            msg = m.groupValues[6]
+        } else {
+            ts = ""
+            pid = 0
+            lvlChar = "I"
+            tag = "XHermes"
+            msg = line
+        }
+
+        val level = when (lvlChar) {
+            "E", "F", "A" -> "error"
+            "W" -> "warn"
+            "D", "V" -> "debug"
+            else -> "info"
+        }
+        val tagLower = tag.lowercase()
+        val msgLower = msg.lowercase()
+        val category = when {
+            tagLower.contains("ffi") || msgLower.contains("[xhermesffi]") -> "ffi"
+            tagLower.contains("reactnativejs") -> "js"
+            msgLower.contains("frida") -> "frida"
+            tagLower.contains("xhermes") -> "xhermes"
+            else -> "system"
+        }
+
+        return org.json.JSONObject().apply {
+            put("timestamp", ts)
+            put("ts", System.currentTimeMillis())
+            put("pid", pid)
+            put("level", level)
+            put("tag", tag)
+            put("category", category)
+            put("message", msg)
+        }
+    }
+
+    private fun emitLogEntry(entry: org.json.JSONObject) {
+        try {
+            if (!reactApplicationContext.hasActiveReactInstance()) return
+            val map = Arguments.createMap().apply {
+                putString("timestamp", entry.optString("timestamp"))
+                putDouble("ts", entry.optDouble("ts", System.currentTimeMillis().toDouble()))
+                putInt("pid", entry.optInt("pid", 0))
+                putString("level", entry.optString("level", "info"))
+                putString("tag", entry.optString("tag", "XHermes"))
+                putString("category", entry.optString("category", "xhermes"))
+                putString("message", entry.optString("message", ""))
+            }
+            reactApplicationContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("XHermesLogEntry", map)
+        } catch (_: Throwable) {}
     }
 
     private fun getSystemProperty(key: String): String? {
