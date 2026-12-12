@@ -335,6 +335,31 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     hasUpdate?: boolean;
     error?: string | null;
   }>({ checking: false });
+
+  // Shizuku / Sui state
+  type ShizukuStatus = {
+    available: boolean;
+    granted: boolean;
+    shouldShowRationale: boolean;
+    version: number;
+    uid: number;
+    isSui: boolean;
+    serviceBound: boolean;
+    mode: string;
+  };
+  const [shizukuStatus, setShizukuStatus] = useState<ShizukuStatus>({
+    available: false,
+    granted: false,
+    shouldShowRationale: false,
+    version: -1,
+    uid: -1,
+    isSui: false,
+    serviceBound: false,
+    mode: 'unavailable',
+  });
+  const shizukuStatusRef = useRef(shizukuStatus);
+  shizukuStatusRef.current = shizukuStatus;
+  const shizukuReady = shizukuStatus.available && shizukuStatus.granted;
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   // Module status detail, APK version, ABI, and Dynamic Libraries (.so)
@@ -672,6 +697,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           appVersion: appVersionRef.current.versionName,
           activationMethod: moduleStatusRef.current.method,
           frameworkInfo: moduleStatusRef.current.frameworkInfo,
+          shizukuAvailable: shizukuStatusRef.current.available,
+          shizukuGranted: shizukuStatusRef.current.granted,
+          shizukuMode: shizukuStatusRef.current.mode,
         }),
       },
       (state, err) => {
@@ -686,11 +714,35 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     };
   }, []);
 
-  // Subscribe to native XHermesLogEntry events and forward to XHMP hub
+  // Subscribe to native XHermesLogEntry & XHermesShizukuStateChanged events
+  const refreshShizukuStatus = useCallback(async () => {
+    try {
+      if (XHermesModule?.getShizukuStatus) {
+        const raw = await XHermesModule.getShizukuStatus();
+        const parsed = JSON.parse(raw);
+        setShizukuStatus(parsed);
+      }
+    } catch {}
+  }, []);
+
+  const handleRequestShizukuPermission = async () => {
+    try {
+      if (!XHermesModule?.requestShizukuPermission) {
+        Alert.alert('Hata', 'Shizuku desteği bu sürümde bulunamadı.');
+        return;
+      }
+      await XHermesModule.requestShizukuPermission();
+      await refreshShizukuStatus();
+    } catch (e: any) {
+      Alert.alert('Shizuku / Sui', e?.message || 'Shizuku izni istenemedi.');
+    }
+  };
+
   useEffect(() => {
     if (!XHermesModule) return;
+    refreshShizukuStatus();
     const emitter = new NativeEventEmitter(XHermesModule);
-    const sub = emitter.addListener('XHermesLogEntry', (entry: any) => {
+    const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
       setLiveLogs(prev => {
         const next = prev.length >= 250 ? prev.slice(prev.length - 249) : prev;
@@ -698,11 +750,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       });
       xhmpClientRef.current?.notify('logs.entry', entry);
     });
+    const shizukuSub = emitter.addListener('XHermesShizukuStateChanged', (raw: string) => {
+      try {
+        const parsed = JSON.parse(raw);
+        setShizukuStatus(parsed);
+      } catch {}
+    });
     return () => {
-      sub.remove();
+      logSub.remove();
+      shizukuSub.remove();
       try { XHermesModule?.stopLogStream?.(); } catch {}
     };
-  }, []);
+  }, [refreshShizukuStatus]);
 
   useEffect(() => {
     if (!remoteSettings.enabled || !remoteSettings.serverUrl.trim() || !remoteSettings.token.trim()) {
@@ -741,7 +800,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       const raw = await XHermesModule.restartPackage(pkg);
       const res = JSON.parse(raw);
       if (res.ok) {
-        showToast(`${pkg} yeniden başlatıldı${res.usedRoot ? ' (root)' : ''}`);
+        showToast(`${pkg} yeniden başlatıldı (${shizukuStatus.isSui ? 'Sui' : 'Shizuku'})`);
       } else {
         Alert.alert('Uyarı', `${pkg} başlatılamadı.`);
       }
@@ -1530,7 +1589,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     <Text style={s.refreshBtnText}>↻ Kancaları Temizle</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[s.refreshBtn, logStreaming && { backgroundColor: C.primaryContainer, borderColor: C.primary }]}
+                    style={[
+                      s.refreshBtn,
+                      logStreaming && { backgroundColor: C.primaryContainer, borderColor: C.primary },
+                      !shizukuReady && { opacity: 0.4 },
+                    ]}
+                    disabled={!shizukuReady}
                     onPress={() => setLogsModalOpen(true)}
                     activeOpacity={0.7}>
                     <Text style={[s.refreshBtnText, logStreaming && { color: C.onPrimaryContainer }]}>
@@ -1543,6 +1607,68 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     Modülün çalışması için Vector / LSPosed / LSPatch yöneticisinde XHermes etkinleştirilmelidir.
                   </Text>
                 )}
+              </View>
+
+              {/* Shizuku / Sui Indicator Card */}
+              <View style={[s.card, { borderColor: shizukuReady ? C.successContainer : shizukuStatus.available ? C.warningContainer : C.outlineVar }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                    <View
+                      style={[
+                        s.heroDot,
+                        {
+                          width: 10,
+                          height: 10,
+                          borderRadius: 5,
+                          backgroundColor: shizukuReady
+                            ? C.success
+                            : shizukuStatus.available
+                              ? C.warning
+                              : C.outline,
+                        },
+                      ]}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: C.onSurface }}>
+                        {shizukuReady
+                          ? shizukuStatus.isSui
+                            ? 'Sui Aktif'
+                            : 'Shizuku Aktif'
+                          : shizukuStatus.available
+                            ? 'Shizuku / Sui İzni Gerekli'
+                            : 'Shizuku / Sui Bağlı Değil'}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: C.onSurfaceVar, marginTop: 2 }} numberOfLines={2}>
+                        {shizukuReady
+                          ? `${shizukuStatus.uid === 0 ? 'Root (UID 0)' : `Shell (UID ${shizukuStatus.uid})`} · API v${shizukuStatus.version} · Yeniden başlatma & canlı log hazır`
+                          : shizukuStatus.available
+                            ? 'Uygulama yeniden başlatma ve canlı log akışı için izin verin.'
+                            : 'İzin gerektiren özellikler (yeniden başlatma, canlı logcat) pasiftir.'}
+                      </Text>
+                    </View>
+                  </View>
+                  {shizukuReady ? (
+                    <View style={[s.statusBadge, { backgroundColor: C.successContainer }]}>
+                      <Text style={[s.statusBadgeText, { color: C.success }]}>
+                        {shizukuStatus.isSui ? 'Sui ✓' : 'Shizuku ✓'}
+                      </Text>
+                    </View>
+                  ) : shizukuStatus.available ? (
+                    <TouchableOpacity
+                      style={[s.btnPrimary, { paddingVertical: 7, paddingHorizontal: 12 }]}
+                      onPress={handleRequestShizukuPermission}
+                      activeOpacity={0.75}>
+                      <Text style={[s.btnPrimaryText, { fontSize: 12 }]}>İzin İste</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={s.refreshBtn}
+                      onPress={refreshShizukuStatus}
+                      activeOpacity={0.75}>
+                      <Text style={s.refreshBtnText}>↻ Kontrol Et</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
 
               {/* Stats row (4 compact MD3 tonal tiles) */}
@@ -1722,7 +1848,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                         </View>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        style={[s.pkgDel, { marginRight: 6, backgroundColor: C.surfaceBright }]}
+                        style={[s.pkgDel, { marginRight: 6, backgroundColor: C.surfaceBright }, !shizukuReady && { opacity: 0.35 }]}
+                        disabled={!shizukuReady}
                         onPress={() => handleRestartPackage(config.targetPackage)}>
                         <Text style={[s.pkgDelText, { color: C.primary }]}>↻</Text>
                       </TouchableOpacity>
@@ -1742,7 +1869,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                       {selectedConfig.targetPackage}
                     </Text>
                     <TouchableOpacity
-                      style={[s.refreshBtn, { paddingVertical: 6, paddingHorizontal: 10 }]}
+                      style={[s.refreshBtn, { paddingVertical: 6, paddingHorizontal: 10 }, !shizukuReady && { opacity: 0.4 }]}
+                      disabled={!shizukuReady}
                       onPress={() => handleRestartPackage(selectedConfig.targetPackage)}
                       activeOpacity={0.7}>
                       <Text style={s.refreshBtnText}>↻ Yeniden Başlat</Text>
@@ -2398,14 +2526,21 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 <Text style={s.cardDesc}>
                   XHermes, FFI ve ReactNativeJS logcat çıktılarını canlı olarak izleyin ve bağlı Web Studio / VS Code istemcilerine aktarın.
                 </Text>
+                {!shizukuReady && (
+                  <Text style={[s.hintText, { color: C.warning, marginBottom: 6 }]}>
+                    Bu özellik için Ana Sayfa üzerinden Shizuku / Sui izni verilmelidir.
+                  </Text>
+                )}
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                   <TouchableOpacity
-                    style={[s.btnPrimary, { flex: 1 }]}
+                    style={[s.btnPrimary, { flex: 1 }, !shizukuReady && { opacity: 0.4 }]}
+                    disabled={!shizukuReady}
                     onPress={handleToggleLogStream}>
                     <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
+                    style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }, !shizukuReady && { opacity: 0.4 }]}
+                    disabled={!shizukuReady}
                     onPress={() => setLogsModalOpen(true)}>
                     <Text style={s.refreshBtnText}>Logları Görüntüle</Text>
                   </TouchableOpacity>
@@ -2554,7 +2689,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           </View>
 
           <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 10, flexWrap: 'wrap' }}>
-            <TouchableOpacity style={[s.btnPrimary, { paddingVertical: 8, paddingHorizontal: 14 }]} onPress={handleToggleLogStream}>
+            <TouchableOpacity
+              style={[s.btnPrimary, { paddingVertical: 8, paddingHorizontal: 14 }, !shizukuReady && { opacity: 0.4 }]}
+              disabled={!shizukuReady}
+              onPress={handleToggleLogStream}>
               <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={s.refreshBtn} onPress={handleClearLogs}>

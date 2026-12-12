@@ -7,6 +7,8 @@
     <queries>
         <!-- Allow target apps to resolve XHermes SettingsProvider -->
         <provider android:authorities="com.xhermes.provider" />
+        <!-- Allow Shizuku Manager visibility on Android 11+ -->
+        <package android:name="moe.shizuku.privileged.api" />
         <!-- Query target packages directly -->
         <package android:name="com.werewolfapps.online" />
     </queries>

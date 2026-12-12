@@ -78,12 +78,15 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.xhermes"
+    buildFeatures {
+        aidl true
+    }
     defaultConfig {
         applicationId "com.xhermes"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 140
-        versionName "1.4.0"
+        versionCode 141
+        versionName "1.4.1"
     }
     signingConfigs {
         debug {
@@ -111,6 +114,8 @@ dependencies {
     implementation project(':xhermes-ffi')
     compileOnly 'io.github.libxposed:api:101.0.1'
     compileOnly 'de.robv.android.xposed:api:82'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
 
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")

@@ -1,0 +1,230 @@
+package com.xhermes
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import org.json.JSONObject
+import rikka.shizuku.Shizuku
+import rikka.sui.Sui
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manages Shizuku / Sui binder lifecycle, permission requests, and UserService binding.
+ */
+class ShizukuManager(
+    private val context: Context,
+    private val onStateChanged: (JSONObject) -> Unit
+) {
+    companion object {
+        const val REQUEST_CODE_SHIZUKU = 9490
+    }
+
+    @Volatile
+    private var binderAlive: Boolean = false
+    @Volatile
+    private var userService: IXHermesShizukuService? = null
+    @Volatile
+    private var pendingBindLatch: CountDownLatch? = null
+    private val bindLock = Any()
+
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(
+            ComponentName(context.packageName, XHermesShizukuService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("shizuku_service")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+            .tag("xhermes_shizuku_svc")
+    }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            userService = if (service != null && service.pingBinder()) {
+                IXHermesShizukuService.Stub.asInterface(service)
+            } else {
+                null
+            }
+            pendingBindLatch?.countDown()
+            emitState()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            userService = null
+            emitState()
+        }
+    }
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        binderAlive = true
+        emitState()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        binderAlive = false
+        userService = null
+        emitState()
+    }
+
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+        if (requestCode == REQUEST_CODE_SHIZUKU) {
+            emitState()
+        }
+    }
+
+    init {
+        try {
+            Sui.init(context.packageName)
+        } catch (_: Throwable) {}
+
+        try {
+            binderAlive = Shizuku.pingBinder()
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+        } catch (_: Throwable) {}
+    }
+
+    fun isAvailable(): Boolean {
+        return try {
+            val alive = Shizuku.pingBinder()
+            binderAlive = alive
+            alive
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isPermissionGranted(): Boolean {
+        if (!isAvailable()) return false
+        return try {
+            if (Shizuku.isPreV11()) {
+                false
+            } else {
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestPermission(): Boolean {
+        if (!isAvailable()) return false
+        return try {
+            if (Shizuku.isPreV11()) {
+                false
+            } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                emitState()
+                true
+            } else {
+                Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun getStatusJson(): JSONObject {
+        val available = isAvailable()
+        val granted = if (available) isPermissionGranted() else false
+        val version = if (available) try { Shizuku.getVersion() } catch (_: Throwable) { -1 } else -1
+        val uid = if (available) try { Shizuku.getUid() } catch (_: Throwable) { -1 } else -1
+        val isSui = try { Sui.isSui() } catch (_: Throwable) { false }
+        val shouldShowRationale = if (available && !granted) {
+            try { Shizuku.shouldShowRequestPermissionRationale() } catch (_: Throwable) { false }
+        } else {
+            false
+        }
+        val serviceBound = try {
+            userService?.asBinder()?.pingBinder() == true
+        } catch (_: Throwable) {
+            false
+        }
+
+        val mode = when {
+            !available -> "unavailable"
+            !granted -> "permission_required"
+            isSui && uid == 0 -> "sui_root"
+            isSui -> "sui"
+            uid == 0 -> "shizuku_root"
+            else -> "shizuku_adb"
+        }
+
+        return JSONObject().apply {
+            put("available", available)
+            put("granted", granted)
+            put("shouldShowRationale", shouldShowRationale)
+            put("version", version)
+            put("uid", uid)
+            put("isSui", isSui)
+            put("serviceBound", serviceBound)
+            put("mode", mode)
+        }
+    }
+
+    fun ensureServiceBound(timeoutMs: Long = 4000L): IXHermesShizukuService? {
+        if (!isPermissionGranted()) return null
+        val existing = userService
+        if (existing != null) {
+            try {
+                if (existing.asBinder().pingBinder()) return existing
+            } catch (_: Throwable) {}
+            userService = null
+        }
+
+        val latch: CountDownLatch
+        synchronized(bindLock) {
+            val recheck = userService
+            if (recheck != null) {
+                try {
+                    if (recheck.asBinder().pingBinder()) return recheck
+                } catch (_: Throwable) {}
+                userService = null
+            }
+            latch = CountDownLatch(1)
+            pendingBindLatch = latch
+            try {
+                Shizuku.bindUserService(userServiceArgs, serviceConnection)
+            } catch (_: Throwable) {
+                pendingBindLatch = null
+                return null
+            }
+        }
+
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+        return userService
+    }
+
+    fun unbindService() {
+        try {
+            userService?.stopLogcat()
+        } catch (_: Throwable) {}
+        try {
+            if (isAvailable()) {
+                Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
+            }
+        } catch (_: Throwable) {}
+        userService = null
+    }
+
+    fun destroy() {
+        unbindService()
+        try {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+            Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+        } catch (_: Throwable) {}
+    }
+
+    private fun emitState() {
+        try {
+            onStateChanged(getStatusJson())
+        } catch (_: Throwable) {}
+    }
+}

@@ -12,10 +12,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.Promise
 import com.facebook.react.modules.core.DeviceEventManagerModule
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.ArrayDeque
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
@@ -25,11 +22,14 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     private var pendingBackupPickPromise: Promise? = null
 
     private val logStreamRunning = AtomicBoolean(false)
-    @Volatile
-    private var logcatProcess: Process? = null
-    private var logcatThread: Thread? = null
     private val logBufferLock = Any()
     private val recentLogs = ArrayDeque<org.json.JSONObject>(320)
+
+    private val shizukuManager: ShizukuManager by lazy {
+        ShizukuManager(reactApplicationContext) { statusJson ->
+            emitShizukuState(statusJson)
+        }
+    }
 
     companion object {
         private const val REQUEST_PICK_SO = 9481
@@ -614,25 +614,55 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun getShizukuStatus(promise: Promise) {
+        try {
+            promise.resolve(shizukuManager.getStatusJson().toString())
+        } catch (e: Exception) {
+            promise.reject("SHIZUKU_STATUS_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun requestShizukuPermission(promise: Promise) {
+        try {
+            if (!shizukuManager.isAvailable()) {
+                promise.reject("SHIZUKU_UNAVAILABLE", "Shizuku veya Sui servisi çalışmıyor.")
+                return
+            }
+            val requested = shizukuManager.requestPermission()
+            promise.resolve(requested)
+        } catch (e: Exception) {
+            promise.reject("SHIZUKU_PERM_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun restartPackage(packageName: String, promise: Promise) {
         val pkg = packageName.trim()
         if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) {
             promise.reject("INVALID_PACKAGE", "Geçersiz paket adı: $pkg")
             return
         }
+        if (!shizukuManager.isPermissionGranted()) {
+            promise.reject(
+                "SHIZUKU_PERMISSION_REQUIRED",
+                "Hedef uygulamayı yeniden başlatmak için Shizuku / Sui izni gerekli."
+            )
+            return
+        }
 
         Thread {
             try {
-                var usedRoot = false
-                try {
-                    val stopProc = Runtime.getRuntime().exec(arrayOf("su", "-c", "am force-stop $pkg"))
-                    if (stopProc.waitFor(3, TimeUnit.SECONDS) && stopProc.exitValue() == 0) {
-                        usedRoot = true
-                    } else {
-                        stopProc.destroy()
-                    }
+                val svc = shizukuManager.ensureServiceBound(4000L)
+                if (svc == null) {
+                    promise.reject("SHIZUKU_BIND_FAILED", "Shizuku / Sui servisine bağlanılamadı.")
+                    return@Thread
+                }
+
+                val stopped = try {
+                    svc.forceStopPackage(pkg)
                 } catch (_: Throwable) {
-                    // Fallback without root
+                    false
                 }
 
                 try {
@@ -649,23 +679,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     }
                 } catch (_: Throwable) {}
 
-                if (!launched && usedRoot) {
-                    try {
-                        val monkeyProc = Runtime.getRuntime().exec(
-                            arrayOf("su", "-c", "monkey -p $pkg -c android.intent.category.LAUNCHER 1")
-                        )
-                        if (monkeyProc.waitFor(3, TimeUnit.SECONDS) && monkeyProc.exitValue() == 0) {
-                            launched = true
-                        } else {
-                            monkeyProc.destroy()
-                        }
-                    } catch (_: Throwable) {}
+                if (!launched) {
+                    launched = try {
+                        svc.launchPackage(pkg)
+                    } catch (_: Throwable) {
+                        false
+                    }
                 }
 
+                val svcUid = try { svc.uid } catch (_: Throwable) { -1 }
                 val res = org.json.JSONObject().apply {
-                    put("ok", usedRoot || launched)
+                    put("ok", stopped || launched)
                     put("packageName", pkg)
-                    put("usedRoot", usedRoot)
+                    put("viaShizuku", true)
+                    put("usedRoot", svcUid == 0)
+                    put("uid", svcUid)
                     put("launched", launched)
                 }
                 promise.resolve(res.toString())
@@ -701,32 +729,36 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun startLogStream(packageFilter: String?, promise: Promise) {
-        try {
-            if (logStreamRunning.get()) {
-                promise.resolve(true)
-                return
-            }
-            logStreamRunning.set(true)
-            val filterLower = (packageFilter ?: "").trim().lowercase()
+        if (!shizukuManager.isPermissionGranted()) {
+            promise.reject(
+                "SHIZUKU_PERMISSION_REQUIRED",
+                "Canlı log akışı için Shizuku / Sui izni gerekli."
+            )
+            return
+        }
+        if (logStreamRunning.get()) {
+            promise.resolve(true)
+            return
+        }
 
-            val t = Thread {
-                val cmdSpec = "logcat -v threadtime -T 1 XHermes:V XHermesFFI:V ReactNativeJS:V Vector:W *:S"
-                var proc: Process? = null
-                try {
-                    proc = try {
-                        Runtime.getRuntime().exec(arrayOf("su", "-c", cmdSpec))
-                    } catch (_: Throwable) {
-                        Runtime.getRuntime().exec(arrayOf("sh", "-c", cmdSpec))
-                    }
-                    logcatProcess = proc
-                    val reader = BufferedReader(InputStreamReader(proc.inputStream))
-                    while (logStreamRunning.get()) {
-                        val line = reader.readLine() ?: break
-                        if (line.isBlank() || line.startsWith("---------")) continue
-                        val entry = parseLogcatLine(line) ?: continue
+        val filterLower = (packageFilter ?: "").trim().lowercase()
+        Thread {
+            try {
+                val svc = shizukuManager.ensureServiceBound(4000L)
+                if (svc == null) {
+                    promise.reject("SHIZUKU_BIND_FAILED", "Shizuku / Sui servisine bağlanılamadı.")
+                    return@Thread
+                }
+
+                val callback = object : IShizukuLogCallback.Stub() {
+                    override fun onLogLine(line: String?) {
+                        if (!logStreamRunning.get() || line.isNullOrBlank() || line.startsWith("---------")) {
+                            return
+                        }
+                        val entry = parseLogcatLine(line) ?: return
                         if (filterLower.isNotEmpty()) {
                             val combined = "${entry.optString("tag")} ${entry.optString("message")}".lowercase()
-                            if (!combined.contains(filterLower)) continue
+                            if (!combined.contains(filterLower)) return
                         }
                         synchronized(logBufferLock) {
                             if (recentLogs.size >= MAX_RECENT_LOGS) {
@@ -736,27 +768,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                         }
                         emitLogEntry(entry)
                     }
-                } catch (_: Throwable) {
-                    // Stream terminated or unavailable
-                } finally {
-                    try {
-                        proc?.destroy()
-                    } catch (_: Throwable) {}
-                    if (logcatProcess === proc) {
-                        logcatProcess = null
-                    }
-                    logStreamRunning.set(false)
                 }
+
+                logStreamRunning.set(true)
+                val started = svc.startLogcat(callback)
+                if (!started) {
+                    logStreamRunning.set(false)
+                    promise.reject("LOG_START_ERROR", "Shizuku logcat başlatılamadı.")
+                } else {
+                    promise.resolve(true)
+                }
+            } catch (e: Exception) {
+                logStreamRunning.set(false)
+                promise.reject("LOG_START_ERROR", e.message, e)
             }
-            t.isDaemon = true
-            t.name = "XHermesLogcatStream"
-            logcatThread = t
-            t.start()
-            promise.resolve(true)
-        } catch (e: Exception) {
-            logStreamRunning.set(false)
-            promise.reject("LOG_START_ERROR", e.message, e)
-        }
+        }.start()
     }
 
     @ReactMethod
@@ -793,19 +819,26 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     override fun invalidate() {
         stopLogStreamInternal()
+        try {
+            shizukuManager.destroy()
+        } catch (_: Throwable) {}
         super.invalidate()
     }
 
     private fun stopLogStreamInternal() {
         logStreamRunning.set(false)
         try {
-            logcatProcess?.destroy()
+            shizukuManager.ensureServiceBound(300L)?.stopLogcat()
         } catch (_: Throwable) {}
-        logcatProcess = null
+    }
+
+    private fun emitShizukuState(statusJson: org.json.JSONObject) {
         try {
-            logcatThread?.interrupt()
+            if (!reactApplicationContext.hasActiveReactInstance()) return
+            reactApplicationContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("XHermesShizukuStateChanged", statusJson.toString())
         } catch (_: Throwable) {}
-        logcatThread = null
     }
 
     private fun parseLogcatLine(line: String): org.json.JSONObject? {

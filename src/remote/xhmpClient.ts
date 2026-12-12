@@ -39,6 +39,9 @@ export interface XhmpDeviceBridge {
     appVersion: string;
     activationMethod?: string;
     frameworkInfo?: string;
+    shizukuAvailable?: boolean;
+    shizukuGranted?: boolean;
+    shizukuMode?: string;
   };
 }
 
