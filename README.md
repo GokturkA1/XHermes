@@ -1,4 +1,4 @@
-# XHermes (v1.3.3)
+# XHermes (v1.3.4)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
