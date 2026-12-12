@@ -4,9 +4,9 @@ import com.xhermes.IShizukuLogCallback;
 
 interface IXHermesShizukuService {
     void destroy() = 16777114;
-    int getUid();
-    boolean forceStopPackage(String packageName);
-    boolean launchPackage(String packageName);
-    boolean startLogcat(IShizukuLogCallback callback);
-    void stopLogcat();
+    int getUid() = 1;
+    boolean forceStopPackage(String packageName) = 2;
+    boolean launchPackage(String packageName) = 3;
+    boolean startLogcat(IShizukuLogCallback callback) = 4;
+    void stopLogcat() = 5;
 }
