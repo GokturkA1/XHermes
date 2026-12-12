@@ -30,6 +30,16 @@
   - Detaylı paket ve manifest şeması için bkz: [docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md).
 - **Vector Self-Scope Aktiflik Algılama**:
   - Modül kendi kapsamına (`com.xhermes`) alındığında Vector / libxposed API 101+ (ve LSPatch API 82) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; self-scope kapalıysa ortam/IPC tabanlı fallback mekanizması devreye girer.
+- **Shizuku / Sui Entegrasyonu (UserService API)**:
+  - Doğrudan `su` çağrıları yerine modern **Shizuku / Sui (`v13.1.5`) AIDL UserService** mimarisi kullanılır.
+  - Ana Sayfa'daki aktif modül kartının altında canlı **Shizuku / Sui İndikatörü** (Sui/Shizuku modu, UID, API sürümü ve tek dokunuşla **İzin İste**) bulunur; izin verilmemişse izin gerektiren özellikler otomatik olarak pasif görünür.
+- **Hedef Uygulamayı Yeniden Başlatma (`apps.restart`)**:
+  - Shizuku / Sui izni ile hedef uygulamayı Android arayüzünden, Web Studio'dan, VS Code'dan veya MCP üzerinden tek tıkla kapatıp (`am force-stop`) yeniden başlatma.
+- **Canlı Log Akışı (`logs.entry`)**:
+  - Shizuku / Sui UserService üzerinden `XHermes`, `XHermesFFI`, `ReactNativeJS` ve `Vector` logcat çıktılarını canlı olarak izleme, kategoriye göre filtreleme, paylaşma ve eşzamanlı olarak Web Studio, VS Code (`XHermes Device Logs`) ve MCP istemcilerine aktarma.
+- **Yedekleme / Geri Yükleme & Güncelleme Kontrolü**:
+  - Tüm hedef uygulama ayarlarını ve özel betikleri tek bir `.json` dosyası olarak dışa aktarma ve geri yükleme (Android, Web Studio, VS Code ve MCP uyumlu).
+  - Ayarlar sekmesinden GitHub Releases API üzerinden tek dokunuşla yeni sürüm kontrolü.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
 - **WebView Enjeksiyonu**: React Native Activity açılışında yerel arayüzü ezerek ekrana `android.webkit.WebView` nesnesi yerleştirir (opsiyonel Chrome DevTools debugging destekli).
 - **Hollow Process (İçi Boş Süreç) Modu**:
@@ -69,6 +79,7 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
   - **Vector / LSPosed** (Rootlu cihazlar — self-scope aktiflik tespiti için `com.xhermes` kapsamda tutulabilir)
   - **LSPatch** (Rootsuz cihazlar için APK yamalama)
 - **Kapsam (Scope)**: Hedef uygulamanın Xposed yöneticisi üzerinde modül kapsamına eklenmesi gereklidir.
+- **Shizuku / Sui (Opsiyonel)**: Hedef uygulamayı tek tıkla yeniden başlatma ve canlı logcat akışı özellikleri için Shizuku veya Sui izni gereklidir (izin verilmezse temel enjeksiyon özellikleri sorunsuz çalışır, yalnızca bu iki özellik pasif kalır).
 - **Önemli**: `android` sistem paketi **asla** modül kapsamına eklenmemelidir (System Server çökmesini önlemek için).
 
 ---
