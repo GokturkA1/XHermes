@@ -58,7 +58,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Yöntem B: Saf `extern "C"` Fonksiyonları & Yerleşik FFI Köprüsü (`libxhermes_ffi.so`)
 
-`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++ fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz.
+`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. `v2.2.0` itibarıyla FFI çağrı motoru, `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
 
 #### Çalışma Katmanı (`ffiMode`)
 1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil — `v2.0.0+`)**:
@@ -126,7 +126,7 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 | `"void"` | `void` | — | ✓ | `null` |
 | `"i32"` | `int32_t` | ✓ | ✓ | `number` |
 | `"i64"` | `int64_t` | ✓ | ✓ | `number` *(±2⁵³ hassasiyet)* |
-| `"u64"` | `uint64_t` | ✓ | ✓ *(i64 olarak)* | `number` *(hex string `"0x..."` kabul eder)* |
+| `"u64"` | `uint64_t` | ✓ | ✓ | `number` *(hex string `"0x..."` kabul eder)* |
 | `"ptr"` | `void*` / `uintptr_t` | ✓ *(ARM64 TBI tagged ptr uyumlu)* | ✓ | `number` *(veya argümanda `"0x..."` string)* |
 | `"bool"` | `bool` / `int32_t` | ✓ (`true`/`1` → `1`, aksi `0`) | ✓ | `boolean` |
 | `"str"` | `const char*` (UTF-8) | ✓ *(çağrı süresince geçerli kopya)* | ✓ *(kopyalanır, `free()` çağrılmaz)* | `string \| null` |
@@ -138,8 +138,8 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
   - **0 ile 8 arası argüman** desteklenir (`argTypes.length <= 8`).
   - Dönüş tipi `void`, `bool`, `i32`, `i64`, `ptr`, `str`, `f32` veya `f64` olabilir.
 - **Saf Kayan Nokta çağrıları (`f32` veya `f64`)**:
-  - Tüm argümanlar `"f64"` ve dönüş `"f64"` ise: **0 ile 4 arası argüman**.
-  - Tüm argümanlar `"f32"` ve dönüş `"f32"` ise: **0 ile 4 arası argüman**.
+  - Tüm argümanlar `"f64"` ve dönüş `"f64"` ise: **0 ile 8 arası argüman** (`NaN`/`Infinity` güvenli olarak `null` döner).
+  - Tüm argümanlar `"f32"` ve dönüş `"f32"` ise: **0 ile 8 arası argüman** (`NaN`/`Infinity` güvenli olarak `null` döner).
 - **Karışık Argüman Kısıtı**:
   - Aynı çağrıda `f32`/`f64` ile tam sayı/işaretçi/string argümanları karıştırılamaz. Böyle bir C fonksiyonunuz varsa küçük bir `extern "C"` sarmalayıcı (wrapper) yazıp `i64`/`str`/struct pointer üzerinden aktarmanız önerilir.
 - **Bellek Yönetimi (`"str"` dönüşü)**:

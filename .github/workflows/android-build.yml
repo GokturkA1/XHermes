@@ -35,6 +35,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Rust Toolchain (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Rust Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "android/xhermes-ffi/rust -> target"
+
+      - name: Run Rust FFI unit tests
+        run: cargo test --manifest-path android/xhermes-ffi/rust/Cargo.toml -- --nocapture
+
       - name: Install Android SDK 36, Build Tools 36.0.0, CMake 3.22.1 & NDK 27.1.12297006
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
@@ -45,6 +58,12 @@ jobs:
             "build-tools;36.0.0" \
             "cmake;3.22.1" \
             "ndk;27.1.12297006"
+
+      - name: Build Rust FFI core staticlibs (4 Android ABIs)
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.1.12297006"
+          chmod +x android/xhermes-ffi/build-rust.sh
+          ./android/xhermes-ffi/build-rust.sh
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -81,12 +100,33 @@ jobs:
         if: always()
         run: rm -f android/app/release.keystore
 
-      - name: Verify native libraries in Release APK
+      - name: Verify native libraries & Rust FFI exports in Release APK
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           unzip -l "${APK}" | grep -E "libappmodules\.so|libxhermes_ffi\.so"
           unzip -l "${APK}" | grep -q "lib/arm64-v8a/libappmodules.so"
-          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libxhermes_ffi.so"
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -l "${APK}" | grep -q "lib/${abi}/libxhermes_ffi.so"
+          done
+          TMP_SO="$(mktemp -d)"
+          unzip -p "${APK}" "lib/arm64-v8a/libxhermes_ffi.so" > "${TMP_SO}/libxhermes_ffi.so"
+          LLVM_NM="${ANDROID_HOME}/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          LLVM_READELF="${ANDROID_HOME}/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "${LLVM_NM}" -D --defined-only "${TMP_SO}/libxhermes_ffi.so"
+          for sym in \
+            xhermes_emit_event \
+            Java_com_xhermes_module_NativeFfiBridge_nativeEmitEvent \
+            Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents \
+            Java_com_xhermes_module_NativeFfiBridge_nativeHasSymbol \
+            Java_com_xhermes_module_NativeFfiBridge_nativeCallSymbol \
+            Java_com_xhermes_module_NativeFfiBridge_nativeInstallJsi; do
+            "${LLVM_NM}" -D --defined-only "${TMP_SO}/libxhermes_ffi.so" | grep -q " ${sym}$"
+          done
+          if "${LLVM_READELF}" -d "${TMP_SO}/libxhermes_ffi.so" | grep -q "libjsi.so"; then
+            echo "ERROR: libxhermes_ffi.so must NOT depend on libjsi.so!" >&2
+            exit 1
+          fi
+          rm -rf "${TMP_SO}"
 
       - name: Prepare APK artifacts
         run: |

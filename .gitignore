@@ -81,6 +81,7 @@ yarn-error.log
 # Android extra
 android/.gradle
 android/app/build
+android/xhermes-ffi/rust/target/
 
 # Companion repositories
 XHermes-VSCode/

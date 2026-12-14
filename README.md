@@ -1,4 +1,4 @@
-# XHermes (v2.1.0)
+# XHermes (v2.2.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -17,7 +17,7 @@
   - Cihazdan **Dosya Seç (SAF)** ile veya uzak sunucu / VS Code üzerinden `.so` kütüphaneleri eklenebilir; kütüphaneler Binder IPC (`SettingsProvider`) üzerinden hedef sürecin özel deposuna aktarılıp ABI uyumluluğuna göre `System.load()` ile yüklenir.
   - **Yükleme Aşamaları**: `early` (`Application.attach` sonrası), `before_bundle` (bundle & Pre-Script öncesi) ve `after_bundle` (bundle sonrası).
   - **Doğrudan `JNI_OnLoad` (HTTP'siz, Sıfır Overhead Native Köprü)**: Enjekte edilen her `.so` hedef süreçte doğrudan `System.load()` ile yüklendiği için kütüphanenizdeki `JNI_OnLoad(JavaVM *vm, void *reserved)` fonksiyonu **herhangi bir HTTP/loopback katmanı olmadan** anında tetiklenir. Native C/C++ hook'ları (Dobby, ShadowHook, PLT/GOT vb.), JNI metot kayıtları veya doğrudan JSI bağlamaları bu yolla sıfır gecikmeyle kurulabilir.
-  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so` — JSI `HostFunction` + Otomatik Fallback)**: `JNI_OnLoad` yazmadan saf `extern "C"` fonksiyonlarını Hermes JS'ten doğrudan çağırabilirsiniz. Uyumlu React Native çalışma zamanlarında **HTTP olmadan doğrudan JSI `HostFunction` (`ffiMode: "jsi"`)** üzerinden mikrosaniye gecikmeyle senkron çalışır; eski ABI'lerde otomatik olarak loopback köprüsüne düşer:
+  - **Rust Tabanlı `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so` — JSI `HostFunction` + Otomatik Fallback)**: Bellek güvenli **Rust (`xhermes_ffi_core`)** çekirdeği + ince C++20 JSI adaptörü + linker sembol gizleme (`--version-script`) ile `JNI_OnLoad` yazmadan saf `extern "C"` fonksiyonlarını Hermes JS'ten doğrudan çağırabilirsiniz. Panic korumalı (`catch_unwind`), `dlopen` handle önbellekli, RFC 8259 JSON uyumlu ve `f32`/`f64`/int/ptr/str için 8 argümana kadar desteklidir. Uyumlu React Native çalışma zamanlarında **HTTP olmadan doğrudan JSI `HostFunction` (`ffiMode: "jsi"`)** üzerinden mikrosaniye gecikmeyle senkron çalışır; eski ABI'lerde otomatik olarak loopback köprüsüne düşer:
     ```js
     // Senkron JSI çağrısı (HTTP yok, sıfır ağ overhead'i)
     if (globalThis.__XHermes.jsiReady) {

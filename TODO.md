@@ -54,8 +54,8 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### ~~9. 🧩 LibXposed API 102 Güncellemesi~~ *(Tamamlandı — v2.1.0)*
 - ~~`io.github.libxposed:api` (`102.0.0`) bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion=101`, `targetApiVersion=102`, `autoHotReload=false`), ProGuard kurallarını ve `ModuleEntry.kt` (`detach()`) entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.~~ *(Tamamlandı — v2.1.0)*
 
-### 10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma
-- Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym`, `libffi` veya dinamik çağrı konvansiyonu, olay kuyruğu ve JSI köprüsü) bellek güvenliği, daha temiz çapraz derleme (`cargo-ndk`) ve karışık tip/argüman desteği için **Rust** ile yeniden yazma.
+### ~~10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma~~ *(Tamamlandı — v2.2.0)*
+- ~~Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym` handle önbelleği, panic-safe FFI çağrı motoru, `serde_json` marshalling, native olay kuyruğu ve JNI katmanı) bellek güvenliği ve dayanıklılık için **Rust** (`xhermes_ffi_core` staticlib + ince C++20 JSI shim + `--version-script` sembol izolasyonu) ile yeniden yazma ve GitHub Actions CI'ya Rust test + 4-ABI Android çapraz derleme adımlarını ekleme.~~ *(Tamamlandı — v2.2.0)*
 
 ### 11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu
 - Android uygulaması (`src/i18n/` + `strings.xml`), Web Studio ve VS Code uzantısındaki tüm arayüz metinlerini yapılandırılmış çeviri dosyalarına (`en.json`, `tr.json` vb.) ayırma.

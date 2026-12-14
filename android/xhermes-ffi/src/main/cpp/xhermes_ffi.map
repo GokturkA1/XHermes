@@ -1,0 +1,7 @@
+{
+    global:
+        Java_com_xhermes_module_NativeFfiBridge_*;
+        xhermes_emit_event;
+    local:
+        *;
+};
