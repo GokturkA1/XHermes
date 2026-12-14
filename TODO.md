@@ -54,6 +54,9 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### 9. 🧩 LibXposed API 102 Güncellemesi
 - `io.github.libxposed:api` bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion` / `targetApiVersion`) ve `ModuleEntry.kt` kanca/servis entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.
 
+### 10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma
+- Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym`, `libffi` veya dinamik çağrı konvansiyonu, olay kuyruğu ve JSI köprüsü) bellek güvenliği, daha temiz çapraz derleme (`cargo-ndk`) ve karışık tip/argüman desteği için **Rust** ile yeniden yazma.
+
 ---
 
 ## ✅ Tamamlanan Temel Kilometre Taşları
@@ -70,7 +73,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ## ⚡ EKSTREM DÜZEY DENEYSEL MODÜLLER
 
-### 10. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
+### 11. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
 - **Metro Debugger Unlocking**:
   - Release derlenmiş (production) React Native uygulamalarında kapatılmış olan C++ Hermes Debugger / Inspector yeteneklerini açma.
   - `libhermestooling.so` veya özel derlenmiş Hermes runtime kütüphanesini hedef sürece yerleştirerek Chrome DevTools / Flipper / Metro hattını production uygulamada aktif hale getirme denemeleri.
