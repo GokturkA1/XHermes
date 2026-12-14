@@ -1,0 +1,36 @@
+name: i18n & Weblate Check
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/i18n/**'
+      - 'android/app/src/main/res/values*/strings.xml'
+      - 'scripts/check-i18n.mjs'
+      - '.github/workflows/i18n-check.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/i18n/**'
+      - 'android/app/src/main/res/values*/strings.xml'
+      - 'scripts/check-i18n.mjs'
+      - '.github/workflows/i18n-check.yml'
+  workflow_dispatch:
+
+jobs:
+  check-i18n:
+    name: Validate Locale JSON & Android strings.xml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run i18n & placeholder checks
+        run: node scripts/check-i18n.mjs
