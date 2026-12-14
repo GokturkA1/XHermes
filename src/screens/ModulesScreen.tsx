@@ -1,6 +1,7 @@
 import React, { useContext } from 'react';
 import { Platform, ScrollView, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { ICONS } from '../constants/defaults';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { InstalledBundle } from '../types/xhermes';
 
@@ -24,26 +25,25 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
   onDeleteBundle,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   return (
     <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
       <View style={s.card}>
-        <Text style={s.cardTitle}>Modüller ({bundles.length})</Text>
-        <Text style={s.cardDesc}>
-          ZIP / .xhermes paketleri yükleyin. Her paket kendi manifest.json, hedef kapsam, Pre/Post betik ve .so kütüphanelerini mevcut manuel ayarlarınızla çakışmadan birleştirir.
-        </Text>
+        <Text style={s.cardTitle}>{t('modules.title', { count: bundles.length })}</Text>
+        <Text style={s.cardDesc}>{t('modules.desc')}</Text>
         <TouchableOpacity
           style={[s.btnPrimary, { marginTop: 10, alignSelf: 'stretch' }]}
           onPress={onPickAndInstallBundle}
         >
-          <Text style={s.btnPrimaryText}>Paket Yükle (.zip / .xhermes)</Text>
+          <Text style={s.btnPrimaryText}>{t('modules.installBtn')}</Text>
         </TouchableOpacity>
       </View>
 
       {bundles.length === 0 ? (
         <View style={s.card}>
           <Text style={[s.cardDesc, { textAlign: 'center', marginBottom: 0 }]}>
-            Henüz kurulu modül paketi yok. Cihazdan dosya seçebilir veya XHermes-VSCode / Web Studio üzerinden uzaktan kurabilirsiniz.
+            {t('modules.empty')}
           </Text>
         </View>
       ) : (
@@ -124,7 +124,7 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
                 onPress={() => onOpenBundleDetail(b)}
                 activeOpacity={0.75}
               >
-                <Text style={s.refreshBtnText}>Detaylar ›</Text>
+                <Text style={s.refreshBtnText}>{t('common.details')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[s.pkgIconBtn, { backgroundColor: C.surfaceHigh }, !shizukuReady && { opacity: 0.35 }]}

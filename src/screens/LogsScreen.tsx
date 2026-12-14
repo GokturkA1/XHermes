@@ -1,6 +1,7 @@
 import React, { useContext } from 'react';
 import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Pill } from '../components/UiPrimitives';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { LiveLogItem } from '../types/xhermes';
 
@@ -30,6 +31,7 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
   onExportLogs,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   const filtered = liveLogs
     .filter(l => {
@@ -45,21 +47,21 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
       <View style={[s.card, { marginHorizontal: 16, marginTop: 12, marginBottom: 8 }]}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={[s.cardTitle, { marginBottom: 0 }]}>Logcat Akışı</Text>
+            <Text style={[s.cardTitle, { marginBottom: 0 }]}>{t('logs.title')}</Text>
             <View style={s.versionChip}>
               <Text style={s.versionChipText}>{liveLogs.length}</Text>
             </View>
           </View>
           <View style={[s.metaChip, { backgroundColor: logStreaming ? C.successContainer : C.surfaceHigh }]}>
             <Text style={[s.metaChipText, { color: logStreaming ? C.success : C.outline }]}>
-              {logStreaming ? '● Akıyor' : '○ Durduruldu'}
+              {logStreaming ? t('logs.streaming') : t('logs.stopped')}
             </Text>
           </View>
         </View>
 
         {!shizukuReady && (
           <Text style={[s.hintText, { color: C.warning, marginTop: 0, marginBottom: 8 }]}>
-            Canlı logcat akışı için Ana Sayfa üzerinden Shizuku / Sui izni verilmelidir.
+            {t('logs.shizukuRequired')}
           </Text>
         )}
 
@@ -69,26 +71,26 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
             disabled={!shizukuReady}
             onPress={onToggleLogStream}
           >
-            <Text style={s.btnPrimaryText}>{logStreaming ? '⏹ Durdur' : '▶ Başlat'}</Text>
+            <Text style={s.btnPrimaryText}>{logStreaming ? t('logs.stop') : t('logs.start')}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={s.refreshBtn} onPress={onRefreshLogs}>
-            <Text style={s.refreshBtnText}>↻ Yenile</Text>
+            <Text style={s.refreshBtnText}>{t('logs.refresh')}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={s.refreshBtn} onPress={onClearLogs}>
-            <Text style={s.refreshBtnText}>Temizle</Text>
+            <Text style={s.refreshBtnText}>{t('common.clear')}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={s.refreshBtn} onPress={onExportLogs}>
-            <Text style={s.refreshBtnText}>Paylaş</Text>
+            <Text style={s.refreshBtnText}>{t('common.share')}</Text>
           </TouchableOpacity>
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
           {([
-            { k: 'all', label: 'Tümü' },
+            { k: 'all', label: t('logs.filterAll') },
             { k: 'xhermes', label: 'XHermes' },
             { k: 'js', label: 'JS' },
             { k: 'ffi', label: 'FFI' },
-            { k: 'error', label: 'Hatalar' },
+            { k: 'error', label: t('logs.filterErrors') },
           ] as const).map(f => (
             <Pill
               key={f.k}
@@ -132,9 +134,7 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
         ))}
         {liveLogs.length === 0 && (
           <View style={s.card}>
-            <Text style={[s.emptyText, { paddingVertical: 12 }]}>
-              Henüz log kaydı yok. Shizuku izni verdikten sonra ▶ Başlat butonuna dokunun; arkaplanda log toplamak için Ayarlar'dan Arkaplan Daemon'u açabilirsiniz.
-            </Text>
+            <Text style={[s.emptyText, { paddingVertical: 12 }]}>{t('logs.empty')}</Text>
           </View>
         )}
       </ScrollView>

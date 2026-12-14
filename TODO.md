@@ -59,9 +59,8 @@ This document tracks completed milestones, upcoming features, and experimental r
 ### ~~10. 🦀 Rewrite FFI Core (`libxhermes_ffi.so`) in Rust~~ *(Completed — v2.2.0 / v2.2.1)*
 - ~~Rewrote `libxhermes_ffi.so` core in memory-safe **Rust** (`xhermes_ffi_core` + `libffi` + `serde_json` + `jni`) with thin C++20 JSI shim, linker `--version-script` symbol isolation, mixed-type 32-arg `libffi` calling convention, namespace-independent `PT_DYNAMIC` JSI ABI probing, and GitHub Actions Rust test + 4-ABI cross-compilation CI.~~ *(Completed — v2.2.0–v2.2.3)*
 
-### 11. 🌍 Internationalization (i18n) & Weblate Integration
-- Extract all UI strings across Android (`src/i18n/` + `strings.xml`), Web Studio, and VS Code into structured locale files (`en.json`, `tr.json`, etc.).
-- Integrate **Weblate** for community translations with GitHub sync and an in-app language selector.
+### ~~11. 🌍 Internationalization (i18n) & Weblate Integration~~ *(Completed — v2.3.0)*
+- ~~Extracted UI strings into Weblate-compatible flat JSON locale files (`src/i18n/locales/en.json`, `tr.json`) + Android `values/strings.xml` & `values-tr/strings.xml`, added `I18nProvider` (`useI18n`) with persisted System / English / Türkçe selector in Settings, and modularized `App.tsx`.~~ *(Completed — v2.3.0)*
 
 ### 12. 📱 F-Droid / IzzyOnDroid Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).

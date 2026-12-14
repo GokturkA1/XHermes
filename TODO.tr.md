@@ -61,9 +61,8 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### ~~10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma~~ *(Tamamlandı — v2.2.0)*
 - ~~Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym` handle önbelleği, panic-safe FFI çağrı motoru, `serde_json` marshalling, native olay kuyruğu ve JNI katmanı) bellek güvenliği ve dayanıklılık için **Rust** (`xhermes_ffi_core` staticlib + ince C++20 JSI shim + `--version-script` sembol izolasyonu) ile yeniden yazma ve GitHub Actions CI'ya Rust test + 4-ABI Android çapraz derleme adımlarını ekleme.~~ *(Tamamlandı — v2.2.0)*
 
-### 11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu
-- Android uygulaması (`src/i18n/` + `strings.xml`), Web Studio ve VS Code uzantısındaki tüm arayüz metinlerini yapılandırılmış çeviri dosyalarına (`en.json`, `tr.json` vb.) ayırma.
-- **Weblate** üzerinden topluluk çevirilerini otomatik senkronize etme (GitHub entegrasyonu + uygulama içi dil seçici).
+### ~~11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu~~ *(Tamamlandı — v2.3.0)*
+- ~~Android uygulaması için Weblate uyumlu düz JSON çeviri dosyaları (`src/i18n/locales/en.json`, `tr.json`), Android `values/strings.xml` + `values-tr/strings.xml`, `I18nProvider` (`useI18n`), Ayarlar'da kalıcı Sistem / English / Türkçe dil seçici eklendi ve `App.tsx` modülerleştirildi.~~ *(Tamamlandı — v2.3.0)*
 
 ### 12. 📱 F-Droid / IzzyOnDroid Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.

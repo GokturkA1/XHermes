@@ -16,11 +16,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { AppShell } from './src/components/AppShell';
 import { BundleDetailModal } from './src/components/BundleDetailModal';
 import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/ConfirmDialog';
-import { NavIcon, NavTabKey } from './src/components/NavIcons';
+import { NavTabKey } from './src/components/NavIcons';
 import { SymbolsModal } from './src/components/SymbolsModal';
 import { compareSemver, createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
+import { useXhmpRemote } from './src/hooks/useXhmpRemote';
+import { I18nProvider, LanguageMode, resolveLocale, translate } from './src/i18n';
 import { XhmpDeviceClient } from './src/remote/xhmpClient';
 import { AppsScreen } from './src/screens/AppsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -36,6 +39,8 @@ import {
   ThemeCtx,
   ThemeMode,
 } from './src/theme/theme';
+import { parsePairingPayload } from './src/utils/pairing';
+import { buildNativeConfigsPayload, reconstructLegacyConfigs } from './src/utils/settingsSerializer';
 import {
   AppVersionInfo,
   DynamicLibrary,
@@ -62,13 +67,22 @@ const { XHermesModule } = NativeModules;
 export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
+  const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
   const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
   const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
   const returnBundleDetailRef = useRef<InstalledBundle | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
   const navLayoutRef = useRef<NavLayoutMode>('floating');
+  const languageModeRef = useRef<LanguageMode>('system');
   themeModeRef.current = themeMode;
   navLayoutRef.current = navLayout;
+  languageModeRef.current = languageMode;
+
+  const activeLocale = useMemo(() => resolveLocale(languageMode), [languageMode]);
+  const t = useCallback(
+    (key: string, params?: Record<string, string | number>) => translate(activeLocale, key, params),
+    [activeLocale],
+  );
 
   const C = themeMode === 'light' ? LIGHT_PALETTE : DARK_PALETTE;
   const s = useMemo(() => createStyles(C), [C]);
@@ -126,9 +140,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       tone,
       highlightTag,
       singleAction: true,
-      confirmLabel: 'Tamam',
+      confirmLabel: t('common.ok'),
     });
-  }, []);
+  }, [t]);
 
   // Official Frida Gadget GitHub Releases state
   const [fridaReleases, setFridaReleases] = useState<FridaReleaseInfo[]>([]);
@@ -241,298 +255,31 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   }, []);
 
   // Initialize XHMP v1 Remote Device Client
-  useEffect(() => {
-    const client = new XhmpDeviceClient(
-      {
-        getScripts: () => scriptsRef.current,
-        upsertScript: async (script: SavedScript) => {
-          const current = scriptsRef.current;
-          const exists = current.some(sc => sc.id === script.id);
-          const updated = exists
-            ? current.map(sc => (sc.id === script.id ? { ...sc, ...script } : sc))
-            : [...current, script];
-          setScripts(updated);
-          await saveStateToNative(configsRef.current, updated, remoteSettingsRef.current, true);
-          showToast(`Uzak senkronizasyon: ${script.name}`);
-          return script;
-        },
-        deleteScript: async (id: string) => {
-          if (id.startsWith('default-')) return false;
-          const filteredScripts = scriptsRef.current.filter(sc => sc.id !== id);
-          const updatedConfigs = configsRef.current.map(c => ({
-            ...c,
-            preScriptId: c.preScriptId === id ? null : c.preScriptId,
-            postScriptId: c.postScriptId === id ? null : c.postScriptId,
-          }));
-          setScripts(filteredScripts);
-          setConfigs(updatedConfigs);
-          await saveStateToNative(updatedConfigs, filteredScripts, remoteSettingsRef.current, true);
-          return true;
-        },
-        getConfigs: () => configsRef.current,
-        upsertConfig: async (config: PackageConfig) => {
-          const current = configsRef.current;
-          const exists = current.some(c => c.id === config.id);
-          const updated = exists
-            ? current.map(c => (c.id === config.id ? { ...c, ...config } : c))
-            : [...current, config];
-          setConfigs(updated);
-          await saveStateToNative(updated, scriptsRef.current, remoteSettingsRef.current, true);
-          showToast(`Uzak ayar güncellendi: ${config.targetPackage}`);
-          return config;
-        },
-        deleteConfig: async (id: string) => {
-          const filtered = configsRef.current.filter(c => c.id !== id);
-          setConfigs(filtered);
-          await saveStateToNative(filtered, scriptsRef.current, remoteSettingsRef.current, true);
-          return true;
-        },
-        toggleConfig: async (id: string, field: keyof PackageConfig, value: boolean) => {
-          let matched: PackageConfig | null = null;
-          const updated = configsRef.current.map(c => {
-            if (c.id === id) {
-              matched = { ...c, [field]: value };
-              return matched;
-            }
-            return c;
-          });
-          if (!matched) return null;
-          setConfigs(updated);
-          await saveStateToNative(updated, scriptsRef.current, remoteSettingsRef.current, true);
-          return matched;
-        },
-        getLibraries: () => dynamicLibrariesRef.current,
-        getLibrarySymbols: async (fileName: string) => {
-          if (!XHermesModule?.listLibrarySymbols) {
-            throw new Error('Native listLibrarySymbols unsupported');
-          }
-          const resJson = await XHermesModule.listLibrarySymbols(fileName);
-          return JSON.parse(resJson);
-        },
-        uploadLibrary: async (lib: DynamicLibrary, base64Data: string) => {
-          if (!XHermesModule?.saveDynamicLibrary) {
-            throw new Error('Native saveDynamicLibrary unsupported');
-          }
-          const fileName = lib.fileName || `${lib.id}.so`;
-          const resJson = await XHermesModule.saveDynamicLibrary(fileName, base64Data);
-          const meta = JSON.parse(resJson);
-          const storedLib: DynamicLibrary = {
-            ...lib,
-            fileName: meta.fileName,
-            sizeBytes: meta.sizeBytes,
-            sha256: meta.sha256,
-          };
-          const current = dynamicLibrariesRef.current;
-          const exists = current.some(l => l.id === storedLib.id);
-          const updated = exists
-            ? current.map(l => (l.id === storedLib.id ? storedLib : l))
-            : [...current, storedLib];
-          setDynamicLibraries(updated);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, updated);
-          showToast(`Uzak .so yüklendi: ${storedLib.name}`);
-          return storedLib;
-        },
-        upsertLibrary: async (lib: DynamicLibrary) => {
-          const current = dynamicLibrariesRef.current;
-          const exists = current.some(l => l.id === lib.id);
-          const updated = exists
-            ? current.map(l => (l.id === lib.id ? { ...l, ...lib } : l))
-            : [...current, lib];
-          setDynamicLibraries(updated);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, updated);
-          return lib;
-        },
-        deleteLibrary: async (id: string) => {
-          const target = dynamicLibrariesRef.current.find(l => l.id === id);
-          if (target?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
-            try {
-              await XHermesModule.deleteDynamicLibraryFile(target.fileName);
-            } catch {}
-          }
-          const filteredLibs = dynamicLibrariesRef.current.filter(l => l.id !== id);
-          const updatedConfigs = configsRef.current.map(c => ({
-            ...c,
-            dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
-          }));
-          setDynamicLibraries(filteredLibs);
-          setConfigs(updatedConfigs);
-          await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, true, filteredLibs, bundlesRef.current);
-          return true;
-        },
-        getBundles: () => bundlesRef.current,
-        installBundle: async (base64Data: string) => {
-          if (!XHermesModule?.installBundleFromBase64) {
-            throw new Error('Native bundle installer unsupported');
-          }
-          const resJson = await XHermesModule.installBundleFromBase64(base64Data);
-          const installedRaw: InstalledBundle = JSON.parse(resJson);
-          const current = bundlesRef.current;
-          const prevBundle = current.find(b => b.id === installedRaw.id);
-          const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
-          if (prevBundle?.optionValues && installedRaw.optionsSchema) {
-            for (const opt of installedRaw.optionsSchema) {
-              if (opt.key in prevBundle.optionValues) {
-                mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
-              }
-            }
-          }
-          const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
-          const exists = Boolean(prevBundle);
-          const updated = exists
-            ? current.map(b => (b.id === installed.id ? installed : b))
-            : [...current, installed];
-          setBundles(updated);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
-          showToast(`Uzak modül kuruldu: ${installed.name}`);
-          return installed;
-        },
-        toggleBundle: async (id: string, enabled: boolean) => {
-          let matched: InstalledBundle | null = null;
-          const updated = bundlesRef.current.map(b => {
-            if (b.id === id) {
-              matched = { ...b, enabled };
-              return matched;
-            }
-            return b;
-          });
-          if (!matched) return null;
-          setBundles(updated);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
-          return matched;
-        },
-        setBundleOptions: async (id: string, optionValues: Record<string, any>) => {
-          let matched: InstalledBundle | null = null;
-          const updated = bundlesRef.current.map(b => {
-            if (b.id === id) {
-              matched = { ...b, optionValues: { ...(b.optionValues || {}), ...optionValues } };
-              return matched;
-            }
-            return b;
-          });
-          if (!matched) return null;
-          setBundles(updated);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, updated);
-          return matched;
-        },
-        deleteBundle: async (id: string) => {
-          if (XHermesModule?.deleteBundleFiles) {
-            try { await XHermesModule.deleteBundleFiles(id); } catch {}
-          }
-          const filtered = bundlesRef.current.filter(b => b.id !== id);
-          setBundles(filtered);
-          await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, filtered);
-          return true;
-        },
-        getDeviceAbi: () => deviceAbiRef.current,
-        getInstalledApps: async () => installedAppsRef.current,
-        getHookedPackages: async () => hookedPackagesRef.current,
-        restartApp: async (packageName: string) => {
-          if (!XHermesModule?.restartPackage) {
-            throw new Error('Native restartPackage unsupported');
-          }
-          const raw = await XHermesModule.restartPackage(packageName);
-          return JSON.parse(raw);
-        },
-        evalInTargetApp: async (packageName: string, code: string, timeoutMs = 10000) => {
-          if (!XHermesModule?.evalInTargetApp) {
-            throw new Error('Native evalInTargetApp unsupported');
-          }
-          const raw = await XHermesModule.evalInTargetApp(packageName, code, timeoutMs);
-          return JSON.parse(raw);
-        },
-        startLogStream: async (packageFilter?: string) => {
-          if (!XHermesModule?.startLogStream) {
-            throw new Error('Native startLogStream unsupported');
-          }
-          const ok = await XHermesModule.startLogStream(packageFilter ?? null);
-          setLogStreaming(Boolean(ok));
-          return Boolean(ok);
-        },
-        stopLogStream: async () => {
-          if (XHermesModule?.stopLogStream) {
-            await XHermesModule.stopLogStream();
-          }
-          setLogStreaming(false);
-          return true;
-        },
-        getRecentLogs: async (limit = 100) => {
-          if (!XHermesModule?.getRecentLogs) return [];
-          const raw = await XHermesModule.getRecentLogs(limit);
-          return JSON.parse(raw);
-        },
-        exportBackup: async () => ({
-          schemaVersion: 1,
-          appVersion: appVersionRef.current.versionName,
-          exportedAt: new Date().toISOString(),
-          configs: configsRef.current,
-          scripts: scriptsRef.current.filter(sc => !sc.id.startsWith('default-')),
-          librariesMeta: dynamicLibrariesRef.current,
-        }),
-        importBackup: async (payload: Record<string, unknown>) => {
-          const incomingConfigs = Array.isArray(payload.configs) ? (payload.configs as PackageConfig[]) : [];
-          const incomingScripts = Array.isArray(payload.scripts) ? (payload.scripts as SavedScript[]) : [];
-
-          const mergedScripts = [...DEFAULT_SCRIPTS];
-          for (const sc of scriptsRef.current) {
-            if (!sc.id.startsWith('default-') && !mergedScripts.some(x => x.id === sc.id)) {
-              mergedScripts.push(sc);
-            }
-          }
-          for (const sc of incomingScripts) {
-            if (!sc?.id || sc.id.startsWith('default-')) continue;
-            const idx = mergedScripts.findIndex(x => x.id === sc.id);
-            if (idx >= 0) mergedScripts[idx] = sc;
-            else mergedScripts.push(sc);
-          }
-
-          const mergedConfigs = [...configsRef.current];
-          for (const cfg of incomingConfigs) {
-            if (!cfg?.targetPackage) continue;
-            const idx = mergedConfigs.findIndex(
-              c => c.id === cfg.id || c.targetPackage === cfg.targetPackage,
-            );
-            if (idx >= 0) mergedConfigs[idx] = cfg;
-            else mergedConfigs.push(cfg);
-          }
-
-          setScripts(mergedScripts);
-          setConfigs(mergedConfigs);
-          await saveStateToNative(
-            mergedConfigs,
-            mergedScripts,
-            remoteSettingsRef.current,
-            true,
-            dynamicLibrariesRef.current,
-            bundlesRef.current,
-          );
-          showToast(`Yedek yüklendi (${incomingConfigs.length} uyg., ${incomingScripts.length} script)`);
-          return {
-            ok: true,
-            configsCount: incomingConfigs.length,
-            scriptsCount: incomingScripts.length,
-          };
-        },
-        getModuleStatus: () => ({
-          moduleActive: isActiveRef.current,
-          appVersion: appVersionRef.current.versionName,
-          activationMethod: moduleStatusRef.current.method,
-          frameworkInfo: moduleStatusRef.current.frameworkInfo,
-          shizukuAvailable: shizukuStatusRef.current.available,
-          shizukuGranted: shizukuStatusRef.current.granted,
-          shizukuMode: shizukuStatusRef.current.mode,
-        }),
-      },
-      (state, err) => {
-        setRemoteState(state);
-        setRemoteError(err ?? null);
-      },
-    );
-    xhmpClientRef.current = client;
-    return () => {
-      client.disconnect();
-      xhmpClientRef.current = null;
-    };
-  }, []);
+  useXhmpRemote({
+    clientRef: xhmpClientRef,
+    configsRef,
+    scriptsRef,
+    remoteSettingsRef,
+    dynamicLibrariesRef,
+    bundlesRef,
+    isActiveRef,
+    moduleStatusRef,
+    appVersionRef,
+    deviceAbiRef,
+    installedAppsRef,
+    hookedPackagesRef,
+    shizukuStatusRef,
+    setConfigs,
+    setScripts,
+    setDynamicLibraries,
+    setBundles,
+    setLogStreaming,
+    setRemoteState,
+    setRemoteError,
+    saveStateToNative: (...args) => saveStateToNative(...args),
+    showToast: msg => showToast(msg),
+    t,
+  });
 
   // Subscribe to native XHermesLogEntry & XHermesShizukuStateChanged events
   const refreshShizukuStatus = useCallback(async () => {
@@ -609,6 +356,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const updateNavLayout = (next: NavLayoutMode) => {
     setNavLayout(next);
     navLayoutRef.current = next;
+    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
+  };
+
+  const updateLanguageMode = (next: LanguageMode) => {
+    setLanguageMode(next);
+    languageModeRef.current = next;
     saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
   };
 
@@ -1004,6 +757,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     if (extra.uiPrefs.navLayout === 'sidebar' || extra.uiPrefs.navLayout === 'floating') {
                       setNavLayout(extra.uiPrefs.navLayout);
                     }
+                    if (extra.uiPrefs.language === 'system' || extra.uiPrefs.language === 'en' || extra.uiPrefs.language === 'tr') {
+                      setLanguageMode(extra.uiPrefs.language);
+                    }
                   }
                 } else {
                   setRemoteSettings(prev => ({ ...prev, ...extra }));
@@ -1024,25 +780,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const reconstructLegacyConfig = (parsedConfigs: any[]) => {
-    const newScriptsList: SavedScript[] = [...DEFAULT_SCRIPTS];
-    const newConfigsList: PackageConfig[] = [];
-    parsedConfigs.forEach((c: any) => {
-      if (c.targetPackage === '__xhermes_metadata__') return;
-      const preId = `script-pre-${c.id}`;
-      const postId = `script-post-${c.id}`;
-      newScriptsList.push({ id: preId, name: `${c.targetPackage} Öncül`, code: c.preScript || '', type: 'pre' });
-      newScriptsList.push({ id: postId, name: `${c.targetPackage} Ardıl`, code: c.postScript || '', type: 'post' });
-      newConfigsList.push({
-        id: c.id, targetPackage: c.targetPackage, enabled: c.enabled,
-        preScriptId: preId, postScriptId: postId,
-        preScriptEnabled: c.preScriptEnabled, postScriptEnabled: c.postScriptEnabled,
-        blockOriginalBundle: c.blockOriginalBundle || false,
-        injectWebView: c.injectWebView || false,
-        enableWebViewDebugging: c.enableWebViewDebugging || false,
-        webViewUrl: c.webViewUrl || '',
-        hollowProcess: c.hollowProcess || false,
-      });
-    });
+    const { scripts: newScriptsList, configs: newConfigsList } = reconstructLegacyConfigs(parsedConfigs);
     setScripts(newScriptsList);
     setConfigs(newConfigsList);
     if (newConfigsList.length > 0) setSelectedConfigId(newConfigsList[0].id);
@@ -1099,153 +837,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   ) => {
     try {
       if (XHermesModule) {
-        // Zero-conflict merge: combine manual PackageConfigs + enabled InstalledBundles per targetPackage
-        const targetPackages = new Set<string>();
-        currentConfigs.forEach(c => targetPackages.add(c.targetPackage.trim().toLowerCase()));
-        currentBundles.filter(b => b.enabled).forEach(b => targetPackages.add(b.targetPackage.trim().toLowerCase()));
-
-        const resolvedConfigs: any[] = [];
-        for (const pkgLower of targetPackages) {
-          const manual = currentConfigs.find(c => c.targetPackage.trim().toLowerCase() === pkgLower);
-          const matchingBundles = currentBundles.filter(
-            b => b.enabled && b.targetPackage.trim().toLowerCase() === pkgLower,
-          );
-
-          const canonicalPkg = manual?.targetPackage || matchingBundles[0]?.targetPackage || pkgLower;
-          const manualEnabled = manual ? manual.enabled : false;
-          const enabled = manualEnabled || matchingBundles.length > 0;
-
-          // Merge Pre-Scripts (enabled bundles + manual)
-          const preParts: string[] = [];
-          for (const b of matchingBundles) {
-            if (b.preScript && b.preScript.trim().length > 0) {
-              preParts.push(`/* [XHermes Bundle Pre: ${b.name} v${b.version}] */\n${b.preScript}`);
-            }
-          }
-          if (manual && manual.enabled && manual.preScriptEnabled) {
-            const manualPre = currentScripts.find(sc => sc.id === manual.preScriptId)?.code || '';
-            if (manualPre.trim().length > 0) preParts.push(manualPre);
-          }
-
-          // Merge Post-Scripts (manual + enabled bundles)
-          const postParts: string[] = [];
-          if (manual && manual.enabled && manual.postScriptEnabled) {
-            const manualPost = currentScripts.find(sc => sc.id === manual.postScriptId)?.code || '';
-            if (manualPost.trim().length > 0) postParts.push(manualPost);
-          }
-          for (const b of matchingBundles) {
-            if (b.postScript && b.postScript.trim().length > 0) {
-              postParts.push(`/* [XHermes Bundle Post: ${b.name} v${b.version}] */\n${b.postScript}`);
-            }
-          }
-
-          // Merge Dynamic Libraries (manual + enabled bundles)
-          const manualLibIds = manual && manual.enabled && manual.dynamicLibrariesEnabled
-            ? (manual.dynamicLibraryIds || [])
-            : [];
-          const manualResolvedLibs = currentLibraries.filter(
-            l => l.enabled && manualLibIds.includes(l.id),
-          );
-          const bundleResolvedLibs: DynamicLibrary[] = [];
-          for (const b of matchingBundles) {
-            if (Array.isArray(b.libraries)) {
-              for (const bl of b.libraries) {
-                if (bl.enabled !== false) bundleResolvedLibs.push(bl);
-              }
-            }
-          }
-          const combinedLibs = [...bundleResolvedLibs, ...manualResolvedLibs];
-
-          // Merge boolean settings (OR across manual + enabled bundles)
-          const blockOriginalBundle =
-            (manualEnabled && Boolean(manual?.blockOriginalBundle)) ||
-            matchingBundles.some(b => Boolean(b.settings?.blockOriginalBundle));
-          const injectWebView =
-            (manualEnabled && Boolean(manual?.injectWebView)) ||
-            matchingBundles.some(b => Boolean(b.settings?.injectWebView));
-          const enableWebViewDebugging =
-            (manualEnabled && Boolean(manual?.enableWebViewDebugging)) ||
-            matchingBundles.some(b => Boolean(b.settings?.enableWebViewDebugging));
-          const hollowProcess =
-            (manualEnabled && Boolean(manual?.hollowProcess)) ||
-            matchingBundles.some(b => Boolean(b.settings?.hollowProcess));
-          const webViewUrl =
-            (manualEnabled && manual?.webViewUrl?.trim()) ||
-            matchingBundles.find(b => b.settings?.webViewUrl?.trim())?.settings?.webViewUrl ||
-            '';
-
-          const bundleOptions: Record<string, Record<string, any>> = {};
-          for (const b of matchingBundles) {
-            if (b.optionValues && Object.keys(b.optionValues).length > 0) {
-              bundleOptions[b.id] = b.optionValues;
-            }
-          }
-
-          // Resolve Frida Gadget Ready Mode config
-          let resolvedFridaGadget: any = null;
-          if (manualEnabled && manual?.fridaGadget?.enabled) {
-            const fg = manual.fridaGadget;
-            const fgLib =
-              currentLibraries.find(l => l.id === fg.libraryId) ||
-              currentLibraries.find(
-                l =>
-                  l.name.toLowerCase().includes('frida') ||
-                  l.fileName.toLowerCase().includes('frida') ||
-                  l.name.toLowerCase().includes('gadget'),
-              );
-            if (fgLib) {
-              resolvedFridaGadget = {
-                enabled: true,
-                libraryId: fgLib.id,
-                name: fgLib.name,
-                fileName: fgLib.fileName,
-                abi: fgLib.abi || 'any',
-                sourcePath: fgLib.sourcePath || '',
-                mode: fg.mode || 'listen',
-                address: (fg.address || '127.0.0.1').trim() || '127.0.0.1',
-                port: Number(fg.port) > 0 && Number(fg.port) <= 65535 ? Number(fg.port) : 27042,
-                scriptCode: fg.scriptCode || '',
-                loadStage: fg.loadStage || 'early',
-              };
-            }
-          }
-
-          resolvedConfigs.push({
-            id: manual?.id || `bundle-pkg-${canonicalPkg}`,
-            targetPackage: canonicalPkg,
-            enabled,
-            preScript: preParts.join('\n\n'),
-            postScript: postParts.join('\n\n'),
-            preScriptEnabled: preParts.length > 0,
-            postScriptEnabled: postParts.length > 0,
-            blockOriginalBundle,
-            injectWebView,
-            enableWebViewDebugging,
-            webViewUrl,
-            hollowProcess,
-            dynamicLibrariesEnabled: combinedLibs.length > 0 || Boolean(resolvedFridaGadget?.enabled),
-            dynamicLibraries: combinedLibs,
-            bundleOptions,
-            fridaGadget: resolvedFridaGadget,
-          });
-        }
-
-        const metadataEntry = {
-          id: '__metadata__', targetPackage: '__xhermes_metadata__', enabled: false,
-          preScript: JSON.stringify(currentScripts), postScript: JSON.stringify(currentConfigs),
-          preScriptEnabled: false, postScriptEnabled: false, blockOriginalBundle: false,
-          injectWebView: false, enableWebViewDebugging: false,
-          webViewUrl: JSON.stringify({
-            remote: currentRemote,
-            libraries: currentLibraries,
-            bundles: currentBundles,
-            uiPrefs: {
-              themeMode: themeModeRef.current,
-              navLayout: navLayoutRef.current,
-            },
-          }),
-        };
-        await XHermesModule.saveConfigs(JSON.stringify([...resolvedConfigs, metadataEntry]));
+        const payload = buildNativeConfigsPayload({
+          configs: currentConfigs,
+          scripts: currentScripts,
+          remote: currentRemote,
+          libraries: currentLibraries,
+          bundles: currentBundles,
+          uiPrefs: {
+            themeMode: themeModeRef.current,
+            navLayout: navLayoutRef.current,
+            language: languageModeRef.current,
+          },
+        });
+        await XHermesModule.saveConfigs(JSON.stringify(payload));
         await checkModuleActive();
         await fetchHookedPackages();
         if (!fromRemote) {
@@ -1253,11 +857,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
           xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
           xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
-          showToast('Değişiklikler kaydedildi');
+          showToast(t('toast.saved'));
         }
       }
     } catch (e) {
-      showNotice('Hata', 'Değişiklikler kaydedilemedi.', 'danger');
+      showNotice(t('common.error'), 'Değişiklikler kaydedilemedi.', 'danger');
     }
   };
 
@@ -1416,47 +1020,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       : [...currentIds, libId];
     updateConfigField('dynamicLibraryIds', nextIds);
   };
-
-  const parsePairingPayload = useCallback((raw: string): { serverUrl: string; token?: string } | null => {
-    const trimmed = (raw || '').trim();
-    if (!trimmed) return null;
-
-    // 1. Deep-link URI: xhermes://pair?url=...&token=...
-    if (trimmed.toLowerCase().startsWith('xhermes://')) {
-      const qIdx = trimmed.indexOf('?');
-      if (qIdx === -1) return null;
-      const query = trimmed.slice(qIdx + 1);
-      const params: Record<string, string> = {};
-      for (const pair of query.split('&')) {
-        const eq = pair.indexOf('=');
-        if (eq > 0) {
-          const k = decodeURIComponent(pair.slice(0, eq)).trim();
-          const v = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')).trim();
-          params[k] = v;
-        }
-      }
-      if (!params.url) return null;
-      return { serverUrl: params.url, token: params.token || undefined };
-    }
-
-    // 2. JSON payload: {"url":"wss://...","token":"..."}
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        const obj = JSON.parse(trimmed);
-        const url = typeof obj.url === 'string' ? obj.url.trim() : typeof obj.serverUrl === 'string' ? obj.serverUrl.trim() : '';
-        if (url) {
-          return { serverUrl: url, token: typeof obj.token === 'string' ? obj.token.trim() : undefined };
-        }
-      } catch {}
-    }
-
-    // 3. Direct ws:// or wss:// URL
-    if (/^(wss?|https?):\/\//i.test(trimmed)) {
-      const normalized = trimmed.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
-      return { serverUrl: normalized };
-    }
-    return null;
-  }, []);
 
   const applyPairingPayload = useCallback((raw: string, silentInvalid = false): boolean => {
     const parsed = parsePairingPayload(raw);
@@ -1685,14 +1248,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     currentTab === 'home'
       ? 'XHermes'
       : currentTab === 'apps'
-        ? 'Uygulamalar'
+        ? t('nav.apps')
         : currentTab === 'modules'
-          ? 'Modüller'
+          ? t('nav.modules')
           : currentTab === 'scripts'
-            ? 'Scriptler'
+            ? t('nav.scripts')
             : currentTab === 'logs'
-              ? 'Canlı Loglar'
-              : 'Ayarlar';
+              ? t('nav.logs')
+              : t('nav.settings');
 
   // ── Render ──────────────────────────────────────────────────────────────────
   if (loading && configs.length === 0) {
@@ -1700,161 +1263,79 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       <View style={s.loadingWrap}>
         <StatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={C.bg} />
         <ActivityIndicator size="large" color={C.primary} />
-        <Text style={s.loadingText}>Yükleniyor…</Text>
+        <Text style={s.loadingText}>{t('common.loading')}</Text>
       </View>
     );
   }
 
-  const navTabs: { key: NavTabKey; label: string; shortLabel: string }[] = [
-    { key: 'home', label: 'Ana Sayfa', shortLabel: 'Ana' },
-    { key: 'apps', label: 'Uygulamalar', shortLabel: 'Uyg.' },
-    { key: 'modules', label: 'Modüller', shortLabel: 'Modül' },
-    { key: 'scripts', label: 'Scriptler', shortLabel: 'Kod' },
-    { key: 'logs', label: 'Loglar', shortLabel: 'Log' },
-    { key: 'settings', label: 'Ayarlar', shortLabel: 'Ayar' },
-  ];
-
   return (
+    <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
     <ThemeCtx.Provider value={{ C, s }}>
-    <SafeAreaView style={s.root}>
-      <StatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={C.bg} />
+    <AppShell
+      themeMode={themeMode}
+      navLayout={navLayout}
+      uiOffset={uiOffset}
+      currentTab={currentTab}
+      onSelectTab={tab => {
+        setCurrentTab(tab);
+        if (tab === 'logs') hydrateRecentLogs();
+      }}
+      topBarTitle={topBarTitle}
+      appVersion={appVersion}
+      isActive={isActive}
+      daemonRunning={daemonRunning}
+      remoteState={remoteState}
+      updateCheck={updateCheck}
+      updateBannerDismissed={updateBannerDismissed}
+      onDismissUpdateBanner={() => setUpdateBannerDismissed(true)}
+      toastMessage={toastMessage}
+      toastOpacity={toastOpacity}
+      modals={
+        <>
+          <BundleDetailModal
+            bundle={selectedBundleDetail}
+            shizukuReady={shizukuReady}
+            onClose={() => setSelectedBundleDetail(null)}
+            onToggleEnabled={(bundle, enabled) => {
+              handleToggleBundle(bundle.id, enabled);
+              setSelectedBundleDetail({ ...bundle, enabled });
+            }}
+            onUpdateOptions={(bundle, nextValues) => {
+              handleUpdateBundleOptions(bundle.id, nextValues);
+              setSelectedBundleDetail({ ...bundle, optionValues: nextValues });
+            }}
+            onRestartPackage={handleRestartPackage}
+            onDeleteBundle={handleDeleteBundle}
+            onInspectLibrarySymbols={lib => {
+              returnBundleDetailRef.current = selectedBundleDetail;
+              setSelectedBundleDetail(null);
+              handleInspectLibrarySymbols(lib);
+            }}
+          />
 
-      {/* ── Toast ──────────────────────────────────────────────────────── */}
-      <Animated.View style={[s.toast, { opacity: toastOpacity }]} pointerEvents="none">
-        <Text style={s.toastText}>{toastMessage}</Text>
-      </Animated.View>
+          <SymbolsModal
+            lib={symbolsModalLib}
+            loading={symbolsLoading}
+            data={symbolsData}
+            error={symbolsError}
+            search={symbolsSearch}
+            onChangeSearch={setSymbolsSearch}
+            onClose={() => {
+              setSymbolsModalLib(null);
+              if (returnBundleDetailRef.current) {
+                setSelectedBundleDetail(returnBundleDetailRef.current);
+                returnBundleDetailRef.current = null;
+              }
+            }}
+          />
 
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
-        <View style={{ flex: 1, flexDirection: navLayout === 'sidebar' ? 'row' : 'column' }}>
-
-        {/* ── Sidebar Navigation Rail (when navLayout === 'sidebar') ─── */}
-        {navLayout === 'sidebar' && (
-          <View style={[s.sidebarRail, { paddingTop: Math.max(14, (Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 8) + 8 + uiOffset) }]}>
-            {navTabs.map(tab => {
-              const active = currentTab === tab.key;
-              return (
-                <TouchableOpacity
-                  key={tab.key}
-                  style={s.sidebarItem}
-                  onPress={() => {
-                    setCurrentTab(tab.key);
-                    if (tab.key === 'logs') hydrateRecentLogs();
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <View style={[s.sidebarIndicator, active && s.navIndicatorActive]}>
-                    <NavIcon
-                      name={tab.key}
-                      active={active}
-                      color={active ? C.onPrimaryContainer : C.onSurfaceVar}
-                      bgColor={C.surfaceContainer}
-                    />
-                  </View>
-                  <Text
-                    style={[s.navLabel, { fontSize: 10 }, active && s.navLabelActive]}
-                    numberOfLines={1}
-                    allowFontScaling={false}
-                  >
-                    {tab.shortLabel}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        )}
-
-        {/* ── Content ────────────────────────────────────────────────── */}
-        <View style={{ flex: 1 }}>
-          {/* ── MD3 Top App Bar ──────────────────────────────────────── */}
-          <View style={[s.topBar, { paddingTop: Math.max(12, (Platform.OS === 'android' ? (StatusBar.currentHeight || 0) : 8) + 8 + uiOffset) }]}>
-            <View style={s.topBarLeft}>
-              <Text style={s.topBarTitle} numberOfLines={1}>{topBarTitle}</Text>
-              {currentTab === 'home' && (
-                <View style={s.versionChip}>
-                  <Text style={s.versionChipText}>v{appVersion.versionName}</Text>
-                </View>
-              )}
-            </View>
-            <View style={s.topBarRight}>
-              {daemonRunning && (
-                <TouchableOpacity
-                  style={[s.topRemotePill, { backgroundColor: C.tertiaryContainer }]}
-                  onPress={() => setCurrentTab('settings')}
-                  activeOpacity={0.7}>
-                  <View style={[s.topDot, { backgroundColor: C.tertiary }]} />
-                  <Text style={[s.topRemoteText, { color: C.tertiary }]}>BG</Text>
-                </TouchableOpacity>
-              )}
-              {remoteState === 'connected' && (
-                <TouchableOpacity
-                  style={s.topRemotePill}
-                  onPress={() => setCurrentTab('settings')}
-                  activeOpacity={0.7}>
-                  <View style={[s.topDot, { backgroundColor: C.primary }]} />
-                  <Text style={s.topRemoteText}>WS</Text>
-                </TouchableOpacity>
-              )}
-              <View style={[s.topStatusPill, { backgroundColor: isActive ? C.successContainer : C.errorContainer }]}>
-                <View style={[s.topDot, { backgroundColor: isActive ? C.success : C.error }]} />
-                <Text style={[s.topStatusText, { color: isActive ? C.success : C.error }]}>
-                  {isActive ? 'Aktif' : 'Pasif'}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-
-          {/* ── Subtle Auto-Update Notification Banner ───────────────── */}
-          {updateCheck.hasUpdate && updateCheck.latestVersion && !updateBannerDismissed && (
-            <View
-              style={{
-                marginHorizontal: 14,
-                marginTop: 8,
-                marginBottom: 2,
-                paddingHorizontal: 12,
-                paddingVertical: 9,
-                borderRadius: 14,
-                backgroundColor: C.primaryContainer,
-                borderWidth: 1,
-                borderColor: C.primary,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-              }}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.onPrimaryContainer }}>
-                  Yeni XHermes sürümü hazır: v{updateCheck.latestVersion}
-                </Text>
-                <Text style={{ fontSize: 11, color: C.onSurfaceVar, marginTop: 1 }}>
-                  Mevcut: v{appVersion.versionName}
-                </Text>
-              </View>
-              {updateCheck.releaseUrl && (
-                <TouchableOpacity
-                  onPress={() => Linking.openURL(updateCheck.releaseUrl!)}
-                  activeOpacity={0.8}
-                  style={{
-                    paddingHorizontal: 11,
-                    paddingVertical: 6,
-                    borderRadius: 10,
-                    backgroundColor: C.primary,
-                  }}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: C.onPrimary }}>İndir ↗</Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                onPress={() => setUpdateBannerDismissed(true)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                style={{ paddingHorizontal: 4 }}
-              >
-                <Text style={{ fontSize: 14, fontWeight: '700', color: C.onPrimaryContainer }}>✕</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
+          <ConfirmDialog
+            dialog={confirmDialog}
+            onClose={() => setConfirmDialog(null)}
+          />
+        </>
+      }
+    >
           {currentTab === 'home' && (
             <HomeScreen
               isActive={isActive}
@@ -1987,6 +1468,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 xhmpClientRef.current?.connect(next);
               }}
               onScanQrPair={handleScanQrPair}
+              languageMode={languageMode}
+              onChangeLanguageMode={updateLanguageMode}
               themeMode={themeMode}
               onChangeThemeMode={updateThemeMode}
               navLayout={navLayout}
@@ -2004,93 +1487,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               onResetAllData={resetAllData}
             />
           )}
-        </View>
-
-        {/* ── Floating Rounded Navigation Bar (when navLayout === 'floating') ── */}
-        {navLayout === 'floating' && (
-          <View style={s.floatingNavWrap}>
-            <View style={s.floatingNav}>
-              {navTabs.map(tab => {
-                const active = currentTab === tab.key;
-                return (
-                  <TouchableOpacity
-                    key={tab.key}
-                    style={s.navItem}
-                    onPress={() => {
-                      setCurrentTab(tab.key);
-                      if (tab.key === 'logs') hydrateRecentLogs();
-                    }}
-                    activeOpacity={0.75}
-                  >
-                    <View style={[s.navIndicator, active && s.navIndicatorActive]}>
-                      <NavIcon
-                        name={tab.key}
-                        active={active}
-                        color={active ? C.onPrimaryContainer : C.onSurfaceVar}
-                        bgColor={C.surfaceContainer}
-                      />
-                    </View>
-                    <Text
-                      style={[s.navLabel, active && s.navLabelActive]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.78}
-                      allowFontScaling={false}
-                    >
-                      {tab.shortLabel}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-        )}
-
-        </View>
-      </KeyboardAvoidingView>
-
-      <BundleDetailModal
-        bundle={selectedBundleDetail}
-        shizukuReady={shizukuReady}
-        onClose={() => setSelectedBundleDetail(null)}
-        onToggleEnabled={(bundle, enabled) => {
-          handleToggleBundle(bundle.id, enabled);
-          setSelectedBundleDetail({ ...bundle, enabled });
-        }}
-        onUpdateOptions={(bundle, nextValues) => {
-          handleUpdateBundleOptions(bundle.id, nextValues);
-          setSelectedBundleDetail({ ...bundle, optionValues: nextValues });
-        }}
-        onRestartPackage={handleRestartPackage}
-        onDeleteBundle={handleDeleteBundle}
-        onInspectLibrarySymbols={lib => {
-          returnBundleDetailRef.current = selectedBundleDetail;
-          setSelectedBundleDetail(null);
-          handleInspectLibrarySymbols(lib);
-        }}
-      />
-
-      <SymbolsModal
-        lib={symbolsModalLib}
-        loading={symbolsLoading}
-        data={symbolsData}
-        error={symbolsError}
-        search={symbolsSearch}
-        onChangeSearch={setSymbolsSearch}
-        onClose={() => {
-          setSymbolsModalLib(null);
-          if (returnBundleDetailRef.current) {
-            setSelectedBundleDetail(returnBundleDetailRef.current);
-            returnBundleDetailRef.current = null;
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        dialog={confirmDialog}
-        onClose={() => setConfirmDialog(null)}
-      />
-    </SafeAreaView>
+    </AppShell>
     </ThemeCtx.Provider>
+    </I18nProvider>
   );
 }

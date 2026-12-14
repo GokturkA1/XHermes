@@ -1,6 +1,7 @@
 import React, { useContext } from 'react';
 import { Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Pill, SettingRow } from '../components/UiPrimitives';
+import { LanguageMode, useI18n } from '../i18n';
 import { NavLayoutMode, ThemeCtx, ThemeMode } from '../theme/theme';
 import {
   AppVersionInfo,
@@ -19,6 +20,8 @@ interface SettingsScreenProps {
   onUpdateRemoteSetting: (field: keyof RemoteSettings, value: any) => void;
   onConnectRemoteNow: () => void;
   onScanQrPair: () => void;
+  languageMode: LanguageMode;
+  onChangeLanguageMode: (mode: LanguageMode) => void;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   navLayout: NavLayoutMode;
@@ -45,6 +48,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onUpdateRemoteSetting,
   onConnectRemoteNow,
   onScanQrPair,
+  languageMode,
+  onChangeLanguageMode,
   themeMode,
   onChangeThemeMode,
   navLayout,
@@ -62,27 +67,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onResetAllData,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       {/* Accessibility offset */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Ekran Konumu Ayarla</Text>
-        <Text style={s.cardDesc}>Dokunmatik ölü bölgeler varsa arayüzü kaydırın.</Text>
+        <Text style={s.cardTitle}>{t('settings.screenOffsetTitle')}</Text>
+        <Text style={s.cardDesc}>{t('settings.screenOffsetDesc')}</Text>
         <View style={s.offsetRow}>
           <TouchableOpacity style={s.offsetBtn} onPress={() => onChangeUiOffset(prev => Math.max(0, prev - 30))}>
-            <Text style={s.offsetBtnText}>↑ Yukarı</Text>
+            <Text style={s.offsetBtnText}>{t('settings.offsetUp')}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={[s.offsetBtn, { backgroundColor: C.surfaceBright }]} onPress={() => onChangeUiOffset(() => 0)}>
-            <Text style={s.offsetBtnText}>Sıfırla</Text>
+            <Text style={s.offsetBtnText}>{t('common.reset')}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={s.offsetBtn} onPress={() => onChangeUiOffset(prev => Math.min(300, prev + 30))}>
-            <Text style={s.offsetBtnText}>↓ Aşağı</Text>
+            <Text style={s.offsetBtnText}>{t('settings.offsetDown')}</Text>
           </TouchableOpacity>
         </View>
         {uiOffset > 0 && (
           <Text style={[s.hintText, { textAlign: 'center', marginTop: 10, color: C.primary }]}>
-            Ofset: {uiOffset}px
+            {t('settings.offsetValue', { px: uiOffset })}
           </Text>
         )}
       </View>
@@ -90,7 +96,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       {/* Remote Server (XHMP v1) */}
       <View style={s.card}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <Text style={[s.cardTitle, { marginBottom: 0 }]}>Uzak Bağlantı</Text>
+          <Text style={[s.cardTitle, { marginBottom: 0 }]}>{t('settings.remoteTitle')}</Text>
           <View
             style={[
               s.metaChip,
@@ -122,25 +128,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ]}
             >
               {remoteState === 'connected'
-                ? '● Bağlı'
+                ? t('status.connected')
                 : remoteState === 'connecting'
-                  ? '● Bağlanıyor…'
+                  ? t('status.connecting')
                   : remoteState === 'error'
-                    ? '● Hata'
-                    : '○ Bağlı Değil'}
+                    ? t('status.error')
+                    : t('status.disconnected')}
             </Text>
           </View>
         </View>
-        <Text style={s.cardDesc}>
-          XHermes-Remote-Server ve XHermes-VSCode uzantısı ile çift yönlü betik ve ayar senkronizasyonu.
-        </Text>
+        <Text style={s.cardDesc}>{t('settings.remoteDesc')}</Text>
         <SettingRow
-          title="Uzak Bağlantıyı Etkinleştir"
-          description="Sunucuya otomatik WebSocket bağlantısı kur"
+          title={t('settings.remoteEnable')}
+          description={t('settings.remoteEnableDesc')}
           value={remoteSettings.enabled}
           onToggle={val => onUpdateRemoteSetting('enabled', val)}
         />
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Sunucu Adresi (WS / WSS)</Text>
+        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.serverUrl')}</Text>
         <TextInput
           style={s.input}
           placeholder="ws://192.168.1.100:8787"
@@ -150,10 +154,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Erişim Tokenı</Text>
+        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.authToken')}</Text>
         <TextInput
           style={s.input}
-          placeholder="Sunucu konsolundaki XHERMES_TOKEN"
+          placeholder={t('settings.authTokenPlaceholder')}
           placeholderTextColor={C.outline}
           value={remoteSettings.token}
           onChangeText={val => onUpdateRemoteSetting('token', val)}
@@ -161,7 +165,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           autoCorrect={false}
           secureTextEntry
         />
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>Cihaz Adı</Text>
+        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.deviceName')}</Text>
         <TextInput
           style={s.input}
           placeholder="Android Device"
@@ -170,58 +174,75 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           onChangeText={val => onUpdateRemoteSetting('deviceName', val)}
         />
         {remoteError && (
-          <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>Hata: {remoteError}</Text>
+          <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>
+            {t('common.error')}: {remoteError}
+          </Text>
         )}
         <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-          <TouchableOpacity
-            style={[s.btnPrimary, { flex: 1 }]}
-            onPress={onConnectRemoteNow}
-          >
+          <TouchableOpacity style={[s.btnPrimary, { flex: 1 }]} onPress={onConnectRemoteNow}>
             <Text style={s.btnPrimaryText}>
-              {remoteState === 'connected' ? 'Bağlantıyı Yenile' : 'Şimdi Bağlan / Test Et'}
+              {remoteState === 'connected' ? t('settings.connectReconnect') : t('settings.connectNow')}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[s.refreshBtn, { paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center' }]}
             onPress={onScanQrPair}
           >
-            <Text style={s.refreshBtnText}>QR Tara</Text>
+            <Text style={s.refreshBtnText}>{t('settings.scanQr')}</Text>
           </TouchableOpacity>
         </View>
-        <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
+        <Text style={[s.hintText, { marginTop: 8 }]}>
+          {t('settings.deviceId', { id: remoteSettings.deviceId })}
+        </Text>
       </View>
 
-      {/* Appearance & Style */}
+      {/* Appearance & Language */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Görünüm & Stil</Text>
-        <Text style={s.miniLabel}>Tema</Text>
+        <Text style={s.cardTitle}>{t('settings.appearanceTitle')}</Text>
+        <Text style={s.miniLabel}>{t('settings.language')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 }}>
-          <Pill label="Koyu Tema" selected={themeMode === 'dark'} onPress={() => onChangeThemeMode('dark')} />
-          <Pill label="Açık Tema" selected={themeMode === 'light'} onPress={() => onChangeThemeMode('light')} />
+          <Pill
+            label={t('settings.langSystem')}
+            selected={languageMode === 'system'}
+            onPress={() => onChangeLanguageMode('system')}
+          />
+          <Pill
+            label={t('settings.langEn')}
+            selected={languageMode === 'en'}
+            onPress={() => onChangeLanguageMode('en')}
+          />
+          <Pill
+            label={t('settings.langTr')}
+            selected={languageMode === 'tr'}
+            onPress={() => onChangeLanguageMode('tr')}
+          />
         </View>
-        <Text style={s.miniLabel}>Navigasyon Stili</Text>
+        <Text style={s.miniLabel}>{t('settings.theme')}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 10 }}>
+          <Pill label={t('settings.themeDark')} selected={themeMode === 'dark'} onPress={() => onChangeThemeMode('dark')} />
+          <Pill label={t('settings.themeLight')} selected={themeMode === 'light'} onPress={() => onChangeThemeMode('light')} />
+        </View>
+        <Text style={s.miniLabel}>{t('settings.navStyle')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-          <Pill label="Yüzen Alt Çubuk" selected={navLayout === 'floating'} onPress={() => onChangeNavLayout('floating')} />
-          <Pill label="Kenar Çubuğu (Sidebar)" selected={navLayout === 'sidebar'} onPress={() => onChangeNavLayout('sidebar')} />
+          <Pill label={t('settings.navFloating')} selected={navLayout === 'floating'} onPress={() => onChangeNavLayout('floating')} />
+          <Pill label={t('settings.navSidebar')} selected={navLayout === 'sidebar'} onPress={() => onChangeNavLayout('sidebar')} />
         </View>
       </View>
 
       {/* Background Daemon */}
       <View style={s.card}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={s.cardTitle}>Arkaplan Daemon Servisi</Text>
+          <Text style={s.cardTitle}>{t('settings.daemonTitle')}</Text>
           <View style={[s.metaChip, { backgroundColor: daemonRunning ? C.successContainer : C.surfaceHigh }]}>
             <Text style={[s.metaChipText, { color: daemonRunning ? C.success : C.outline }]}>
-              {daemonRunning ? '● Çalışıyor' : '○ Kapalı'}
+              {daemonRunning ? t('status.running') : t('status.stopped')}
             </Text>
           </View>
         </View>
-        <Text style={s.cardDesc}>
-          Başka bir uygulamaya geçtiğinizde veya ekran kapandığında uzak sunucu bağlantısını ve canlı logcat toplama akışını canlı tutar.
-        </Text>
+        <Text style={s.cardDesc}>{t('settings.daemonDesc')}</Text>
         <SettingRow
-          title="Arkaplan Daemon'u Etkinleştir"
-          description="Kalıcı düşük öncelikli bildirimle süreci uyanık tutar"
+          title={t('settings.daemonEnable')}
+          description={t('settings.daemonEnableDesc')}
           value={daemonRunning}
           onToggle={onToggleDaemon}
         />
@@ -229,37 +250,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* Backup & Restore */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Yedekleme & Geri Yükleme</Text>
-        <Text style={s.cardDesc}>
-          Tüm hedef uygulama yapılandırmalarını ve özel betikleri tek bir JSON dosyası olarak dışa aktarın veya geri yükleyin.
-        </Text>
+        <Text style={s.cardTitle}>{t('settings.backupTitle')}</Text>
+        <Text style={s.cardDesc}>{t('settings.backupDesc')}</Text>
         <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
           <TouchableOpacity style={[s.btnPrimary, { flex: 1 }]} onPress={onExportBackup}>
-            <Text style={s.btnPrimaryText}>Yedeği Dışa Aktar</Text>
+            <Text style={s.btnPrimaryText}>{t('settings.exportBackup')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
             onPress={onImportBackup}
           >
-            <Text style={s.refreshBtnText}>JSON Geri Yükle</Text>
+            <Text style={s.refreshBtnText}>{t('settings.importBackup')}</Text>
           </TouchableOpacity>
         </View>
       </View>
 
       {/* Update Checker */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Güncelleme Kontrolü</Text>
+        <Text style={s.cardTitle}>{t('settings.updateTitle')}</Text>
         <Text style={s.cardDesc}>
-          Mevcut sürüm: v{appVersion.versionName} (build {appVersion.versionCode})
+          {t('settings.currentVersion', { version: appVersion.versionName, code: appVersion.versionCode })}
         </Text>
         {updateCheck.error && (
-          <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>Hata: {updateCheck.error}</Text>
+          <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>
+            {t('common.error')}: {updateCheck.error}
+          </Text>
         )}
         {updateCheck.latestVersion && !updateCheck.error && (
           <Text style={[s.hintText, { color: updateCheck.hasUpdate ? C.warning : C.success, marginBottom: 8 }]}>
             {updateCheck.hasUpdate
-              ? `Yeni sürüm mevcut: v${updateCheck.latestVersion}`
-              : `En güncel sürümü kullanıyorsunuz (v${updateCheck.latestVersion}).`}
+              ? t('settings.newVersionAvailable', { version: updateCheck.latestVersion })
+              : t('settings.upToDate', { version: updateCheck.latestVersion })}
           </Text>
         )}
         <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -269,7 +290,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             onPress={onCheckForUpdates}
           >
             <Text style={s.btnPrimaryText}>
-              {updateCheck.checking ? 'Kontrol ediliyor…' : 'Güncellemeleri Kontrol Et'}
+              {updateCheck.checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
             </Text>
           </TouchableOpacity>
           {updateCheck.hasUpdate && updateCheck.releaseUrl && (
@@ -285,27 +306,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* About */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Hakkında</Text>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>{appVersion.versionName} (build {appVersion.versionCode})</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Geliştirici</Text><Text style={s.aboutValue}>GokturkA</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Cihaz ABI</Text><Text style={s.aboutValue}>{deviceAbi}</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 102)'}</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Algılama Yöntemi</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? 'Vector Self-Scope (Birincil)' : moduleStatus.method}</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Protokol</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
+        <Text style={s.cardTitle}>{t('settings.aboutTitle')}</Text>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutVersion')}</Text><Text style={s.aboutValue}>{appVersion.versionName} (build {appVersion.versionCode})</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDeveloper')}</Text><Text style={s.aboutValue}>GokturkA</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutAbi')}</Text><Text style={s.aboutValue}>{deviceAbi}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutFramework')}</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 102)'}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDetection')}</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? t('settings.aboutSelfScopePrimary') : moduleStatus.method}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutProtocol')}</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
         <View style={[s.aboutRow, { borderBottomWidth: 0, paddingBottom: 2 }]}>
-          <Text style={s.aboutLabel}>Modül Durumu</Text>
-          <Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? 'Aktif' : 'Pasif'}</Text>
+          <Text style={s.aboutLabel}>{t('settings.aboutModuleStatus')}</Text>
+          <Text style={[s.aboutValue, { color: isActive ? C.success : C.error }]}>{isActive ? t('status.active') : t('status.inactive')}</Text>
         </View>
       </View>
 
       {/* Danger zone */}
       <View style={[s.card, { borderColor: C.errorContainer }]}>
-        <Text style={[s.cardTitle, { color: C.error }]}>Tehlikeli Bölge</Text>
-        <Text style={s.cardDesc}>
-          Bu işlem tüm uygulama yapılandırmalarını ve özel scriptleri kalıcı olarak siler.
-        </Text>
+        <Text style={[s.cardTitle, { color: C.error }]}>{t('settings.dangerTitle')}</Text>
+        <Text style={s.cardDesc}>{t('settings.dangerDesc')}</Text>
         <TouchableOpacity style={s.btnDanger} onPress={onResetAllData}>
-          <Text style={s.btnDangerText}>Tüm Verileri Sıfırla</Text>
+          <Text style={s.btnDangerText}>{t('settings.resetAllData')}</Text>
         </TouchableOpacity>
       </View>
     </ScrollView>

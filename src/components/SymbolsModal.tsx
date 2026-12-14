@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { DynamicLibrary, LibrarySymbolsData } from '../types/xhermes';
 
@@ -31,6 +32,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
   onClose,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   const q = search.trim().toLowerCase();
   const fns = data ? data.functions.filter(n => !q || n.toLowerCase().includes(q)) : [];
@@ -56,7 +58,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
               <Text style={{ color: C.primary, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-                {lib?.name} — Export Semboller
+                {lib?.name} — {t('symbols.title')}
               </Text>
               {data && (
                 <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 2 }}>
@@ -68,13 +70,13 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
               onPress={onClose}
               style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surfaceHigh, flexShrink: 0 }}
             >
-              <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 12 }}>Kapat</Text>
+              <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 12 }}>{t('common.close')}</Text>
             </TouchableOpacity>
           </View>
 
           <TextInput
             style={[s.input, { marginBottom: 10 }]}
-            placeholder="Sembol ara (örn: sum, JNI_OnLoad)..."
+            placeholder={t('symbols.searchPlaceholder')}
             placeholderTextColor={C.outline}
             value={search}
             onChangeText={onChangeSearch}
@@ -85,7 +87,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
           {loading && (
             <View style={{ paddingVertical: 28, alignItems: 'center' }}>
               <ActivityIndicator color={C.primary} />
-              <Text style={{ color: C.onSurfaceVar, marginTop: 8, fontSize: 12 }}>ELF .dynsym okunuyor...</Text>
+              <Text style={{ color: C.onSurfaceVar, marginTop: 8, fontSize: 12 }}>{t('symbols.loading')}</Text>
             </View>
           )}
 
@@ -96,7 +98,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
           {data && !loading && (
             <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator>
               {fns.length === 0 && objs.length === 0 ? (
-                <Text style={{ color: C.outline, fontSize: 12, paddingVertical: 12 }}>Eşleşen sembol bulunamadı.</Text>
+                <Text style={{ color: C.outline, fontSize: 12, paddingVertical: 12 }}>{t('symbols.empty')}</Text>
               ) : (
                 <View style={{ gap: 6 }}>
                   {fns.length > 0 && (

@@ -1,5 +1,6 @@
 import React, { useContext } from 'react';
 import { Modal, Text, TouchableOpacity, View } from 'react-native';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 
 export type DialogTone = 'danger' | 'primary' | 'warning' | 'success';
@@ -25,6 +26,7 @@ interface ConfirmDialogProps {
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose }) => {
   const { C } = useContext(ThemeCtx);
+  const { t } = useI18n();
   if (!dialog || !dialog.visible) return null;
 
   const tone: DialogTone = dialog.tone || (dialog.destructive === false ? 'primary' : 'danger');
@@ -145,7 +147,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
                 }}
               >
                 <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.onSurface }}>
-                  {dialog.cancelLabel || 'Vazgeç'}
+                  {dialog.cancelLabel || t('common.cancel')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -164,7 +166,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
               }}
             >
               <Text style={{ fontSize: 13.5, fontWeight: '800', color: confirmFg }}>
-                {dialog.confirmLabel || (dialog.singleAction ? 'Tamam' : 'Kaldır')}
+                {dialog.confirmLabel || (dialog.singleAction ? t('common.ok') : t('common.delete'))}
               </Text>
             </TouchableOpacity>
           </View>
