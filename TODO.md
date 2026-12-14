@@ -51,6 +51,9 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~**Sabit Release Keystore İmzası**: GitHub Actions Release APK'larının `debug.keystore` yerine GitHub Secrets üzerinden sabit bir release keystore ile imzalanması (veri kaybetmeden üzerine güncelleme için).~~ *(Tamamlandı — v1.7.0)*
 - ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden açılışta otomatik sessiz sürüm kontrolü + üst bildirim çubuğu ve manuel kontrol.~~ *(Tamamlandı — v1.4.0 / v1.8.0)*
 
+### 9. 🧩 LibXposed API 102 Güncellemesi
+- `io.github.libxposed:api` bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion` / `targetApiVersion`) ve `ModuleEntry.kt` kanca/servis entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.
+
 ---
 
 ## ✅ Tamamlanan Temel Kilometre Taşları
@@ -67,7 +70,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ## ⚡ EKSTREM DÜZEY DENEYSEL MODÜLLER
 
-### 9. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
+### 10. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
 - **Metro Debugger Unlocking**:
   - Release derlenmiş (production) React Native uygulamalarında kapatılmış olan C++ Hermes Debugger / Inspector yeteneklerini açma.
   - `libhermestooling.so` veya özel derlenmiş Hermes runtime kütüphanesini hedef sürece yerleştirerek Chrome DevTools / Flipper / Metro hattını production uygulamada aktif hale getirme denemeleri.
