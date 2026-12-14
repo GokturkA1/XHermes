@@ -1,7 +1,6 @@
 ﻿import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   AppState,
   KeyboardAvoidingView,
@@ -18,7 +17,7 @@ import {
   View,
 } from 'react-native';
 import { BundleDetailModal } from './src/components/BundleDetailModal';
-import { ConfirmDialog, ConfirmDialogState } from './src/components/ConfirmDialog';
+import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/ConfirmDialog';
 import { NavIcon, NavTabKey } from './src/components/NavIcons';
 import { SymbolsModal } from './src/components/SymbolsModal';
 import { compareSemver, createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
@@ -118,6 +117,17 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   // Styled MD3 Confirm Dialog state
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+  const showNotice = useCallback((title: string, message: string, tone: DialogTone = 'warning', highlightTag?: string) => {
+    setConfirmDialog({
+      visible: true,
+      title,
+      message,
+      tone,
+      highlightTag,
+      singleAction: true,
+      confirmLabel: 'Tamam',
+    });
+  }, []);
 
   // Official Frida Gadget GitHub Releases state
   const [fridaReleases, setFridaReleases] = useState<FridaReleaseInfo[]>([]);
@@ -537,13 +547,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const handleRequestShizukuPermission = async () => {
     try {
       if (!XHermesModule?.requestShizukuPermission) {
-        Alert.alert('Hata', 'Shizuku desteği bu sürümde bulunamadı.');
+        showNotice('Hata', 'Shizuku desteği bu sürümde bulunamadı.', 'danger');
         return;
       }
       await XHermesModule.requestShizukuPermission();
       await refreshShizukuStatus();
     } catch (e: any) {
-      Alert.alert('Shizuku / Sui', e?.message || 'Shizuku izni istenemedi.');
+      showNotice('Shizuku / Sui', e?.message || 'Shizuku izni istenemedi.', 'warning');
     }
   };
 
@@ -585,7 +595,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         showToast('Arkaplan Daemon durduruldu');
       }
     } catch (e: any) {
-      Alert.alert('Daemon Hatası', e?.message || 'Arkaplan servisi değiştirilemedi.');
+      showNotice('Daemon Hatası', e?.message || 'Arkaplan servisi değiştirilemedi.', 'danger');
     }
   };
 
@@ -666,7 +676,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const handleRestartPackage = async (pkg: string) => {
     try {
       if (!XHermesModule?.restartPackage) {
-        Alert.alert('Hata', 'Yeniden başlatma bu sürümde desteklenmiyor.');
+        showNotice('Hata', 'Yeniden başlatma bu sürümde desteklenmiyor.', 'danger');
         return;
       }
       const raw = await XHermesModule.restartPackage(pkg);
@@ -674,10 +684,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       if (res.ok) {
         showToast(`${pkg} yeniden başlatıldı (${shizukuStatus.isSui ? 'Sui' : 'Shizuku'})`);
       } else {
-        Alert.alert('Uyarı', `${pkg} başlatılamadı.`);
+        showNotice('Uyarı', `${pkg} başlatılamadı.`, 'warning', pkg);
       }
     } catch (e: any) {
-      Alert.alert('Yeniden Başlatma Hatası', e?.message || 'Uygulama yeniden başlatılamadı.');
+      showNotice('Yeniden Başlatma Hatası', e?.message || 'Uygulama yeniden başlatılamadı.', 'danger');
     }
   };
 
@@ -693,7 +703,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         showToast('Canlı log akışı başlatıldı');
       }
     } catch (e: any) {
-      Alert.alert('Log Akışı Hatası', e?.message || 'Logcat başlatılamadı.');
+      showNotice('Log Akışı Hatası', e?.message || 'Logcat başlatılamadı.', 'danger');
     }
   };
 
@@ -735,13 +745,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const handleImportBackup = async () => {
     try {
       if (!XHermesModule?.pickBackupJson) {
-        Alert.alert('Hata', 'Dosya seçici bu sürümde desteklenmiyor.');
+        showNotice('Hata', 'Dosya seçici bu sürümde desteklenmiyor.', 'danger');
         return;
       }
       const raw = await XHermesModule.pickBackupJson();
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.configs) && !Array.isArray(parsed.scripts))) {
-        Alert.alert('Geçersiz Yedek', 'Seçilen dosya geçerli bir XHermes yedek JSON dosyası değil.');
+        showNotice('Geçersiz Yedek', 'Seçilen dosya geçerli bir XHermes yedek JSON dosyası değil.', 'warning');
         return;
       }
       const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as PackageConfig[]) : [];
@@ -774,7 +784,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       showToast(`Yedek geri yüklendi (${incomingConfigs.length} uyg., ${incomingScripts.length} script)`);
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
-      Alert.alert('Geri Yükleme Hatası', e?.message || 'Yedek dosyası okunamadı.');
+      showNotice('Geri Yükleme Hatası', e?.message || 'Yedek dosyası okunamadı.', 'danger');
     }
   };
 
@@ -847,7 +857,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         });
       setFridaReleases(parsed);
     } catch (e: any) {
-      Alert.alert('Frida Sürümleri Alınamadı', e?.message || 'GitHub bağlantısı başarısız.');
+      showNotice('Frida Sürümleri Alınamadı', e?.message || 'GitHub bağlantısı başarısız.', 'danger');
     } finally {
       setFridaReleasesLoading(false);
     }
@@ -910,7 +920,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       await saveStateToNative(nextConfigs, scriptsRef.current, remoteSettingsRef.current, false, nextLibs);
       showToast(`Frida Gadget v${version} indirildi ve bağlandı`);
     } catch (e: any) {
-      Alert.alert('Frida Gadget İndirme Hatası', e?.message || String(e));
+      showNotice('Frida Gadget İndirme Hatası', e?.message || String(e), 'danger');
     } finally {
       setFridaDownloadingVersion(null);
     }
@@ -1006,7 +1016,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
     } catch (e) {
       console.error(e);
-      Alert.alert('Hata', 'Ayarlar yüklenemedi.');
+      showNotice('Hata', 'Ayarlar yüklenemedi.', 'danger');
     } finally {
       setLoading(false);
     }
@@ -1246,14 +1256,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         }
       }
     } catch (e) {
-      Alert.alert('Hata', 'Değişiklikler kaydedilemedi.');
+      showNotice('Hata', 'Değişiklikler kaydedilemedi.', 'danger');
     }
   };
 
   const handlePickAndInstallBundle = async () => {
     try {
       if (!XHermesModule?.pickAndInstallBundle) {
-        Alert.alert('Hata', 'Paket yükleyici bu sürümde desteklenmiyor.');
+        showNotice('Hata', 'Paket yükleyici bu sürümde desteklenmiyor.', 'danger');
         return;
       }
       const resJson = await XHermesModule.pickAndInstallBundle();
@@ -1277,9 +1287,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       showToast(exists ? `Modül güncellendi: ${installed.name}` : `Modül kuruldu: ${installed.name}`);
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
-      Alert.alert(
+      showNotice(
         e?.code === 'INVALID_BUNDLE' ? 'Geçersiz Paket / Manifest' : 'Paket Yükleme Hatası',
         e?.message || 'Paket kurulamadı.',
+        'danger',
       );
     }
   };
@@ -1297,31 +1308,30 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleDeleteBundle = (bundle: InstalledBundle) => {
-    Alert.alert(
-      'Modülü Kaldır',
-      `'${bundle.name}' modülü ve içeriğindeki kütüphaneler kaldırılacak. Manuel ayarlarınız etkilenmez. Devam edilsin mi?`,
-      [
-        { text: 'İptal', style: 'cancel' },
-        {
-          text: 'Kaldır',
-          style: 'destructive',
-          onPress: async () => {
-            if (XHermesModule?.deleteBundleFiles) {
-              try { await XHermesModule.deleteBundleFiles(bundle.id); } catch {}
-            }
-            const filtered = bundles.filter(b => b.id !== bundle.id);
-            setBundles(filtered);
-            await saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, filtered);
-          },
-        },
-      ],
-    );
+    setConfirmDialog({
+      visible: true,
+      title: 'Modülü Kaldır',
+      subtitle: `${bundle.targetPackage} • v${bundle.version}`,
+      highlightTag: bundle.name,
+      message: 'Bu modül ve içeriğindeki gömülü kütüphaneler kaldırılacak. Manuel ayarlarınız etkilenmez. Devam etmek istiyor musunuz?',
+      confirmLabel: 'Modülü Kaldır',
+      cancelLabel: 'Vazgeç',
+      tone: 'danger',
+      onConfirm: async () => {
+        if (XHermesModule?.deleteBundleFiles) {
+          try { await XHermesModule.deleteBundleFiles(bundle.id); } catch {}
+        }
+        const filtered = bundlesRef.current.filter(b => b.id !== bundle.id);
+        setBundles(filtered);
+        await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, false, dynamicLibrariesRef.current, filtered);
+      },
+    });
   };
 
   const handlePickLibraryFile = async () => {
     try {
       if (!XHermesModule?.pickAndImportDynamicLibrary) {
-        Alert.alert('Hata', 'Native dosya seçici bu sürümde desteklenmiyor.');
+        showNotice('Hata', 'Native dosya seçici bu sürümde desteklenmiyor.', 'danger');
         return;
       }
       const resJson = await XHermesModule.pickAndImportDynamicLibrary(newLibName.trim());
@@ -1346,7 +1356,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       showToast(`'${newLib.name}' eklendi`);
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
-      Alert.alert('Dosya Seçim Hatası', e?.message || 'Kütüphane eklenemedi.');
+      showNotice('Dosya Seçim Hatası', e?.message || 'Kütüphane eklenemedi.', 'danger');
     }
   };
 
@@ -1370,27 +1380,31 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleDeleteLibrary = (id: string) => {
-    Alert.alert('Kütüphaneyi Sil', 'Bu .so kütüphanesi silinecek. Devam edilsin mi?', [
-      { text: 'İptal', style: 'cancel' },
-      {
-        text: 'Sil',
-        style: 'destructive',
-        onPress: async () => {
-          const target = dynamicLibraries.find(l => l.id === id);
-          if (target?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
-            try { await XHermesModule.deleteDynamicLibraryFile(target.fileName); } catch {}
-          }
-          const filtered = dynamicLibraries.filter(l => l.id !== id);
-          const updatedConfigs = configs.map(c => ({
-            ...c,
-            dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
-          }));
-          setDynamicLibraries(filtered);
-          setConfigs(updatedConfigs);
-          await saveStateToNative(updatedConfigs, scripts, remoteSettings, false, filtered);
-        },
+    const target = dynamicLibraries.find(l => l.id === id);
+    setConfirmDialog({
+      visible: true,
+      title: 'Kütüphaneyi Sil',
+      subtitle: target ? `${target.abi} • ${target.loadStage}` : undefined,
+      highlightTag: target?.name || target?.fileName,
+      message: 'Bu .so kütüphanesi cihaz deposundan silinecek ve tüm uygulamalardan bağlantısı kaldırılacak. Devam etmek istiyor musunuz?',
+      confirmLabel: 'Sil',
+      cancelLabel: 'Vazgeç',
+      tone: 'danger',
+      onConfirm: async () => {
+        const lib = dynamicLibrariesRef.current.find(l => l.id === id);
+        if (lib?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
+          try { await XHermesModule.deleteDynamicLibraryFile(lib.fileName); } catch {}
+        }
+        const filtered = dynamicLibrariesRef.current.filter(l => l.id !== id);
+        const updatedConfigs = configsRef.current.map(c => ({
+          ...c,
+          dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+        }));
+        setDynamicLibraries(filtered);
+        setConfigs(updatedConfigs);
+        await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, false, filtered);
       },
-    ]);
+    });
   };
 
   const togglePackageLibrary = (libId: string) => {
@@ -1447,7 +1461,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     const parsed = parsePairingPayload(raw);
     if (!parsed) {
       if (!silentInvalid) {
-        Alert.alert('Geçersiz QR / Link', 'Geçerli bir XHermes eşleştirme QR kodu (xhermes://pair?url=...) bulunamadı.');
+        showNotice('Geçersiz QR / Link', 'Geçerli bir XHermes eşleştirme QR kodu (xhermes://pair?url=...) bulunamadı.', 'warning');
       }
       return false;
     }
@@ -1461,9 +1475,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     remoteSettingsRef.current = next;
     saveStateToNative(configsRef.current, scriptsRef.current, next, true);
     xhmpClientRef.current?.connect(next);
-    Alert.alert(
+    showNotice(
       'Uzak Sunucu Eşleştirildi',
-      `Adres: ${parsed.serverUrl}${parsed.token ? '\nToken: Otomatik eklendi' : ''}\nBağlantı başlatılıyor...`,
+      `${parsed.token ? 'Auth Token otomatik eklendi.\n' : ''}Sunucuya bağlantı başlatılıyor...`,
+      'success',
+      parsed.serverUrl,
     );
     return true;
   }, [parsePairingPayload]);
@@ -1497,7 +1513,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           buttonNegative: 'İptal',
         });
         if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-          Alert.alert('İzin Gerekli', 'QR taramak için kamera iznine izin vermelisiniz.');
+          showNotice('İzin Gerekli', 'QR taramak için kamera iznine izin vermelisiniz.', 'warning');
           return;
         }
       }
@@ -1505,7 +1521,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       applyPairingPayload(raw);
     } catch (e: any) {
       if (e?.code === 'QR_CANCELLED') return;
-      Alert.alert('QR Tarama Hatası', e?.message || String(e));
+      showNotice('QR Tarama Hatası', e?.message || String(e), 'danger');
     }
   };
 
@@ -1528,9 +1544,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   // ── App Management ─────────────────────────────────────────────────────────
   const handleAddNewPackage = (packageNameStr: string) => {
     const pkg = packageNameStr.trim();
-    if (!pkg) { Alert.alert('Uyarı', 'Lütfen geçerli bir paket adı girin.'); return; }
+    if (!pkg) { showNotice('Uyarı', 'Lütfen geçerli bir paket adı girin.', 'warning'); return; }
     if (configs.some(c => c.targetPackage.toLowerCase() === pkg.toLowerCase())) {
-      Alert.alert('Uyarı', 'Bu paket zaten eklenmiş.'); return;
+      showNotice('Uyarı', 'Bu paket zaten eklenmiş.', 'warning', pkg); return;
     }
     const newId = Math.random().toString(36).substring(2, 9);
     const defaultPre = scripts.find(sc => sc.type === 'pre')?.id || null;
@@ -1589,7 +1605,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   // ── Script Management ──────────────────────────────────────────────────────
   const handleAddNewScript = () => {
     const name = newScriptName.trim();
-    if (!name) { Alert.alert('Hata', 'Script adı boş olamaz.'); return; }
+    if (!name) { showNotice('Hata', 'Script adı boş olamaz.', 'warning'); return; }
     const newId = `script-custom-${Math.random().toString(36).substring(2, 9)}`;
     const newScript: SavedScript = { id: newId, name, code: newScriptCode.trim() || '// Yeni kod buraya\n', type: newScriptType };
     const updatedScripts = [...scripts, newScript];
@@ -1613,12 +1629,20 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleDeleteScript = (id: string) => {
-    if (id.startsWith('default-')) { Alert.alert('Hata', 'Varsayılan şablonlar silinemez.'); return; }
-    Alert.alert('Scripti Sil', 'Bu script kalıcı olarak silinecek. Devam edilsin mi?', [
-      { text: 'İptal', style: 'cancel' },
-      { text: 'Sil', style: 'destructive', onPress: () => {
-        const filteredScripts = scripts.filter(sc => sc.id !== id);
-        const updatedConfigs = configs.map(c => ({
+    if (id.startsWith('default-')) { showNotice('Hata', 'Varsayılan şablonlar silinemez.', 'warning'); return; }
+    const target = scripts.find(sc => sc.id === id);
+    setConfirmDialog({
+      visible: true,
+      title: 'Scripti Sil',
+      subtitle: target ? `${target.type.toUpperCase()} script` : undefined,
+      highlightTag: target?.name,
+      message: 'Bu script kalıcı olarak silinecek ve bağlı olduğu uygulamalardan kaldırılacak. Devam etmek istiyor musunuz?',
+      confirmLabel: 'Sil',
+      cancelLabel: 'Vazgeç',
+      tone: 'danger',
+      onConfirm: () => {
+        const filteredScripts = scriptsRef.current.filter(sc => sc.id !== id);
+        const updatedConfigs = configsRef.current.map(c => ({
           ...c,
           preScriptId: c.preScriptId === id ? null : c.preScriptId,
           postScriptId: c.postScriptId === id ? null : c.postScriptId,
@@ -1627,22 +1651,28 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         setConfigs(updatedConfigs);
         if (selectedScriptId === id) setSelectedScriptId(filteredScripts[0]?.id || null);
         saveStateToNative(updatedConfigs, filteredScripts);
-      }},
-    ]);
+      },
+    });
   };
 
   const resetAllData = () => {
-    Alert.alert('Fabrika Sıfırlama', 'Tüm uygulamalar ve scriptler silinecek. Bu işlem geri alınamaz.', [
-      { text: 'İptal', style: 'cancel' },
-      { text: 'Sıfırla', style: 'destructive', onPress: async () => {
+    setConfirmDialog({
+      visible: true,
+      title: 'Fabrika Sıfırlama',
+      subtitle: 'Geri alınamaz işlem',
+      message: 'Tüm kayıtlı uygulamalar ve özel scriptler kalıcı olarak silinecek. Devam etmek istiyor musunuz?',
+      confirmLabel: 'Tümünü Sıfırla',
+      cancelLabel: 'Vazgeç',
+      tone: 'danger',
+      onConfirm: async () => {
         setConfigs([]);
         setScripts(DEFAULT_SCRIPTS);
         setSelectedConfigId(null);
         setSelectedScriptId(null);
         if (XHermesModule) await XHermesModule.saveConfigs('[]');
         showToast('Tüm veriler sıfırlandı');
-      }},
-    ]);
+      },
+    });
   };
 
   // ── Computed ────────────────────────────────────────────────────────────────

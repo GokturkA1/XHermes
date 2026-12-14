@@ -151,11 +151,9 @@ class LSPatchEntry : IXposedHookLoadPackage {
             return
         }
 
-        // Load early-stage dynamic native libraries (.so)
+        // Load early-stage dynamic native libraries (.so) & allow loopback cleartext for REPL/FFI
         try {
-            if (ConfigManager.dynamicLibrariesEnabled) {
-                allowLoopbackCleartextForFfi(classLoader)
-            }
+            allowLoopbackCleartextForFfi(classLoader)
             ConfigManager.loadLibrariesForStage("early")
         } catch (t: Throwable) {
             XLog.e("XHermes", "Early dynamic library loading failed (LSPatch)", t)
@@ -937,9 +935,70 @@ class LSPatchEntry : IXposedHookLoadPackage {
         return null
     }
 
+    private fun tryInstallJsiBridge(rnHost: Any) {
+        if (!NativeFfiBridge.isNativeLoaded) return
+        try {
+            var runtimePtr = 0L
+            try {
+                val holder = rnHost.javaClass.getMethod("getJavaScriptContextHolder").invoke(rnHost)
+                if (holder != null) {
+                    val ptr = holder.javaClass.getMethod("get").invoke(holder) as? Long ?: 0L
+                    if (ptr != 0L) runtimePtr = ptr
+                }
+            } catch (_: Throwable) {}
+
+            if (runtimePtr == 0L) {
+                try {
+                    val m = rnHost.javaClass.getDeclaredMethod("getJavaScriptContext")
+                    m.isAccessible = true
+                    val ptr = m.invoke(rnHost) as? Long ?: 0L
+                    if (ptr != 0L) runtimePtr = ptr
+                } catch (_: Throwable) {}
+            }
+            if (runtimePtr == 0L) return
+
+            var jsQueueThread: Any? = null
+            try {
+                val qCfg = rnHost.javaClass.getMethod("getReactQueueConfiguration").invoke(rnHost)
+                if (qCfg != null) {
+                    jsQueueThread = qCfg.javaClass.getMethod("getJSQueueThread").invoke(qCfg)
+                }
+            } catch (_: Throwable) {}
+
+            if (jsQueueThread != null) {
+                val isOnThread = try {
+                    jsQueueThread.javaClass.getMethod("isOnThread").invoke(jsQueueThread) as? Boolean ?: false
+                } catch (_: Throwable) {
+                    false
+                }
+                if (isOnThread) {
+                    NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+                } else {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    jsQueueThread.javaClass.getMethod("runOnQueue", Runnable::class.java).invoke(
+                        jsQueueThread,
+                        Runnable {
+                            try {
+                                NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+                            } finally {
+                                latch.countDown()
+                            }
+                        }
+                    )
+                    latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+            } else {
+                NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+            }
+        } catch (t: Throwable) {
+            XLog.w("XHermes JSI install skipped in LSPatch (loopback fallback active): ${t.message}")
+        }
+    }
+
     private fun doPreInjection(catalystInstance: Any, loadSynchronously: Boolean) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
+            tryInstallJsiBridge(catalystInstance)
             val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
                 XposedHelpers.callMethod(catalystInstance, "loadScriptFromFile", preludePath, preludePath, loadSynchronously)
@@ -983,6 +1042,7 @@ class LSPatchEntry : IXposedHookLoadPackage {
     private fun doPreInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
+            tryInstallJsiBridge(reactInstance)
             val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
                 val preludeLoader = XposedHelpers.callStaticMethod(jsBundleLoaderClass, "createFileLoader", preludePath, preludePath, false)

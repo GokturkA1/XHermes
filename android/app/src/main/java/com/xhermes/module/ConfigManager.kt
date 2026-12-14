@@ -151,6 +151,12 @@ object ConfigManager {
                 val fgJson = matchedConfig.optJSONObject("fridaGadget")
                 if (fgJson != null && fgJson.optBoolean("enabled", false)) {
                     stageFridaGadget(context, resolver, fgJson)
+                } else {
+                    try {
+                        val libsDir = File(context.filesDir, "xhermes_libs")
+                        File(libsDir, "libfrida-gadget.config.so").takeIf { it.exists() }?.delete()
+                        File(libsDir, "frida-gadget-script.js").takeIf { it.exists() }?.delete()
+                    } catch (_: Throwable) {}
                 }
                 val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
                 if (libsJson != null) {
@@ -471,7 +477,7 @@ object ConfigManager {
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
 
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v2.0.0)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v2.0.1)
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
@@ -806,7 +812,7 @@ object ConfigManager {
                   }
 
                   var bridge = {
-                    version: "2.0.0",
+                    version: "2.0.1",
                     abi: "$abi",
                     ffiReady: JSI_READY || FFI_READY,
                     jsiReady: JSI_READY,

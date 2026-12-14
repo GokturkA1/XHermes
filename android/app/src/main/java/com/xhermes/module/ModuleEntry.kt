@@ -1401,18 +1401,4 @@ class ModuleEntry : XposedModule() {
             }
         }
     }
-
-    private fun writeHookedPackageMarker(pkg: String) {
-        try {
-            val markerDir = java.io.File("/data/data/com.xhermes/files/hooked_packages")
-            if (!markerDir.exists()) markerDir.mkdirs()
-            val markerFile = java.io.File(markerDir, pkg)
-            if (!markerFile.exists()) {
-                markerFile.writeText(System.currentTimeMillis().toString())
-                XLog.i("Hooked package marker written for $pkg")
-            }
-        } catch (t: Throwable) {
-            XLog.w("Could not write hooked marker for $pkg", t)
-        }
-    }
 }

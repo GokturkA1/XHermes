@@ -68,13 +68,15 @@ object ElfSymbolParser {
 
                 if (shLink < 0 || shLink >= eShnum) continue
                 val strShBase = eShoff + shLink * eShentsize
+                if (strShBase < 0 || strShBase + 64 > bytes.size) continue
                 val strOffset = buf.getLong(strShBase + 24).toInt()
                 val strSize = buf.getLong(strShBase + 32).toInt()
+                if (symOffset < 0 || symSize <= 0 || strOffset < 0 || strSize <= 0) continue
 
                 val count = symSize / symEntSize
                 for (s in 0 until count) {
                     val entryOff = symOffset + s * symEntSize
-                    if (entryOff + 24 > bytes.size) break
+                    if (entryOff < 0 || entryOff + 24 > bytes.size) break
                     val stName = buf.getInt(entryOff)
                     val stInfo = bytes[entryOff + 4].toInt() and 0xFF
                     val stShndx = buf.getShort(entryOff + 6).toInt() and 0xFFFF
@@ -116,13 +118,15 @@ object ElfSymbolParser {
 
                 if (shLink < 0 || shLink >= eShnum) continue
                 val strShBase = eShoff + shLink * eShentsize
+                if (strShBase < 0 || strShBase + 40 > bytes.size) continue
                 val strOffset = buf.getInt(strShBase + 16)
                 val strSize = buf.getInt(strShBase + 20)
+                if (symOffset < 0 || symSize <= 0 || strOffset < 0 || strSize <= 0) continue
 
                 val count = symSize / symEntSize
                 for (s in 0 until count) {
                     val entryOff = symOffset + s * symEntSize
-                    if (entryOff + 16 > bytes.size) break
+                    if (entryOff < 0 || entryOff + 16 > bytes.size) break
                     val stName = buf.getInt(entryOff)
                     val stInfo = bytes[entryOff + 12].toInt() and 0xFF
                     val stShndx = buf.getShort(entryOff + 14).toInt() and 0xFFFF

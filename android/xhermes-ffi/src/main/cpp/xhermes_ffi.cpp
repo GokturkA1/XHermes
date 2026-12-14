@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 #include <chrono>
+#include <unordered_set>
 
 #define LOG_TAG "XHermes-FFI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -248,7 +249,10 @@ std::string callSymbolInternal(
                 intArgs.push_back(reinterpret_cast<intptr_t>(ownedStrings.back().c_str()));
             } else if (t == "bool") {
                 intArgs.push_back((v == "true" || v == "1") ? 1 : 0);
-            } else if (t == "i64" || t == "u64" || t == "ptr") {
+            } else if (t == "u64" || t == "ptr") {
+                // Use stoull so ARM64 tagged pointers (e.g. 0xb4000072...) with bit 63 set never overflow
+                intArgs.push_back(static_cast<intptr_t>(std::stoull(v, nullptr, 0)));
+            } else if (t == "i64") {
                 intArgs.push_back(static_cast<intptr_t>(std::stoll(v, nullptr, 0)));
             } else {
                 intArgs.push_back(static_cast<intptr_t>(static_cast<int32_t>(std::stoll(v, nullptr, 0))));
@@ -318,6 +322,27 @@ std::vector<std::string> parseJsonFlatArray(const std::string& json) {
                         case 'n': s.push_back('\n'); break;
                         case 'r': s.push_back('\r'); break;
                         case 't': s.push_back('\t'); break;
+                        case 'u':
+                            if (i + 4 < n) {
+                                unsigned int cp = 0;
+                                try {
+                                    cp = static_cast<unsigned int>(std::stoul(json.substr(i + 1, 4), nullptr, 16));
+                                } catch (...) {
+                                    cp = '?';
+                                }
+                                if (cp < 0x80) {
+                                    s.push_back(static_cast<char>(cp));
+                                } else if (cp < 0x800) {
+                                    s.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                                    s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                                } else {
+                                    s.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                                    s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                                    s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                                }
+                                i += 4;
+                            }
+                            break;
                         default: s.push_back(json[i]); break;
                     }
                 } else {
@@ -341,6 +366,9 @@ std::vector<std::string> parseJsonFlatArray(const std::string& json) {
     }
     return out;
 }
+
+std::mutex g_jsiInstallMutex;
+std::unordered_set<uintptr_t> g_installedRuntimes;
 
 bool isModernJsiAbiCompatible() {
     // RN 0.80+ introduced ICast + IRuntime::castInterface and Runtime::deleteProperty(Object, Value)
@@ -453,6 +481,14 @@ Java_com_xhermes_module_NativeFfiBridge_nativeInstallJsi(
         return JNI_FALSE;
     }
 
+    const auto rtKey = static_cast<uintptr_t>(jRuntimePtr);
+    {
+        std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
+        if (g_installedRuntimes.count(rtKey) > 0) {
+            return JNI_TRUE;
+        }
+    }
+
     if (!isModernJsiAbiCompatible()) {
         LOGI("Target process uses pre-ICast JSI ABI; skipping direct JSI install (loopback fallback active).");
         return JNI_FALSE;
@@ -547,6 +583,10 @@ Java_com_xhermes_module_NativeFfiBridge_nativeInstallJsi(
         );
         global.setProperty(*rt, emitName, std::move(emitFn));
 
+        {
+            std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
+            g_installedRuntimes.insert(rtKey);
+        }
         LOGI("Installed synchronous JSI HostFunctions (__xhermesJsiCall/Has/Events/Emit) on Hermes runtime.");
         return JNI_TRUE;
     } catch (const std::exception& e) {

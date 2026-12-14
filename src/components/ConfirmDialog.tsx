@@ -2,6 +2,8 @@ import React, { useContext } from 'react';
 import { Modal, Text, TouchableOpacity, View } from 'react-native';
 import { ThemeCtx } from '../theme/theme';
 
+export type DialogTone = 'danger' | 'primary' | 'warning' | 'success';
+
 export interface ConfirmDialogState {
   visible: boolean;
   title: string;
@@ -11,7 +13,9 @@ export interface ConfirmDialogState {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
-  onConfirm: () => void;
+  singleAction?: boolean;
+  tone?: DialogTone;
+  onConfirm?: () => void;
 }
 
 interface ConfirmDialogProps {
@@ -23,9 +27,26 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
   const { C } = useContext(ThemeCtx);
   if (!dialog || !dialog.visible) return null;
 
-  const isDanger = dialog.destructive !== false;
-  const accentBg = isDanger ? C.errorContainer : C.primaryContainer;
-  const accentFg = isDanger ? C.error : C.primary;
+  const tone: DialogTone = dialog.tone || (dialog.destructive === false ? 'primary' : 'danger');
+  const accentBg =
+    tone === 'danger'
+      ? C.errorContainer
+      : tone === 'warning'
+        ? C.warningContainer
+        : tone === 'success'
+          ? C.successContainer
+          : C.primaryContainer;
+  const accentFg =
+    tone === 'danger'
+      ? C.error
+      : tone === 'warning'
+        ? C.warning
+        : tone === 'success'
+          ? C.success
+          : C.primary;
+  const iconGlyph = tone === 'danger' ? '✕' : tone === 'success' ? '✓' : tone === 'warning' ? '!' : 'i';
+  const confirmBg = tone === 'danger' ? C.error : tone === 'warning' ? C.warning : C.primary;
+  const confirmFg = tone === 'danger' ? '#1F0005' : tone === 'warning' ? '#241900' : C.onPrimary;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -45,7 +66,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
             backgroundColor: C.surface,
             borderRadius: 24,
             borderWidth: 1,
-            borderColor: isDanger ? C.errorContainer : C.outlineVar,
+            borderColor: tone === 'danger' ? C.errorContainer : C.outlineVar,
             padding: 22,
             elevation: 12,
           }}
@@ -63,7 +84,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
               }}
             >
               <Text style={{ fontSize: 18, fontWeight: '800', color: accentFg }}>
-                {isDanger ? '✕' : '!'}
+                {iconGlyph}
               </Text>
             </View>
             <View style={{ flex: 1 }}>
@@ -112,36 +133,38 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
 
           {/* Action buttons */}
           <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-            <TouchableOpacity
-              onPress={onClose}
-              activeOpacity={0.75}
-              style={{
-                paddingVertical: 10,
-                paddingHorizontal: 18,
-                borderRadius: 14,
-                backgroundColor: C.surfaceHigh,
-              }}
-            >
-              <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.onSurface }}>
-                {dialog.cancelLabel || 'Vazgeç'}
-              </Text>
-            </TouchableOpacity>
+            {!dialog.singleAction && (
+              <TouchableOpacity
+                onPress={onClose}
+                activeOpacity={0.75}
+                style={{
+                  paddingVertical: 10,
+                  paddingHorizontal: 18,
+                  borderRadius: 14,
+                  backgroundColor: C.surfaceHigh,
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: C.onSurface }}>
+                  {dialog.cancelLabel || 'Vazgeç'}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               onPress={() => {
                 const cb = dialog.onConfirm;
                 onClose();
-                cb();
+                if (cb) cb();
               }}
               activeOpacity={0.8}
               style={{
                 paddingVertical: 10,
                 paddingHorizontal: 18,
                 borderRadius: 14,
-                backgroundColor: isDanger ? C.error : C.primary,
+                backgroundColor: confirmBg,
               }}
             >
-              <Text style={{ fontSize: 13.5, fontWeight: '800', color: isDanger ? '#1F0005' : C.onPrimary }}>
-                {dialog.confirmLabel || 'Kaldır'}
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: confirmFg }}>
+                {dialog.confirmLabel || (dialog.singleAction ? 'Tamam' : 'Kaldır')}
               </Text>
             </TouchableOpacity>
           </View>
