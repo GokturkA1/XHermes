@@ -288,7 +288,7 @@ pub fn invoke_fn_ptr(
         }
     }
 
-    let ffi_args: Vec<Arg<'_>> = values
+    let ffi_args: Vec<Arg> = values
         .iter()
         .map(|v| match v {
             MarshalledArg::I8(x) => arg(x),
