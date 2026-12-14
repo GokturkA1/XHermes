@@ -61,6 +61,10 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - Android uygulaması (`src/i18n/` + `strings.xml`), Web Studio ve VS Code uzantısındaki tüm arayüz metinlerini yapılandırılmış çeviri dosyalarına (`en.json`, `tr.json` vb.) ayırma.
 - **Weblate** üzerinden topluluk çevirilerini otomatik senkronize etme (GitHub entegrasyonu + uygulama içi dil seçici).
 
+### 12. 📱 F-Droid / IzzyOnDroid Dağıtımı
+- `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.
+- Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`com.xhermes.yml`) ekleme.
+
 ---
 
 ## ✅ Tamamlanan Temel Kilometre Taşları
@@ -77,7 +81,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ## ⚡ EKSTREM DÜZEY DENEYSEL MODÜLLER
 
-### 12. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
+### 13. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
 - **Metro Debugger Unlocking**:
   - Release derlenmiş (production) React Native uygulamalarında kapatılmış olan C++ Hermes Debugger / Inspector yeteneklerini açma.
   - `libhermestooling.so` veya özel derlenmiş Hermes runtime kütüphanesini hedef sürece yerleştirerek Chrome DevTools / Flipper / Metro hattını production uygulamada aktif hale getirme denemeleri.
