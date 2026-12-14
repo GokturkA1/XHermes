@@ -31,7 +31,7 @@
   - **Native → JS Olay / Callback Kuyruğu (`xhermes_emit_event` / `onEvent`)**: Enjekte edilen native `.so` kütüphaneleri kendi thread'lerinden `xhermes_emit_event(topic, jsonPayload)` çağırabilir; Hermes JS tarafı `globalThis.__XHermes.onEvent(topic, fn)` ile asenkron olayları dinleyebilir.
   - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
-  - Detaylı `JNI_OnLoad`, `extern "C"` FFI, JSI ve `globalThis.__XHermes` API rehberi için bkz: [docs/FFI_AND_NATIVE.md](docs/FFI_AND_NATIVE.md).
+  - Detaylı `JNI_OnLoad`, `extern "C"` FFI, JSI ve `globalThis.__XHermes` API rehberi için bkz: **[Wiki — FFI & Native](https://github.com/GokturkA1/XHermes/wiki/FFI-and-Native)** ([docs/FFI_AND_NATIVE.md](docs/FFI_AND_NATIVE.md)).
 - **Frida Gadget Hazır Modu (Resmi GitHub İndirme & Custom Mod)**:
   - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
   - **GitHub (Resmi Otomatik)**: `frida/frida` sürümlerini doğrudan listeler, cihaz ABI'sine uygun `.so.xz` paketini indirip yerel `.xz` çözücüyle açar ve sürüm geçişini yönetir.
@@ -42,7 +42,7 @@
   - **Tek Dokunuşta QR Eşleştirme (`xhermes://pair`)**: Web Studio ayarlar penceresinde üretilen QR kodu uygulama içindeki **QR Tara** butonuyla veya telefon kamerasıyla okutarak sunucu adresi ve Auth Token'ı otomatik doldurup anında bağlanın.
 - **Bundle Paket (Modül) Desteği (`.xhermes` / `.zip`)**:
   - `manifest.json` + Pre/Post script + opsiyonel `.so` kütüphanelerini tek bir ZIP arşivinde toplayarak **Modüller** sekmesinden yükleme, aktif/pasif yapma ve kaldırma (mevcut manuel ayarlarla çakışmadan birleştirilir).
-  - Detaylı paket ve manifest şeması için bkz: [docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md).
+  - Detaylı paket ve manifest şeması için bkz: **[Wiki — Bundle Manifest](https://github.com/GokturkA1/XHermes/wiki/Bundle-Manifest)** ([docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md)).
 - **Vector Self-Scope Aktiflik Algılama**:
   - Modül kendi kapsamına (`com.xhermes`) alındığında **LibXposed API 102** (minApiVersion `101`, targetApiVersion `102`, Vector / modern LSPosed) ve LSPatch API 82 üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; hedef olmayan veya pasif süreçlerde API 102 `detach()` ile gereksiz callback yükünü sıfırlar.
 - **Shizuku / Sui Entegrasyonu (UserService API)**:
@@ -113,8 +113,9 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 
 ---
 
-## 🔗 Ekosistem Depoları
+## 🔗 Ekosistem Depoları & Dokümantasyon
 
+- **📚 Dokümantasyon (GitHub Wiki):** [XHermes Wiki](https://github.com/GokturkA1/XHermes/wiki)
 - **Uzak Yönetim Sunucusu & Web Dashboard:** [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server)
 - **VS Code Uzantısı (`.vsix`):** [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode)
 
