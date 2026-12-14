@@ -58,7 +58,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Yöntem B: Saf `extern "C"` Fonksiyonları & Yerleşik FFI Köprüsü (`libxhermes_ffi.so`)
 
-`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. `v2.2.0` itibarıyla FFI çağrı motoru, `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
+`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust + `libffi` çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. `v2.2.1` itibarıyla FFI çağrı motoru (`libffi` `ffi_call`, karışık tip + 32 argüman desteği), `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
 
 #### Çalışma Katmanı (`ffiMode`)
 1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil — `v2.0.0+`)**:
@@ -130,18 +130,14 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 | `"ptr"` | `void*` / `uintptr_t` | ✓ *(ARM64 TBI tagged ptr uyumlu)* | ✓ | `number` *(veya argümanda `"0x..."` string)* |
 | `"bool"` | `bool` / `int32_t` | ✓ (`true`/`1` → `1`, aksi `0`) | ✓ | `boolean` |
 | `"str"` | `const char*` (UTF-8) | ✓ *(çağrı süresince geçerli kopya)* | ✓ *(kopyalanır, `free()` çağrılmaz)* | `string \| null` |
-| `"f32"` | `float` | ✓ *(yalnızca saf `f32` listesi)* | ✓ | `number` |
-| `"f64"` | `double` | ✓ *(yalnızca saf `f64` listesi)* | ✓ | `number` |
+| `"f32"` | `float` | ✓ *(karışık listeler dahil)* | ✓ | `number` |
+| `"f64"` | `double` | ✓ *(karışık listeler dahil)* | ✓ | `number` |
 
-### Argüman Sayısı ve Kısıtlar
-- **Tam sayı / İşaretçi / String / Bool çağrıları (`i32`, `i64`, `u64`, `ptr`, `str`, `bool`)**:
-  - **0 ile 8 arası argüman** desteklenir (`argTypes.length <= 8`).
-  - Dönüş tipi `void`, `bool`, `i32`, `i64`, `ptr`, `str`, `f32` veya `f64` olabilir.
-- **Saf Kayan Nokta çağrıları (`f32` veya `f64`)**:
-  - Tüm argümanlar `"f64"` ve dönüş `"f64"` ise: **0 ile 8 arası argüman** (`NaN`/`Infinity` güvenli olarak `null` döner).
-  - Tüm argümanlar `"f32"` ve dönüş `"f32"` ise: **0 ile 8 arası argüman** (`NaN`/`Infinity` güvenli olarak `null` döner).
-- **Karışık Argüman Kısıtı**:
-  - Aynı çağrıda `f32`/`f64` ile tam sayı/işaretçi/string argümanları karıştırılamaz. Böyle bir C fonksiyonunuz varsa küçük bir `extern "C"` sarmalayıcı (wrapper) yazıp `i64`/`str`/struct pointer üzerinden aktarmanız önerilir.
+### Argüman Sayısı ve `libffi` Dinamik Çağrı Desteği (`v2.2.1+`)
+- **Maksimum Argüman Sayısı:** **0 ile 32 arası argüman** desteklenir (`argTypes.length <= 32`).
+- **Karışık Tipler Serbesttir:** `libffi` (`ffi_call`) sayesinde aynı fonksiyonda `str`, `f64`, `i32`, `f32`, `u64`, `ptr`, `bool`, `i8`–`u32` argümanları herhangi bir sırada serbestçe karıştırılabilir (ör. `fn(const char*, double, int32_t, float, uint64_t)`).
+- **32-bit & 64-bit Tam ABI Uyumu:** `arm64-v8a`, `armeabi-v7a`, `x86` ve `x86_64` üzerinde 64-bit `i64`/`u64`/`f64` kayıt çiftleri ve yığın hizalamaları `libffi` tarafından otomatik yönetilir (`NaN`/`Infinity` dönüşleri güvenli biçimde `null` olur).
+- **ExecMem / W^X Güvenliği:** Yalnızca `ffi_call` kullanılır (`ffi_closure` / JIT trampoline açılmaz).
 - **Bellek Yönetimi (`"str"` dönüşü)**:
   - XHermes, C fonksiyonunun döndürdüğü `const char*` işaretçisini okuyup JS string'ine kopyalar; işaretçi üzerinde **`free()` çağırmaz**. `NULL` dönerse JS tarafına `null` gelir.
 

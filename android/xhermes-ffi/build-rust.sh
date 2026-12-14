@@ -49,6 +49,19 @@ export AR_armv7_linux_androideabi="${TOOLCHAIN_BIN}/llvm-ar"
 export AR_i686_linux_android="${TOOLCHAIN_BIN}/llvm-ar"
 export AR_x86_64_linux_android="${TOOLCHAIN_BIN}/llvm-ar"
 
+export RANLIB_aarch64_linux_android="${TOOLCHAIN_BIN}/llvm-ranlib"
+export RANLIB_armv7_linux_androideabi="${TOOLCHAIN_BIN}/llvm-ranlib"
+export RANLIB_i686_linux_android="${TOOLCHAIN_BIN}/llvm-ranlib"
+export RANLIB_x86_64_linux_android="${TOOLCHAIN_BIN}/llvm-ranlib"
+
+export CFLAGS_aarch64_linux_android="-fPIC"
+export CFLAGS_armv7_linux_androideabi="-fPIC"
+export CFLAGS_i686_linux_android="-fPIC"
+export CFLAGS_x86_64_linux_android="-fPIC"
+
+# Ensure libffi-sys configure picks up llvm-ar / llvm-ranlib cleanly
+export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
+
 TARGETS=(
   "aarch64-linux-android"
   "armv7-linux-androideabi"
@@ -56,7 +69,7 @@ TARGETS=(
   "x86_64-linux-android"
 )
 
-echo "Building xhermes_ffi_core (Rust) using NDK at ${ANDROID_NDK_HOME} (API ${API_LEVEL})..."
+echo "Building xhermes_ffi_core (Rust + libffi) using NDK at ${ANDROID_NDK_HOME} (API ${API_LEVEL})..."
 cd "${RUST_DIR}"
 
 for target in "${TARGETS[@]}"; do
@@ -70,4 +83,4 @@ for target in "${TARGETS[@]}"; do
   ls -lh "${LIB_PATH}"
 done
 
-echo "All 4 Android ABI Rust staticlibs built successfully."
+echo "All 4 Android ABI Rust+libffi staticlibs built successfully."

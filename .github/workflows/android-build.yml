@@ -45,6 +45,13 @@ jobs:
         with:
           workspaces: "android/xhermes-ffi/rust -> target"
 
+      - name: Ensure autotools for libffi build
+        run: |
+          if ! command -v autoconf >/dev/null 2>&1 || ! command -v libtoolize >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq autoconf automake libtool make
+          fi
+
       - name: Run Rust FFI unit tests
         run: cargo test --manifest-path android/xhermes-ffi/rust/Cargo.toml -- --nocapture
 
@@ -52,12 +59,19 @@ jobs:
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "${SDKMANAGER}" --licenses > /dev/null 2>&1 || true
-          "${SDKMANAGER}" \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "cmake;3.22.1" \
-            "ndk;27.1.12297006"
+          for attempt in 1 2 3; do
+            if "${SDKMANAGER}" \
+              "platform-tools" \
+              "platforms;android-36" \
+              "build-tools;36.0.0" \
+              "cmake;3.22.1" \
+              "ndk;27.1.12297006"; then
+              break
+            fi
+            echo "sdkmanager attempt ${attempt} failed; retrying in 5s..."
+            sleep 5
+            [ "${attempt}" -eq 3 ] && exit 1
+          done
 
       - name: Build Rust FFI core staticlibs (4 Android ABIs)
         run: |

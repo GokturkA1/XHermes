@@ -1,9 +1,10 @@
 use crate::dl;
 use libc::{c_char, c_void};
+use libffi::middle::{arg, Arg, Cif, CodePtr, Type};
 use serde_json::{json, Number, Value};
 use std::ffi::{CStr, CString};
 
-const MAX_ARGS: usize = 8;
+const MAX_ARGS: usize = 32;
 
 pub fn make_error_json(msg: &str) -> String {
     json!({
@@ -79,7 +80,6 @@ pub fn parse_i64(raw: &str) -> Result<i64, String> {
     if let Ok(v) = s.parse::<i64>() {
         return Ok(v);
     }
-    // Fallback for JS numbers formatted as floats like "42.0"
     if let Ok(f) = s.parse::<f64>() {
         if f.is_finite() {
             return Ok(f as i64);
@@ -130,103 +130,42 @@ pub fn parse_f32(raw: &str) -> Result<f32, String> {
         .map_err(|e| format!("Invalid f32 value '{raw}': {e}"))
 }
 
-macro_rules! invoke_int_args {
-    ($fn_ptr:expr, $args:expr, $ret:ty) => {{
-        let p = $fn_ptr;
-        let a = $args;
-        match a.len() {
-            0 => std::mem::transmute::<*mut c_void, extern "C" fn() -> $ret>(p)(),
-            1 => std::mem::transmute::<*mut c_void, extern "C" fn(isize) -> $ret>(p)(a[0]),
-            2 => std::mem::transmute::<*mut c_void, extern "C" fn(isize, isize) -> $ret>(p)(
-                a[0], a[1],
-            ),
-            3 => std::mem::transmute::<*mut c_void, extern "C" fn(isize, isize, isize) -> $ret>(p)(
-                a[0], a[1], a[2],
-            ),
-            4 => std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(isize, isize, isize, isize) -> $ret,
-            >(p)(a[0], a[1], a[2], a[3]),
-            5 => std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(isize, isize, isize, isize, isize) -> $ret,
-            >(p)(a[0], a[1], a[2], a[3], a[4]),
-            6 => std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(isize, isize, isize, isize, isize, isize) -> $ret,
-            >(p)(a[0], a[1], a[2], a[3], a[4], a[5]),
-            7 => std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(isize, isize, isize, isize, isize, isize, isize) -> $ret,
-            >(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
-            _ => std::mem::transmute::<
-                *mut c_void,
-                extern "C" fn(isize, isize, isize, isize, isize, isize, isize, isize) -> $ret,
-            >(p)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
-        }
-    }};
+enum MarshalledArg {
+    I8(i8),
+    U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    Ptr(usize),
+    F32(f32),
+    F64(f64),
+    StrPtr(*const c_char),
 }
 
-unsafe fn invoke_f64_args(fn_ptr: *mut c_void, a: &[f64]) -> f64 {
-    match a.len() {
-        0 => std::mem::transmute::<*mut c_void, extern "C" fn() -> f64>(fn_ptr)(),
-        1 => std::mem::transmute::<*mut c_void, extern "C" fn(f64) -> f64>(fn_ptr)(a[0]),
-        2 => std::mem::transmute::<*mut c_void, extern "C" fn(f64, f64) -> f64>(fn_ptr)(a[0], a[1]),
-        3 => std::mem::transmute::<*mut c_void, extern "C" fn(f64, f64, f64) -> f64>(fn_ptr)(
-            a[0], a[1], a[2],
-        ),
-        4 => std::mem::transmute::<*mut c_void, extern "C" fn(f64, f64, f64, f64) -> f64>(fn_ptr)(
-            a[0], a[1], a[2], a[3],
-        ),
-        5 => std::mem::transmute::<*mut c_void, extern "C" fn(f64, f64, f64, f64, f64) -> f64>(
-            fn_ptr,
-        )(a[0], a[1], a[2], a[3], a[4]),
-        6 => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f64, f64, f64, f64, f64, f64) -> f64,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5]),
-        7 => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f64, f64, f64, f64, f64, f64, f64) -> f64,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
-        _ => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64) -> f64,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
+fn ret_type_to_ffi(ret_type: &str) -> Type {
+    match ret_type {
+        "void" => Type::void(),
+        "bool" | "i32" => Type::i32(),
+        "i8" => Type::i8(),
+        "u8" => Type::u8(),
+        "i16" => Type::i16(),
+        "u16" => Type::u16(),
+        "u32" => Type::u32(),
+        "i64" => Type::i64(),
+        "u64" => Type::u64(),
+        "ptr" | "str" => Type::pointer(),
+        "f32" => Type::f32(),
+        "f64" => Type::f64(),
+        _ => Type::i32(),
     }
 }
 
-unsafe fn invoke_f32_args(fn_ptr: *mut c_void, a: &[f32]) -> f32 {
-    match a.len() {
-        0 => std::mem::transmute::<*mut c_void, extern "C" fn() -> f32>(fn_ptr)(),
-        1 => std::mem::transmute::<*mut c_void, extern "C" fn(f32) -> f32>(fn_ptr)(a[0]),
-        2 => std::mem::transmute::<*mut c_void, extern "C" fn(f32, f32) -> f32>(fn_ptr)(a[0], a[1]),
-        3 => std::mem::transmute::<*mut c_void, extern "C" fn(f32, f32, f32) -> f32>(fn_ptr)(
-            a[0], a[1], a[2],
-        ),
-        4 => std::mem::transmute::<*mut c_void, extern "C" fn(f32, f32, f32, f32) -> f32>(fn_ptr)(
-            a[0], a[1], a[2], a[3],
-        ),
-        5 => std::mem::transmute::<*mut c_void, extern "C" fn(f32, f32, f32, f32, f32) -> f32>(
-            fn_ptr,
-        )(a[0], a[1], a[2], a[3], a[4]),
-        6 => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f32, f32, f32, f32, f32, f32) -> f32,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5]),
-        7 => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f32, f32, f32, f32, f32, f32, f32) -> f32,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5], a[6]),
-        _ => std::mem::transmute::<
-            *mut c_void,
-            extern "C" fn(f32, f32, f32, f32, f32, f32, f32, f32) -> f32,
-        >(fn_ptr)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]),
-    }
-}
-
-/// Invokes a resolved function pointer with marshalled arguments and formats the
-/// result as an XHermes JSON envelope (`{"ok":true,"value":...}` or `{"ok":false,"error":...}`).
+/// Invokes a resolved function pointer via `libffi` (`ffi_call`), supporting
+/// arbitrary mixed integer/pointer/string/float/double argument lists up to
+/// `MAX_ARGS` (32) with full ABI compliance across all 4 Android ABIs.
 pub fn invoke_fn_ptr(
     fn_ptr: *mut c_void,
     ret_type: &str,
@@ -242,62 +181,10 @@ pub fn invoke_fn_ptr(
         return make_error_json(&format!("Maximum {MAX_ARGS} arguments supported"));
     }
 
-    let mut all_f32 = arg_count > 0;
-    let mut all_f64 = arg_count > 0;
-    let mut has_any_float = false;
-
-    for t in arg_types {
-        match t.as_str() {
-            "f32" => {
-                all_f64 = false;
-                has_any_float = true;
-            }
-            "f64" => {
-                all_f32 = false;
-                has_any_float = true;
-            }
-            _ => {
-                all_f32 = false;
-                all_f64 = false;
-            }
-        }
-    }
-
-    if all_f64 && ret_type == "f64" {
-        let mut d_args = Vec::with_capacity(arg_count);
-        for i in 0..arg_count {
-            let raw = arg_values.get(i).map(String::as_str).unwrap_or("0");
-            match parse_f64(raw) {
-                Ok(v) => d_args.push(v),
-                Err(e) => return make_error_json(&e),
-            }
-        }
-        let res = unsafe { invoke_f64_args(fn_ptr, &d_args) };
-        return make_ok_value(f64_to_json(res));
-    }
-
-    if all_f32 && ret_type == "f32" {
-        let mut f_args = Vec::with_capacity(arg_count);
-        for i in 0..arg_count {
-            let raw = arg_values.get(i).map(String::as_str).unwrap_or("0");
-            match parse_f32(raw) {
-                Ok(v) => f_args.push(v),
-                Err(e) => return make_error_json(&e),
-            }
-        }
-        let res = unsafe { invoke_f32_args(fn_ptr, &f_args) };
-        return make_ok_value(f64_to_json(res as f64));
-    }
-
-    if has_any_float {
-        return make_error_json(
-            "Mixed int/float argument lists are not supported; use pure f64/f32 or integer/pointer/str args",
-        );
-    }
-
-    // Keep owned CStrings alive across the native call!
-    let mut owned_strings: Vec<CString> = Vec::with_capacity(arg_count);
-    let mut int_args: Vec<isize> = Vec::with_capacity(arg_count);
+    // Keep owned CStrings alive across the entire libffi call!
+    let mut owned_strings: Vec<CString> = Vec::new();
+    let mut ffi_types: Vec<Type> = Vec::with_capacity(arg_count);
+    let mut values: Vec<MarshalledArg> = Vec::with_capacity(arg_count);
 
     for i in 0..arg_count {
         let t = arg_types[i].as_str();
@@ -307,86 +194,176 @@ pub fn invoke_fn_ptr(
                 let cstr = match CString::new(v) {
                     Ok(c) => c,
                     Err(_) => {
-                        // Sanitize interior NUL bytes instead of failing silently
                         let sanitized = v.replace('\0', "");
                         CString::new(sanitized).unwrap_or_default()
                     }
                 };
-                let ptr = cstr.as_ptr() as isize;
+                let ptr = cstr.as_ptr();
                 owned_strings.push(cstr);
-                int_args.push(ptr);
+                ffi_types.push(Type::pointer());
+                values.push(MarshalledArg::StrPtr(ptr));
             }
             "bool" => {
-                let b = if v == "true" || v == "1" { 1 } else { 0 };
-                int_args.push(b);
+                let b: i32 = if v == "true" || v == "1" { 1 } else { 0 };
+                ffi_types.push(Type::i32());
+                values.push(MarshalledArg::I32(b));
             }
-            "u64" | "ptr" => match parse_u64(v) {
-                Ok(n) => int_args.push(n as isize),
+            "i8" => match parse_i64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::i8());
+                    values.push(MarshalledArg::I8(n as i8));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "u8" => match parse_u64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::u8());
+                    values.push(MarshalledArg::U8(n as u8));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "i16" => match parse_i64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::i16());
+                    values.push(MarshalledArg::I16(n as i16));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "u16" => match parse_u64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::u16());
+                    values.push(MarshalledArg::U16(n as u16));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "u32" => match parse_u64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::u32());
+                    values.push(MarshalledArg::U32(n as u32));
+                }
                 Err(e) => return make_error_json(&e),
             },
             "i64" => match parse_i64(v) {
-                Ok(n) => int_args.push(n as isize),
+                Ok(n) => {
+                    ffi_types.push(Type::i64());
+                    values.push(MarshalledArg::I64(n));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "u64" => match parse_u64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::u64());
+                    values.push(MarshalledArg::U64(n));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "ptr" => match parse_u64(v) {
+                Ok(n) => {
+                    ffi_types.push(Type::pointer());
+                    values.push(MarshalledArg::Ptr(n as usize));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "f32" => match parse_f32(v) {
+                Ok(f) => {
+                    ffi_types.push(Type::f32());
+                    values.push(MarshalledArg::F32(f));
+                }
+                Err(e) => return make_error_json(&e),
+            },
+            "f64" => match parse_f64(v) {
+                Ok(f) => {
+                    ffi_types.push(Type::f64());
+                    values.push(MarshalledArg::F64(f));
+                }
                 Err(e) => return make_error_json(&e),
             },
             _ => match parse_i64(v) {
-                Ok(n) => int_args.push((n as i32) as isize),
+                Ok(n) => {
+                    ffi_types.push(Type::i32());
+                    values.push(MarshalledArg::I32(n as i32));
+                }
                 Err(e) => return make_error_json(&e),
             },
         }
     }
 
+    let ffi_args: Vec<Arg<'_>> = values
+        .iter()
+        .map(|v| match v {
+            MarshalledArg::I8(x) => arg(x),
+            MarshalledArg::U8(x) => arg(x),
+            MarshalledArg::I16(x) => arg(x),
+            MarshalledArg::U16(x) => arg(x),
+            MarshalledArg::I32(x) => arg(x),
+            MarshalledArg::U32(x) => arg(x),
+            MarshalledArg::I64(x) => arg(x),
+            MarshalledArg::U64(x) => arg(x),
+            MarshalledArg::Ptr(x) => arg(x),
+            MarshalledArg::F32(x) => arg(x),
+            MarshalledArg::F64(x) => arg(x),
+            MarshalledArg::StrPtr(x) => arg(x),
+        })
+        .collect();
+
+    let cif = Cif::new(ffi_types, ret_type_to_ffi(ret_type));
+    let code = CodePtr(fn_ptr);
+
+    // Note: For integer return types narrower than `ffi_arg`/`ffi_sarg` (`usize`/`isize`),
+    // `libffi` writes a full register-width word into the return slot. Receiving as
+    // `isize`/`usize` and narrowing avoids any return-buffer overflow on 64-bit targets.
     let result = unsafe {
         match ret_type {
             "void" => {
-                invoke_int_args!(fn_ptr, &int_args, ());
+                cif.call::<()>(code, &ffi_args);
                 make_ok_value(Value::Null)
             }
             "bool" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, i32);
-                make_ok_value(Value::Bool(res != 0))
+                let raw: isize = cif.call(code, &ffi_args);
+                make_ok_value(Value::Bool((raw as i32) != 0))
             }
             "i8" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, i8);
-                make_ok_value(json!(res))
+                let raw: isize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as i8))
             }
             "u8" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, u8);
-                make_ok_value(json!(res))
+                let raw: usize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as u8))
             }
             "i16" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, i16);
-                make_ok_value(json!(res))
+                let raw: isize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as i16))
             }
             "u16" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, u16);
-                make_ok_value(json!(res))
+                let raw: usize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as u16))
             }
             "u32" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, u32);
-                make_ok_value(json!(res))
+                let raw: usize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as u32))
             }
             "i64" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, i64);
+                let res: i64 = cif.call(code, &ffi_args);
                 make_ok_value(json!(res))
             }
             "u64" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, u64);
+                let res: u64 = cif.call(code, &ffi_args);
                 make_ok_value(json!(res))
             }
             "ptr" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, usize);
+                let res: usize = cif.call(code, &ffi_args);
                 make_ok_value(json!(res as u64))
             }
             "f64" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, f64);
+                let res: f64 = cif.call(code, &ffi_args);
                 make_ok_value(f64_to_json(res))
             }
             "f32" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, f32);
+                let res: f32 = cif.call(code, &ffi_args);
                 make_ok_value(f64_to_json(res as f64))
             }
             "str" => {
-                let res = invoke_int_args!(fn_ptr, &int_args, *const c_char);
+                let res: *const c_char = cif.call(code, &ffi_args);
                 if res.is_null() {
                     make_ok_value(Value::Null)
                 } else {
@@ -395,13 +372,12 @@ pub fn invoke_fn_ptr(
                 }
             }
             _ => {
-                let res = invoke_int_args!(fn_ptr, &int_args, i32);
-                make_ok_value(json!(res))
+                let raw: isize = cif.call(code, &ffi_args);
+                make_ok_value(json!(raw as i32))
             }
         }
     };
 
-    // Explicitly keep `owned_strings` alive until after the native call completes
     drop(owned_strings);
     result
 }
@@ -434,24 +410,53 @@ mod tests {
         a + b
     }
 
-    extern "C" fn test_sum_8(
-        a: isize,
-        b: isize,
-        c: isize,
-        d: isize,
-        e: isize,
-        f: isize,
-        g: isize,
-        h: isize,
-    ) -> i64 {
-        (a + b + c + d + e + f + g + h) as i64
+    extern "C" fn test_mixed_signature(
+        label: *const c_char,
+        scale: f64,
+        count: i32,
+        bias: f32,
+        flag: i32,
+        extra: u64,
+    ) -> f64 {
+        let len = if label.is_null() {
+            0
+        } else {
+            unsafe { CStr::from_ptr(label).to_bytes().len() }
+        };
+        let base = (len as f64) * scale + (count as f64) + (bias as f64) + (extra as f64);
+        if flag != 0 {
+            base
+        } else {
+            -base
+        }
     }
 
-    extern "C" fn test_strlen(s: *const c_char) -> i32 {
-        if s.is_null() {
-            return -1;
-        }
-        unsafe { CStr::from_ptr(s).to_bytes().len() as i32 }
+    extern "C" fn test_12_args(
+        a1: i32,
+        a2: f64,
+        a3: i32,
+        a4: f32,
+        a5: i64,
+        a6: u32,
+        a7: i16,
+        a8: u8,
+        a9: i32,
+        a10: f64,
+        a11: i32,
+        a12: i32,
+    ) -> f64 {
+        (a1 as f64)
+            + a2
+            + (a3 as f64)
+            + (a4 as f64)
+            + (a5 as f64)
+            + (a6 as f64)
+            + (a7 as f64)
+            + (a8 as f64)
+            + (a9 as f64)
+            + a10
+            + (a11 as f64)
+            + (a12 as f64)
     }
 
     extern "C" fn test_echo_str(s: *const c_char) -> *const c_char {
@@ -460,10 +465,6 @@ mod tests {
 
     extern "C" fn test_null_str() -> *const c_char {
         std::ptr::null()
-    }
-
-    extern "C" fn test_f64_6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
-        a + b + c + d + e + f
     }
 
     extern "C" fn test_nan() -> f64 {
@@ -484,36 +485,80 @@ mod tests {
     }
 
     #[test]
-    fn invokes_i32_and_8_args() {
+    fn invokes_mixed_str_f64_i32_f32_bool_u64() {
+        let out = invoke_fn_ptr(
+            test_mixed_signature as *mut c_void,
+            "f64",
+            &[
+                "str".into(),
+                "f64".into(),
+                "i32".into(),
+                "f32".into(),
+                "bool".into(),
+                "u64".into(),
+            ],
+            &[
+                "XHermes".into(), // len = 7
+                "2.5".into(),     // 7 * 2.5 = 17.5
+                "10".into(),      // + 10 = 27.5
+                "0.5".into(),     // + 0.5 = 28.0
+                "true".into(),    // flag = 1
+                "100".into(),     // + 100 = 128.0
+            ],
+        );
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!((v["value"].as_f64().unwrap() - 128.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn invokes_12_mixed_args() {
+        let out = invoke_fn_ptr(
+            test_12_args as *mut c_void,
+            "f64",
+            &[
+                "i32".into(),
+                "f64".into(),
+                "i32".into(),
+                "f32".into(),
+                "i64".into(),
+                "u32".into(),
+                "i16".into(),
+                "u8".into(),
+                "i32".into(),
+                "f64".into(),
+                "i32".into(),
+                "i32".into(),
+            ],
+            &[
+                "1".into(),
+                "2.5".into(),
+                "3".into(),
+                "4.5".into(),
+                "5".into(),
+                "6".into(),
+                "7".into(),
+                "8".into(),
+                "9".into(),
+                "10.0".into(),
+                "11".into(),
+                "12".into(),
+            ],
+        );
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ok"], true);
+        assert!((v["value"].as_f64().unwrap() - 79.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn invokes_i32_cstr_and_nan() {
         let out = invoke_fn_ptr(
             test_sum as *mut c_void,
             "i32",
             &["i32".into(), "i32".into()],
             &["19".into(), "23".into()],
         );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v, json!({"ok": true, "value": 42}));
-
-        let out8 = invoke_fn_ptr(
-            test_sum_8 as *mut c_void,
-            "i64",
-            &vec!["i32".into(); 8],
-            &["1".into(), "2".into(), "3".into(), "4".into(), "5".into(), "6".into(), "7".into(), "8".into()],
-        );
-        let v8: Value = serde_json::from_str(&out8).unwrap();
-        assert_eq!(v8, json!({"ok": true, "value": 36}));
-    }
-
-    #[test]
-    fn invokes_cstr_and_null_str() {
-        let out = invoke_fn_ptr(
-            test_strlen as *mut c_void,
-            "i32",
-            &["str".into()],
-            &["XHermes-Rust".into()],
-        );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v, json!({"ok": true, "value": 12}));
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!({"ok": true, "value": 42}));
 
         let echo = invoke_fn_ptr(
             test_echo_str as *mut c_void,
@@ -521,38 +566,22 @@ mod tests {
             &["str".into()],
             &["selam".into()],
         );
-        let ve: Value = serde_json::from_str(&echo).unwrap();
-        assert_eq!(ve, json!({"ok": true, "value": "selam"}));
+        assert_eq!(serde_json::from_str::<Value>(&echo).unwrap(), json!({"ok": true, "value": "selam"}));
 
         let null_out = invoke_fn_ptr(test_null_str as *mut c_void, "str", &[], &[]);
-        let vn: Value = serde_json::from_str(&null_out).unwrap();
-        assert_eq!(vn, json!({"ok": true, "value": null}));
-    }
-
-    #[test]
-    fn invokes_6_f64_and_handles_nan_safely() {
-        let out = invoke_fn_ptr(
-            test_f64_6 as *mut c_void,
-            "f64",
-            &vec!["f64".into(); 6],
-            &["1.5".into(), "2.5".into(), "3.0".into(), "4.0".into(), "5.0".into(), "6.0".into()],
-        );
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["ok"], true);
-        assert!((v["value"].as_f64().unwrap() - 22.0).abs() < 1e-9);
+        assert_eq!(serde_json::from_str::<Value>(&null_out).unwrap(), json!({"ok": true, "value": null}));
 
         let nan_out = invoke_fn_ptr(test_nan as *mut c_void, "f64", &[], &[]);
-        let vnan: Value = serde_json::from_str(&nan_out).unwrap();
-        assert_eq!(vnan, json!({"ok": true, "value": null}));
+        assert_eq!(serde_json::from_str::<Value>(&nan_out).unwrap(), json!({"ok": true, "value": null}));
     }
 
     #[test]
-    fn rejects_more_than_8_args() {
+    fn rejects_more_than_max_args() {
         let out = invoke_fn_ptr(
             test_sum as *mut c_void,
             "i32",
-            &vec!["i32".into(); 9],
-            &vec!["1".into(); 9],
+            &vec!["i32".into(); MAX_ARGS + 1],
+            &vec!["1".into(); MAX_ARGS + 1],
         );
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["ok"], false);
