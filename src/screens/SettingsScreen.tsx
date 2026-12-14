@@ -289,7 +289,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <View style={s.aboutRow}><Text style={s.aboutLabel}>Sürüm</Text><Text style={s.aboutValue}>{appVersion.versionName} (build {appVersion.versionCode})</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>Geliştirici</Text><Text style={s.aboutValue}>GokturkA</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>Cihaz ABI</Text><Text style={s.aboutValue}>{deviceAbi}</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 101)'}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>Framework</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 102)'}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>Algılama Yöntemi</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? 'Vector Self-Scope (Birincil)' : moduleStatus.method}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>Protokol</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
         <View style={[s.aboutRow, { borderBottomWidth: 0, paddingBottom: 2 }]}>

@@ -1,10 +1,11 @@
 id=com.xhermes.module
 name=XHermes
-version=v2.0.2
-versionCode=202
+version=v2.1.0
+versionCode=210
 author=GokturkA
 description=React Native (Hermes/JSC) JS & Native (.so) enjeksiyonu, Frida Gadget, Canlı REPL, WebView izolasyonu ve uzak yönetim modülü.
 minApiVersion=101
-targetApiVersion=101
+targetApiVersion=102
 staticScope=false
 exceptionMode=protective
+autoHotReload=false

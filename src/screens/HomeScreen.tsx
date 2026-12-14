@@ -73,7 +73,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <View style={s.heroTextWrap}>
             <Text style={s.heroTitle}>{isActive ? 'Modül Çalışıyor' : 'Modül Pasif'}</Text>
             <Text style={s.heroVersion} numberOfLines={1}>
-              {moduleStatus.frameworkInfo || 'libxposed API 101'} · {deviceAbi}
+              {moduleStatus.frameworkInfo || 'libxposed API 102'} · {deviceAbi}
             </Text>
           </View>
         </View>

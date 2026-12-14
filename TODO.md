@@ -51,8 +51,8 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~**Sabit Release Keystore İmzası**: GitHub Actions Release APK'larının `debug.keystore` yerine GitHub Secrets üzerinden sabit bir release keystore ile imzalanması (veri kaybetmeden üzerine güncelleme için).~~ *(Tamamlandı — v1.7.0)*
 - ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden açılışta otomatik sessiz sürüm kontrolü + üst bildirim çubuğu ve manuel kontrol.~~ *(Tamamlandı — v1.4.0 / v1.8.0)*
 
-### 9. 🧩 LibXposed API 102 Güncellemesi
-- `io.github.libxposed:api` bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion` / `targetApiVersion`) ve `ModuleEntry.kt` kanca/servis entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.
+### ~~9. 🧩 LibXposed API 102 Güncellemesi~~ *(Tamamlandı — v2.1.0)*
+- ~~`io.github.libxposed:api` (`102.0.0`) bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion=101`, `targetApiVersion=102`, `autoHotReload=false`), ProGuard kurallarını ve `ModuleEntry.kt` (`detach()`) entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.~~ *(Tamamlandı — v2.1.0)*
 
 ### 10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma
 - Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym`, `libffi` veya dinamik çağrı konvansiyonu, olay kuyruğu ve JSI köprüsü) bellek güvenliği, daha temiz çapraz derleme (`cargo-ndk`) ve karışık tip/argüman desteği için **Rust** ile yeniden yazma.

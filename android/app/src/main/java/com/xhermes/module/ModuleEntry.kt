@@ -27,6 +27,7 @@ class ModuleEntry : XposedModule() {
 
         // Never hook System Server
         if (pkg == "android") {
+            tryDetachModule()
             return
         }
 
@@ -53,10 +54,10 @@ class ModuleEntry : XposedModule() {
             val fwLabel = try {
                 val name = this.javaClass.getMethod("getFrameworkName").invoke(this) as? String ?: "Vector / libxposed"
                 val ver = this.javaClass.getMethod("getFrameworkVersion").invoke(this) as? String ?: ""
-                val api = this.javaClass.getMethod("getApiVersion").invoke(this)?.toString() ?: "101"
+                val api = this.javaClass.getMethod("getApiVersion").invoke(this)?.toString() ?: "102"
                 "$name $ver (API $api)".trim()
             } catch (_: Throwable) {
-                "Vector / libxposed (API 101)"
+                "Vector / libxposed (API 102)"
             }
             hook(getInfoMethod)
                 .setPriority(XposedInterface.PRIORITY_HIGHEST)
@@ -66,6 +67,18 @@ class ModuleEntry : XposedModule() {
             XLog.i("Self-scope activation hook installed for com.xhermes ($fwLabel).")
         } catch (t: Throwable) {
             XLog.e("Failed to install self-scope activation hook", t)
+        }
+    }
+
+    private fun tryDetachModule() {
+        try {
+            val api = (this.javaClass.getMethod("getApiVersion").invoke(this) as? Number)?.toInt() ?: 101
+            if (api >= 102) {
+                this.javaClass.getMethod("detach").invoke(this)
+                XLog.i("Detached module callbacks for non-target/disabled process (libxposed API $api).")
+            }
+        } catch (_: Throwable) {
+            // Framework does not support API 102 detach() or already detached
         }
     }
 
@@ -123,6 +136,7 @@ class ModuleEntry : XposedModule() {
 
         if (!enabled) {
             XLog.i("Target app is not enabled in settings. Skipping hooks.")
+            tryDetachModule()
             return
         }
 

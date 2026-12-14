@@ -7,7 +7,13 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# Add any project specific keep options here:
+# LibXposed API 102 rules
+-dontwarn io.github.libxposed.annotation.**
+-adaptresourcefilecontents META-INF/xposed/java_init.list
+-keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
+}
+
+# XHermes module entry & self-scope probe
 -keep class com.xhermes.ModuleStatus { *; }
 -keep class com.xhermes.module.** { *; }
-
