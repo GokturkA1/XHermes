@@ -69,19 +69,17 @@
 
 ---
 
-## ⚠️ Mevcut Kararsızlıklar ve Bilinen Sorunlar
+## ⚠️ Mevcut Kararsızlıklar ve Bilinen Kısıtlar
 
-XHermes deneysel bir hook modülüdür ve hedef uygulamanın React Native sürümüne ve mimarisine bağlı olarak aşağıdaki kararsızlıklar yaşanabilir:
+XHermes hedef sürecin çalışma zamanına müdahale eden bir Xposed modülüdür; aşağıdaki durumlar hedef uygulamanın yapısına bağlı olarak yaşanabilir:
 
-1. **WebView Enjeksiyonu ve Yaşam Döngüsü Çökmeleri**:
-   - WebView açıkken geri tuşuna (`onBackPressed`) basıldığında veya Activity arka plana alındığında (`onPause`/`onDestroy`), React Native'in kendi dahili delegatörünün (`ReactActivityDelegate`) başlatılmamış olmasından kaynaklı NullPointer istisnaları oluşabilir.
-   - Hollow Process kapalıyken (Standart WebView Modu) bazı uygulamalar orijinal bundle'ı yüklemeye devam etmek isteyebilir.
+1. **Hollow Process Yan Etkileri**:
+   - `Application.onCreate` ve `ContentProvider` adımları baypas edildiğinde uygulamanın C++ veya Java tarafındaki yerel bağımlılıkları ilklendirilmez. Bu durumda enjekte edilen JS betiğinin çağırdığı Native Module'ler `undefined` dönebilir veya hedef uygulama beklenmedik şekilde kapanabilir.
+   - Standart WebView modunda (`Hollow Process` ve `Block Original Bundle` kapalıyken) bazı uygulamalar arka planda orijinal JS bundle'ını yüklemeye devam edebilir.
 
-2. **Hollow Process Yan Etkileri**:
-   - `Application.onCreate` ve `ContentProvider` adımları baypas edildiğinde uygulamanın C++ veya Java tarafındaki yerel bağımlılıkları ilklendirilmez. Bu durumda enjekte edilen JS betiğinin çağırdığı Native Module'ler `undefined` dönebilir veya uygulamanın kapanmasına yol açabilir.
-
-3. **React Native Sürüm Farklılıkları**:
-   - Bridgeless (New Architecture) kullanan uygulamalar ile eski mimariyi (Bridge) kullanan uygulamalarda kancalanan C++/Java sınıfları farklıdır. Her uygulama sürümünde kancalar %100 başarıyla ilklendirilemeyebilir.
+2. **React Native Sürüm & Obfuscation Farklılıkları**:
+   - Ağır karartma (R8 / ProGuard / DexGuard) uygulanmış veya özel çatallanmış React Native uygulamalarında kancalanan dahili Java sınıf/metot adları farklı olabileceğinden tüm kancalar her uygulamada eşleşmeyebilir.
+   - **Senkron JSI (`bindSync`) ABI Sınırı**: Modern RN (`0.84+`, `ICast` + `setRuntimeDataImpl` JSI ABI) uygulamalarında doğrudan senkron JSI (`ffiMode: "jsi"`) aktif olur; daha eski RN (`0.71–0.83`, pre-ICast ABI) uygulamalarında vtable çakışmasını önlemek için otomatik olarak `loopback` FFI (`ffiMode: "loopback"`) moduna düşülür (`bind()` / `callSymbol()` / `onEvent()` sorunsuz çalışmaya devam eder, yalnızca `bindSync()` devre dışı kalır).
 
 ---
 
@@ -136,11 +134,15 @@ Release APK'larının uygulama verilerini kaybetmeden üzerine güncellenebilmes
 ### Yerel Derleme Gereksinimleri
 - Node.js `v22+`
 - JDK `17+`
+- Rust (`stable` + `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` hedefleri) ve `autoconf` / `automake` / `libtool` (`libffi` için)
 - Android SDK (API `36`), Build Tools `36.0.0`, CMake `3.22.1` & NDK `27.1.12297006`
 
 ### Komutlar
 ```bash
 npm install
+
+# Rust + libffi FFI çekirdeğini 4 Android ABI için derle
+./android/xhermes-ffi/build-rust.sh
 
 cd android
 ./gradlew assembleDebug assembleRelease
