@@ -1,4 +1,4 @@
-# XHermes (v1.9.1)
+# XHermes (v2.0.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -17,11 +17,16 @@
   - Cihazdan **Dosya Seç (SAF)** ile veya uzak sunucu / VS Code üzerinden `.so` kütüphaneleri eklenebilir; kütüphaneler Binder IPC (`SettingsProvider`) üzerinden hedef sürecin özel deposuna aktarılıp ABI uyumluluğuna göre `System.load()` ile yüklenir.
   - **Yükleme Aşamaları**: `early` (`Application.attach` sonrası), `before_bundle` (bundle & Pre-Script öncesi) ve `after_bundle` (bundle sonrası).
   - **Doğrudan `JNI_OnLoad` (HTTP'siz, Sıfır Overhead Native Köprü)**: Enjekte edilen her `.so` hedef süreçte doğrudan `System.load()` ile yüklendiği için kütüphanenizdeki `JNI_OnLoad(JavaVM *vm, void *reserved)` fonksiyonu **herhangi bir HTTP/loopback katmanı olmadan** anında tetiklenir. Native C/C++ hook'ları (Dobby, ShadowHook, PLT/GOT vb.), JNI metot kayıtları veya doğrudan JSI bağlamaları bu yolla sıfır gecikmeyle kurulabilir.
-  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so`)**: `JNI_OnLoad` yazmadan saf `extern "C"` fonksiyonlarını Hermes JS'ten dinamik olarak çağırmak için `globalThis.__XHermes` kullanılabilir:
+  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so` — JSI `HostFunction` + Otomatik Fallback)**: `JNI_OnLoad` yazmadan saf `extern "C"` fonksiyonlarını Hermes JS'ten doğrudan çağırabilirsiniz. Uyumlu React Native çalışma zamanlarında **HTTP olmadan doğrudan JSI `HostFunction` (`ffiMode: "jsi"`)** üzerinden mikrosaniye gecikmeyle senkron çalışır; eski ABI'lerde otomatik olarak loopback köprüsüne düşer:
     ```js
-    await globalThis.__XHermes.hasSymbol("libsum.so", "sum");
+    // Senkron JSI çağrısı (HTTP yok, sıfır ağ overhead'i)
+    if (globalThis.__XHermes.jsiReady) {
+      const sumSync = globalThis.__XHermes.bindSync("libsum.so", "sum", "i32", ["i32", "i32"]);
+      const result = sumSync(3, 5); // 8
+    }
+    // Geriye dönük uyumlu async API (JSI aktifse arka planda HTTP açmadan JSI kullanır)
     const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
-    const result = await sum(3, 5); // 8
+    const asyncResult = await sum(3, 5); // 8
     ```
   - **Native → JS Olay / Callback Kuyruğu (`xhermes_emit_event` / `onEvent`)**: Enjekte edilen native `.so` kütüphaneleri kendi thread'lerinden `xhermes_emit_event(topic, jsonPayload)` çağırabilir; Hermes JS tarafı `globalThis.__XHermes.onEvent(topic, fn)` ile asenkron olayları dinleyebilir.
   - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.

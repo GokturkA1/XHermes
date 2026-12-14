@@ -19,8 +19,8 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~Hedef süreçte çalışan yerel loopback köprüsüne (`/eval` veya WebSocket REPL kanalı) canlı JS değerlendirme desteği ekleme.~~
 - ~~Web Studio, VS Code ve MCP (`xhermes_eval`) üzerinden çalışan uygulamanın Hermes çalışma zamanında anlık ifade çalıştırıp sonuç/nesne inceleyebilme.~~
 
-### 4. ⚡ Native FFI & Bundle (`.xhermes`) Sistemi İyileştirmeleri
-- **Synchronous FFI (JSI `HostFunction`)**: Mevcut async loopback (`fetch` / `Promise`) FFI köprüsüne ek olarak gerçek JSI `HostFunction` bağlama ile mikrosaniye gecikmeli senkron native çağrı desteği.
+### ~~4. ⚡ Native FFI & Bundle (`.xhermes`) Sistemi İyileştirmeleri~~ *(Tamamlandı — v2.0.0)*
+- ~~**Synchronous FFI (JSI `HostFunction`)**: Mevcut async loopback (`fetch` / `Promise`) FFI köprüsüne ek olarak gerçek JSI `HostFunction` bağlama (`bindSync`, `callSymbolSync`, `hasSymbolSync` + otomatik fallback) ile HTTP'siz, mikrosaniye gecikmeli senkron native çağrı desteği.~~ *(Tamamlandı — v2.0.0)*
 - ~~**Native → JS Olay / Callback Kuyruğu**: Vivox vb. native SDK'lardan gelen asenkron olayları JS tarafına iletmek için standart `globalThis.__XHermes.onEvent(topic, fn)` mekanizması.~~ *(Tamamlandı — v1.9.0)*
 - ~~**Bundle `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)**: Bundle içinden çıkan `.so` dosyalarını `xhermes_libs/bundles/<bundleId>/libxxx.so` alt klasörüne çıkararak orijinal dosya adlarını ve `DT_NEEDED` bağımlılıklarını tam koruma.~~ *(Tamamlandı — v1.6.0)*
 - ~~**Bundle Ayarları UI (`manifest.json` `options` Şeması)**: Modüllerin kendi kullanıcı ayarlarını (boolean, string, number, select) tanımlayabilmesi, Android / Web Studio / VS Code'da otomatik ayar penceresi üretilmesi ve `globalThis.__XHermes.getBundleOptions(id)` erişimi.~~ *(Tamamlandı — v1.6.0)*

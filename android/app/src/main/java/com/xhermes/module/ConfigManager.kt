@@ -471,7 +471,7 @@ object ConfigManager {
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
 
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.9.1)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v2.0.0)
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
@@ -480,6 +480,7 @@ object ConfigManager {
                   var FFI_PORT = $ffiPort;
                   var FFI_KEY = "$ffiKey";
                   var FFI_READY = $ffiReady;
+                  var JSI_READY = (typeof root.__xhermesJsiCall === 'function');
                   var LOOPBACK_READY = FFI_PORT > 0;
 
                   function findLib(nameOrId) {
@@ -529,7 +530,57 @@ object ConfigManager {
                     });
                   }
 
+                  function resolveLibPath(libNameOrId) {
+                    if (!libNameOrId) return '';
+                    if (typeof libNameOrId === 'string' && libNameOrId.charAt(0) === '/') return libNameOrId;
+                    var l = findLib(libNameOrId);
+                    return (l && l.path) ? l.path : '';
+                  }
+
+                  function hasSymbolSync(libNameOrId, symbolName) {
+                    if (typeof root.__xhermesJsiHas !== 'function') {
+                      throw new Error('[XHermes] Synchronous JSI bridge is not active on this runtime; use async hasSymbol()');
+                    }
+                    var p = resolveLibPath(libNameOrId);
+                    if (!p) return false;
+                    return !!root.__xhermesJsiHas(p, String(symbolName || ''));
+                  }
+
+                  function callSymbolSync(libNameOrId, symbolName, retType, argTypes, args) {
+                    if (typeof root.__xhermesJsiCall !== 'function') {
+                      throw new Error('[XHermes] Synchronous JSI bridge is not active on this runtime; use async callSymbol()');
+                    }
+                    var p = resolveLibPath(libNameOrId);
+                    if (!p) throw new Error('[XHermes] Library not found: ' + libNameOrId);
+                    var raw = root.__xhermesJsiCall(
+                      p,
+                      String(symbolName || ''),
+                      String(retType || 'i32'),
+                      JSON.stringify(argTypes || []),
+                      JSON.stringify((args || []).map(function(v) { return (v === null || v === undefined) ? '0' : String(v); }))
+                    );
+                    var parsed = JSON.parse(raw);
+                    if (!parsed || !parsed.ok) {
+                      throw new Error((parsed && parsed.error) ? parsed.error : 'JSI FFI call failed');
+                    }
+                    return parsed.value;
+                  }
+
+                  function bindSync(libNameOrId, symbolName, retType, argTypes) {
+                    return function() {
+                      var callArgs = Array.prototype.slice.call(arguments);
+                      return callSymbolSync(libNameOrId, symbolName, retType || 'i32', argTypes || [], callArgs);
+                    };
+                  }
+
                   function callSymbol(libNameOrId, symbolName, retType, argTypes, args) {
+                    if (typeof root.__xhermesJsiCall === 'function') {
+                      try {
+                        return Promise.resolve(callSymbolSync(libNameOrId, symbolName, retType, argTypes, args));
+                      } catch (e) {
+                        return Promise.reject(e);
+                      }
+                    }
                     return ffiPost('/ffi/call', {
                       lib: libNameOrId,
                       symbol: symbolName,
@@ -540,6 +591,13 @@ object ConfigManager {
                   }
 
                   function hasSymbol(libNameOrId, symbolName) {
+                    if (typeof root.__xhermesJsiHas === 'function') {
+                      try {
+                        return Promise.resolve(hasSymbolSync(libNameOrId, symbolName));
+                      } catch (e) {
+                        return Promise.reject(e);
+                      }
+                    }
                     return ffiPost('/ffi/has', {
                       lib: libNameOrId,
                       symbol: symbolName
@@ -586,7 +644,23 @@ object ConfigManager {
                   }
 
                   function pollNativeEvents() {
-                    if (eventPolling || !LOOPBACK_READY || typeof root.fetch !== 'function') return;
+                    if (eventPolling) return;
+                    if (typeof root.__xhermesJsiEvents === 'function') {
+                      try {
+                        var rawEv = root.__xhermesJsiEvents(eventLastId);
+                        var evData = JSON.parse(rawEv);
+                        if (evData && evData.ok && Array.isArray(evData.events)) {
+                          if (typeof evData.lastId === 'number' && evData.lastId > eventLastId) {
+                            eventLastId = evData.lastId;
+                          }
+                          for (var i = 0; i < evData.events.length; i++) {
+                            dispatchEventItem(evData.events[i]);
+                          }
+                        }
+                      } catch (_) {}
+                      return;
+                    }
+                    if (!LOOPBACK_READY || typeof root.fetch !== 'function') return;
                     eventPolling = true;
                     root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/events', {
                       method: 'POST',
@@ -637,10 +711,18 @@ object ConfigManager {
                   }
 
                   function emitEvent(topic, payload) {
+                    var strPayload = typeof payload === 'string' ? payload : JSON.stringify(payload === undefined ? null : payload);
+                    if (typeof root.__xhermesJsiEmit === 'function') {
+                      try {
+                        root.__xhermesJsiEmit(String(topic || ''), strPayload);
+                        return Promise.resolve({ ok: true });
+                      } catch (e) {
+                        return Promise.reject(e);
+                      }
+                    }
                     if (!LOOPBACK_READY || typeof root.fetch !== 'function') {
                       return Promise.reject(new Error('[XHermes] Loopback bridge unavailable'));
                     }
-                    var strPayload = typeof payload === 'string' ? payload : JSON.stringify(payload === undefined ? null : payload);
                     return root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/emit', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
@@ -724,9 +806,11 @@ object ConfigManager {
                   }
 
                   var bridge = {
-                    version: "1.9.1",
+                    version: "2.0.0",
                     abi: "$abi",
-                    ffiReady: FFI_READY,
+                    ffiReady: JSI_READY || FFI_READY,
+                    jsiReady: JSI_READY,
+                    ffiMode: JSI_READY ? 'jsi' : (FFI_READY ? 'loopback' : 'none'),
                     replReady: LOOPBACK_READY,
                     libs: libs,
                     bundleOptions: bundleOptions,
@@ -741,8 +825,11 @@ object ConfigManager {
                       return !!(l && l.loaded);
                     },
                     hasSymbol: hasSymbol,
+                    hasSymbolSync: hasSymbolSync,
                     callSymbol: callSymbol,
+                    callSymbolSync: callSymbolSync,
                     bind: bind,
+                    bindSync: bindSync,
                     onEvent: onEvent,
                     offEvent: offEvent,
                     emitEvent: emitEvent,

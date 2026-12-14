@@ -20,6 +20,10 @@ object NativeFfiBridge {
         private set
 
     @Volatile
+    var isJsiInstalled: Boolean = false
+        private set
+
+    @Volatile
     var port: Int = 0
         private set
 
@@ -60,6 +64,24 @@ object NativeFfiBridge {
 
     @JvmStatic
     external fun nativeDrainEvents(afterId: Long): String
+
+    @JvmStatic
+    external fun nativeInstallJsi(runtimePtr: Long): Boolean
+
+    fun installJsiOnRuntime(runtimePtr: Long): Boolean {
+        if (!isNativeLoaded || runtimePtr == 0L) return false
+        return try {
+            val ok = nativeInstallJsi(runtimePtr)
+            if (ok) {
+                isJsiInstalled = true
+                XLog.i("NativeFfiBridge: Synchronous JSI HostFunctions installed (ptr=0x${runtimePtr.toString(16)}).")
+            }
+            ok
+        } catch (t: Throwable) {
+            XLog.w("NativeFfiBridge: nativeInstallJsi failed (loopback fallback active): ${t.message}")
+            false
+        }
+    }
 
     @Synchronized
     fun configureRepl(resolver: ContentResolver, packageName: String) {

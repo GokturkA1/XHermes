@@ -832,9 +832,77 @@ class ModuleEntry : XposedModule() {
         return null
     }
 
+    private fun tryInstallJsiBridge(rnHost: Any) {
+        if (!NativeFfiBridge.isNativeLoaded) return
+        try {
+            var runtimePtr = 0L
+            // 1. Standard getJavaScriptContextHolder().get() (Legacy CatalystInstanceImpl & Bridgeless ReactInstance)
+            try {
+                val holderMethod = rnHost.javaClass.getMethod("getJavaScriptContextHolder")
+                val holder = holderMethod.invoke(rnHost)
+                if (holder != null) {
+                    val getMethod = holder.javaClass.getMethod("get")
+                    val ptr = getMethod.invoke(holder) as? Long ?: 0L
+                    if (ptr != 0L) runtimePtr = ptr
+                }
+            } catch (_: Throwable) {}
+
+            // 2. Fallback: declared getJavaScriptContext() on ReactInstance
+            if (runtimePtr == 0L) {
+                try {
+                    val ctxMethod = rnHost.javaClass.getDeclaredMethod("getJavaScriptContext")
+                    ctxMethod.isAccessible = true
+                    val ptr = ctxMethod.invoke(rnHost) as? Long ?: 0L
+                    if (ptr != 0L) runtimePtr = ptr
+                } catch (_: Throwable) {}
+            }
+
+            if (runtimePtr == 0L) {
+                XLog.i("XHermes JSI: JavaScriptContextHolder pointer unavailable; loopback fallback active.")
+                return
+            }
+
+            // Must install HostFunctions on the Hermes JS queue thread
+            var jsQueueThread: Any? = null
+            try {
+                val qCfg = rnHost.javaClass.getMethod("getReactQueueConfiguration").invoke(rnHost)
+                if (qCfg != null) {
+                    jsQueueThread = qCfg.javaClass.getMethod("getJSQueueThread").invoke(qCfg)
+                }
+            } catch (_: Throwable) {}
+
+            if (jsQueueThread != null) {
+                val isOnThread = try {
+                    jsQueueThread.javaClass.getMethod("isOnThread").invoke(jsQueueThread) as? Boolean ?: false
+                } catch (_: Throwable) {
+                    false
+                }
+                if (isOnThread) {
+                    NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+                } else {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    val runOnQueue = jsQueueThread.javaClass.getMethod("runOnQueue", Runnable::class.java)
+                    runOnQueue.invoke(jsQueueThread, Runnable {
+                        try {
+                            NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+                        } finally {
+                            latch.countDown()
+                        }
+                    })
+                    latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+            } else {
+                NativeFfiBridge.installJsiOnRuntime(runtimePtr)
+            }
+        } catch (t: Throwable) {
+            XLog.w("XHermes JSI install skipped (loopback fallback active): ${t.message}")
+        }
+    }
+
     private fun doPreInjection(catalystInstance: Any, loadSynchronously: Boolean) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
+            tryInstallJsiBridge(catalystInstance)
             val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
                 val fileLoadMethod = catalystInstance.javaClass.getDeclaredMethod(
@@ -902,6 +970,7 @@ class ModuleEntry : XposedModule() {
     private fun doPreInjectionBridgeless(reactInstance: Any, jsBundleLoaderClass: Class<*>) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
+            tryInstallJsiBridge(reactInstance)
             val preludePath = savedAppContext?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
                 val createFileLoaderMethod = jsBundleLoaderClass.getDeclaredMethod(
