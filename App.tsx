@@ -5,6 +5,7 @@ import {
   Animated,
   AppState,
   KeyboardAvoidingView,
+  Linking,
   NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
@@ -1035,6 +1036,35 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             }
           }
 
+          // Resolve Frida Gadget Ready Mode config
+          let resolvedFridaGadget: any = null;
+          if (manualEnabled && manual?.fridaGadget?.enabled) {
+            const fg = manual.fridaGadget;
+            const fgLib =
+              currentLibraries.find(l => l.id === fg.libraryId) ||
+              currentLibraries.find(
+                l =>
+                  l.name.toLowerCase().includes('frida') ||
+                  l.fileName.toLowerCase().includes('frida') ||
+                  l.name.toLowerCase().includes('gadget'),
+              );
+            if (fgLib) {
+              resolvedFridaGadget = {
+                enabled: true,
+                libraryId: fgLib.id,
+                name: fgLib.name,
+                fileName: fgLib.fileName,
+                abi: fgLib.abi || 'any',
+                sourcePath: fgLib.sourcePath || '',
+                mode: fg.mode || 'listen',
+                address: (fg.address || '127.0.0.1').trim() || '127.0.0.1',
+                port: Number(fg.port) > 0 && Number(fg.port) <= 65535 ? Number(fg.port) : 27042,
+                scriptCode: fg.scriptCode || '',
+                loadStage: fg.loadStage || 'early',
+              };
+            }
+          }
+
           resolvedConfigs.push({
             id: manual?.id || `bundle-pkg-${canonicalPkg}`,
             targetPackage: canonicalPkg,
@@ -1048,9 +1078,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             enableWebViewDebugging,
             webViewUrl,
             hollowProcess,
-            dynamicLibrariesEnabled: combinedLibs.length > 0,
+            dynamicLibrariesEnabled: combinedLibs.length > 0 || Boolean(resolvedFridaGadget?.enabled),
             dynamicLibraries: combinedLibs,
             bundleOptions,
+            fridaGadget: resolvedFridaGadget,
           });
         }
 
@@ -1237,7 +1268,117 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     updateConfigField('dynamicLibraryIds', nextIds);
   };
 
+  const parsePairingPayload = useCallback((raw: string): { serverUrl: string; token?: string } | null => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+
+    // 1. Deep-link URI: xhermes://pair?url=...&token=...
+    if (trimmed.toLowerCase().startsWith('xhermes://')) {
+      const qIdx = trimmed.indexOf('?');
+      if (qIdx === -1) return null;
+      const query = trimmed.slice(qIdx + 1);
+      const params: Record<string, string> = {};
+      for (const pair of query.split('&')) {
+        const eq = pair.indexOf('=');
+        if (eq > 0) {
+          const k = decodeURIComponent(pair.slice(0, eq)).trim();
+          const v = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')).trim();
+          params[k] = v;
+        }
+      }
+      if (!params.url) return null;
+      return { serverUrl: params.url, token: params.token || undefined };
+    }
+
+    // 2. JSON payload: {"url":"wss://...","token":"..."}
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const obj = JSON.parse(trimmed);
+        const url = typeof obj.url === 'string' ? obj.url.trim() : typeof obj.serverUrl === 'string' ? obj.serverUrl.trim() : '';
+        if (url) {
+          return { serverUrl: url, token: typeof obj.token === 'string' ? obj.token.trim() : undefined };
+        }
+      } catch {}
+    }
+
+    // 3. Direct ws:// or wss:// URL
+    if (/^(wss?|https?):\/\//i.test(trimmed)) {
+      const normalized = trimmed.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
+      return { serverUrl: normalized };
+    }
+    return null;
+  }, []);
+
+  const applyPairingPayload = useCallback((raw: string, silentInvalid = false): boolean => {
+    const parsed = parsePairingPayload(raw);
+    if (!parsed) {
+      if (!silentInvalid) {
+        Alert.alert('Geçersiz QR / Link', 'Geçerli bir XHermes eşleştirme QR kodu (xhermes://pair?url=...) bulunamadı.');
+      }
+      return false;
+    }
+    const next: RemoteSettings = {
+      ...remoteSettingsRef.current,
+      enabled: true,
+      serverUrl: parsed.serverUrl,
+      ...(parsed.token !== undefined ? { token: parsed.token } : {}),
+    };
+    setRemoteSettings(next);
+    remoteSettingsRef.current = next;
+    saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+    xhmpClientRef.current?.connect(next);
+    Alert.alert(
+      'Uzak Sunucu Eşleştirildi',
+      `Adres: ${parsed.serverUrl}${parsed.token ? '\nToken: Otomatik eklendi' : ''}\nBağlantı başlatılıyor...`,
+    );
+    return true;
+  }, [parsePairingPayload]);
+
+  useEffect(() => {
+    Linking.getInitialURL()
+      .then(url => {
+        if (url && url.toLowerCase().startsWith('xhermes://pair')) {
+          applyPairingPayload(url, true);
+        }
+      })
+      .catch(() => {});
+
+    const sub = Linking.addEventListener('url', event => {
+      if (event?.url && event.url.toLowerCase().startsWith('xhermes://pair')) {
+        applyPairingPayload(event.url, true);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [applyPairingPayload]);
+
+  const handleScanQrPair = async () => {
+    try {
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
+          title: 'Kamera İzni',
+          message: 'Web Studio QR kodunu taramak için kamera izni gereklidir.',
+          buttonPositive: 'İzin Ver',
+          buttonNegative: 'İptal',
+        });
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          Alert.alert('İzin Gerekli', 'QR taramak için kamera iznine izin vermelisiniz.');
+          return;
+        }
+      }
+      const raw: string = await XHermesModule.scanQrCode();
+      applyPairingPayload(raw);
+    } catch (e: any) {
+      if (e?.code === 'QR_CANCELLED') return;
+      Alert.alert('QR Tarama Hatası', e?.message || String(e));
+    }
+  };
+
   const updateRemoteSetting = <K extends keyof RemoteSettings>(key: K, value: RemoteSettings[K]) => {
+    if (key === 'serverUrl' && typeof value === 'string' && value.trim().toLowerCase().startsWith('xhermes://pair')) {
+      if (applyPairingPayload(value, true)) return;
+    }
     const next = { ...remoteSettingsRef.current, [key]: value };
     setRemoteSettings(next);
     if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
@@ -1616,6 +1757,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 saveStateToNative(configsRef.current, scriptsRef.current, next, true);
                 xhmpClientRef.current?.connect(next);
               }}
+              onScanQrPair={handleScanQrPair}
               themeMode={themeMode}
               onChangeThemeMode={updateThemeMode}
               navLayout={navLayout}

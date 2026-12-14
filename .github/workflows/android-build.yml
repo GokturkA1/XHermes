@@ -55,11 +55,31 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
+      - name: Decode Release Keystore (if configured)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${RELEASE_KEYSTORE_BASE64}" ]; then
+            echo "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > android/app/release.keystore
+            echo "Fixed Release Keystore decoded -> android/app/release.keystore"
+          else
+            echo "::notice::RELEASE_KEYSTORE_BASE64 secret is not set; Release APK will fall back to debug.keystore."
+          fi
+
       - name: Build Debug and Release APKs
         working-directory: android
+        env:
+          XHERMES_KEYSTORE_PATH: release.keystore
+          XHERMES_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          XHERMES_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          XHERMES_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           ./gradlew assembleDebug assembleRelease --no-daemon \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+
+      - name: Cleanup Release Keystore
+        if: always()
+        run: rm -f android/app/release.keystore
 
       - name: Verify native libraries in Release APK
         run: |

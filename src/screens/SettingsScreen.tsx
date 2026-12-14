@@ -18,6 +18,7 @@ interface SettingsScreenProps {
   remoteError: string | null;
   onUpdateRemoteSetting: (field: keyof RemoteSettings, value: any) => void;
   onConnectRemoteNow: () => void;
+  onScanQrPair: () => void;
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
   navLayout: NavLayoutMode;
@@ -43,6 +44,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   remoteError,
   onUpdateRemoteSetting,
   onConnectRemoteNow,
+  onScanQrPair,
   themeMode,
   onChangeThemeMode,
   navLayout,
@@ -170,14 +172,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {remoteError && (
           <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>Hata: {remoteError}</Text>
         )}
-        <TouchableOpacity
-          style={[s.btnPrimary, { marginTop: 12, alignSelf: 'stretch' }]}
-          onPress={onConnectRemoteNow}
-        >
-          <Text style={s.btnPrimaryText}>
-            {remoteState === 'connected' ? 'Bağlantıyı Yenile' : 'Şimdi Bağlan / Test Et'}
-          </Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+          <TouchableOpacity
+            style={[s.btnPrimary, { flex: 1 }]}
+            onPress={onConnectRemoteNow}
+          >
+            <Text style={s.btnPrimaryText}>
+              {remoteState === 'connected' ? 'Bağlantıyı Yenile' : 'Şimdi Bağlan / Test Et'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.refreshBtn, { paddingHorizontal: 14, justifyContent: 'center', alignItems: 'center' }]}
+            onPress={onScanQrPair}
+          >
+            <Text style={s.refreshBtnText}>QR Tara</Text>
+          </TouchableOpacity>
+        </View>
         <Text style={[s.hintText, { marginTop: 8 }]}>Cihaz ID: {remoteSettings.deviceId}</Text>
       </View>
 

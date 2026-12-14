@@ -7,6 +7,17 @@ export interface SavedScript {
 
 export type LibraryLoadStage = 'early' | 'before_bundle' | 'after_bundle';
 export type LibraryAbi = 'any' | 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86';
+export type FridaGadgetMode = 'listen' | 'wait' | 'script';
+
+export interface FridaGadgetConfig {
+  enabled: boolean;
+  libraryId: string | null;
+  mode: FridaGadgetMode;
+  address: string;
+  port: number;
+  scriptCode: string;
+  loadStage: LibraryLoadStage;
+}
 
 export interface DynamicLibrary {
   id: string;
@@ -75,6 +86,7 @@ export interface PackageConfig {
   hollowProcess: boolean;
   dynamicLibrariesEnabled?: boolean;
   dynamicLibraryIds?: string[];
+  fridaGadget?: FridaGadgetConfig;
 }
 
 export interface InstalledApp {

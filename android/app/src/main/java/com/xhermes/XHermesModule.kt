@@ -20,6 +20,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     private var pendingPickCustomName: String = ""
     private var pendingBundlePromise: Promise? = null
     private var pendingBackupPickPromise: Promise? = null
+    private var pendingQrPromise: Promise? = null
 
     private val logStreamRunning = AtomicBoolean(false)
     private val logBufferLock = Any()
@@ -35,6 +36,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         private const val REQUEST_PICK_SO = 9481
         private const val REQUEST_PICK_BUNDLE = 9482
         private const val REQUEST_PICK_BACKUP = 9483
+        private const val REQUEST_SCAN_QR = 9484
         private const val MAX_RECENT_LOGS = 300
         private val PKG_REGEX = Regex("^[a-zA-Z0-9._-]+$")
         private val LOGCAT_LINE_REGEX = Regex("^(\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFA])\\s+([^:]+):\\s?(.*)$")
@@ -43,6 +45,22 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     init {
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode == REQUEST_SCAN_QR) {
+                    val promise = pendingQrPromise ?: return
+                    pendingQrPromise = null
+                    if (resultCode != Activity.RESULT_OK || data == null) {
+                        promise.reject("QR_CANCELLED", "QR tarama iptal edildi.")
+                        return
+                    }
+                    val contents = data.getStringExtra(com.google.zxing.client.android.Intents.Scan.RESULT)
+                    if (contents.isNullOrBlank()) {
+                        promise.reject("QR_EMPTY", "QR kod içeriği okunamadı.")
+                    } else {
+                        promise.resolve(contents)
+                    }
+                    return
+                }
+
                 if (requestCode == REQUEST_PICK_BACKUP) {
                     val promise = pendingBackupPickPromise ?: return
                     pendingBackupPickPromise = null
@@ -950,6 +968,29 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("XHermesLogEntry", map)
         } catch (_: Throwable) {}
+    }
+
+    @ReactMethod
+    fun scanQrCode(promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null) {
+            promise.reject("NO_ACTIVITY", "Aktif ekran bulunamadı.")
+            return
+        }
+        try {
+            pendingQrPromise = promise
+            val options = com.journeyapps.barcodescanner.ScanOptions().apply {
+                setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                setPrompt("XHermes Web Studio QR kodunu okutun")
+                setBeepEnabled(false)
+                setOrientationLocked(false)
+            }
+            val intent = options.createScanIntent(activity)
+            activity.startActivityForResult(intent, REQUEST_SCAN_QR)
+        } catch (e: Exception) {
+            pendingQrPromise = null
+            promise.reject("QR_SCAN_ERROR", e.message, e)
+        }
     }
 
     private fun getSystemProperty(key: String): String? {

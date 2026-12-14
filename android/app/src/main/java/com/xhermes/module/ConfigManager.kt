@@ -37,6 +37,7 @@ object ConfigManager {
 
     var dynamicLibrariesEnabled = false
     var bundleOptionsJson: JSONObject = JSONObject()
+    var fridaGadgetMeta: JSONObject? = null
     val dynamicLibraries = mutableListOf<DynamicLibRuntimeEntry>()
     private val loadedLibraryIds = mutableSetOf<String>()
 
@@ -138,11 +139,16 @@ object ConfigManager {
             dynamicLibrariesEnabled = matchedConfig.optBoolean("dynamicLibrariesEnabled", false)
             bundleOptionsJson = matchedConfig.optJSONObject("bundleOptions") ?: JSONObject()
 
-            // Parse & stage dynamic libraries (.so) + built-in FFI bridge
+            // Parse & stage dynamic libraries (.so) + built-in FFI bridge + Frida Gadget Ready Mode
             dynamicLibraries.clear()
             loadedLibraryIds.clear()
+            fridaGadgetMeta = null
             if (dynamicLibrariesEnabled) {
                 stageAndInitFfiBridge(context, resolver)
+                val fgJson = matchedConfig.optJSONObject("fridaGadget")
+                if (fgJson != null && fgJson.optBoolean("enabled", false)) {
+                    stageFridaGadget(context, resolver, fgJson)
+                }
                 val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
                 if (libsJson != null) {
                     stageDynamicLibraries(context, resolver, libsJson)
@@ -210,6 +216,117 @@ object ConfigManager {
         } catch (t: Throwable) {
             XLog.e("Failed to stage/init NativeFfiBridge", t)
         }
+    }
+
+    private fun stageFridaGadget(
+        context: Context,
+        resolver: android.content.ContentResolver,
+        fgObj: JSONObject,
+    ) {
+        val processAbi = getProcessAbi()
+        val abi = fgObj.optString("abi", "any").trim().lowercase()
+        if (abi != "any" && abi.isNotEmpty() && !abi.equals(processAbi, ignoreCase = true)) {
+            XLog.w("Skipping Frida Gadget (ABI mismatch: lib=$abi, process=$processAbi)")
+            return
+        }
+
+        val targetLibsDir = File(context.filesDir, "xhermes_libs")
+        if (!targetLibsDir.exists()) targetLibsDir.mkdirs()
+
+        val rawRelPath = fgObj.optString("fileName", "libfrida-gadget.so").replace('\\', '/').trimStart('/')
+        val sourcePath = fgObj.optString("sourcePath", "").trim()
+        val mode = fgObj.optString("mode", "listen").trim().lowercase()
+        val address = fgObj.optString("address", "127.0.0.1").trim().ifEmpty { "127.0.0.1" }
+        val port = fgObj.optInt("port", 27042).let { if (it in 1..65535) it else 27042 }
+        val scriptCode = fgObj.optString("scriptCode", "")
+        val loadStage = fgObj.optString("loadStage", "early").trim().lowercase()
+
+        val gadgetFile = File(targetLibsDir, "libfrida-gadget.so")
+        val configFile = File(targetLibsDir, "libfrida-gadget.config.so")
+        val scriptFile = File(targetLibsDir, "frida-gadget-script.js")
+
+        val entry = DynamicLibRuntimeEntry(
+            id = "__frida_gadget__",
+            name = "Frida Gadget ($mode)",
+            fileName = "libfrida-gadget.so",
+            abi = abi,
+            loadStage = loadStage,
+            sourcePath = sourcePath,
+            hermesExportHint = "",
+        )
+
+        try {
+            var copied = false
+            if (rawRelPath.isNotEmpty() && !rawRelPath.contains("..")) {
+                try {
+                    val libUri = Uri.parse("content://com.xhermes.provider/libs/$rawRelPath")
+                    resolver.openInputStream(libUri)?.use { input ->
+                        gadgetFile.outputStream().use { output -> input.copyTo(output) }
+                        copied = true
+                    }
+                } catch (e: Throwable) {
+                    XLog.w("Provider stream failed for Frida Gadget '$rawRelPath': ${e.message}")
+                }
+            }
+            if (!copied && sourcePath.isNotEmpty()) {
+                val srcFile = File(sourcePath)
+                if (srcFile.exists() && srcFile.isFile) {
+                    srcFile.copyTo(gadgetFile, overwrite = true)
+                    copied = true
+                }
+            }
+
+            if (copied && gadgetFile.exists()) {
+                gadgetFile.setReadable(true, true)
+                gadgetFile.setExecutable(true, true)
+
+                val interaction = JSONObject()
+                when (mode) {
+                    "script" -> {
+                        scriptFile.writeText(scriptCode.ifBlank { "console.log('[XHermes] Frida Gadget script active');" })
+                        scriptFile.setReadable(true, true)
+                        interaction.put("type", "script")
+                        interaction.put("path", scriptFile.absolutePath)
+                    }
+                    "wait" -> {
+                        interaction.put("type", "listen")
+                        interaction.put("address", address)
+                        interaction.put("port", port)
+                        interaction.put("on_port_conflict", "fail")
+                        interaction.put("on_load", "wait")
+                    }
+                    else -> {
+                        interaction.put("type", "listen")
+                        interaction.put("address", address)
+                        interaction.put("port", port)
+                        interaction.put("on_port_conflict", "fail")
+                        interaction.put("on_load", "resume")
+                    }
+                }
+                val gadgetConfigJson = JSONObject().put("interaction", interaction)
+                configFile.writeText(gadgetConfigJson.toString(2))
+                configFile.setReadable(true, true)
+
+                entry.stagedPath = gadgetFile.absolutePath
+                fridaGadgetMeta = JSONObject().apply {
+                    put("enabled", true)
+                    put("mode", mode)
+                    put("address", address)
+                    put("port", port)
+                    put("loadStage", loadStage)
+                    put("configPath", configFile.absolutePath)
+                }
+                XLog.i("Staged Frida Gadget ($mode) -> ${gadgetFile.absolutePath} with config ${configFile.absolutePath}")
+            } else {
+                entry.error = "Frida Gadget binary could not be staged"
+                XLog.w("Failed to stage Frida Gadget binary")
+            }
+        } catch (t: Throwable) {
+            entry.error = t.message ?: "Frida Gadget stage error"
+            XLog.e("Error staging Frida Gadget", t)
+        }
+
+        dynamicLibraries.add(entry)
     }
 
     private fun stageDynamicLibraries(
@@ -351,11 +468,12 @@ object ConfigManager {
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
 
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.6.0)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v1.7.0)
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
                   var bundleOptions = ${bundleOptionsJson.toString()};
+                  var fridaGadget = ${fridaGadgetMeta?.toString() ?: "null"};
                   var FFI_PORT = $ffiPort;
                   var FFI_KEY = "$ffiKey";
                   var FFI_READY = $ffiReady;
@@ -432,11 +550,12 @@ object ConfigManager {
                   }
 
                   var bridge = {
-                    version: "1.6.0",
+                    version: "1.7.0",
                     abi: "$abi",
                     ffiReady: FFI_READY,
                     libs: libs,
                     bundleOptions: bundleOptions,
+                    fridaGadget: fridaGadget,
                     getBundleOptions: function(bundleId) {
                       if (!bundleId || !bundleOptions || !bundleOptions[bundleId]) return {};
                       return bundleOptions[bundleId];

@@ -1,4 +1,4 @@
-# XHermes (v1.6.0)
+# XHermes (v1.7.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -13,18 +13,23 @@
 - **Gelişmiş Uygulama İçi Kod Editörü**:
   - Yüksek kontrastlı JavaScript sözdizimi renklendirmesi, senkronize satır numaraları, hızlı ekleme çubuğu (`Tab`, `{}`, `()`, `[]`, `=>`, `""`, `;`, `console.log()`), Geri Al / İleri Al ve tam ekran düzenleme modu.
   - **Büyük Dosya Hızlı Modu (`>18 KB`)**: Büyük betiklerde donmayı önlemek için otomatik olarak hafif düz editöre geçer; küçük dosyalarda üst çubuktan tek dokunuşla **Renk / Düz** geçişi yapılabilir.
-- **Dynamic Library Injection (`.so`) ve Hermes FFI Köprüsü**:
+- **Dynamic Library Injection (`.so`), Doğrudan `JNI_OnLoad` ve Hermes FFI Köprüsü**:
   - Cihazdan **Dosya Seç (SAF)** ile veya uzak sunucu / VS Code üzerinden `.so` kütüphaneleri eklenebilir; kütüphaneler Binder IPC (`SettingsProvider`) üzerinden hedef sürecin özel deposuna aktarılıp ABI uyumluluğuna göre `System.load()` ile yüklenir.
   - **Yükleme Aşamaları**: `early` (`Application.attach` sonrası), `before_bundle` (bundle & Pre-Script öncesi) ve `after_bundle` (bundle sonrası).
-  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so`)**: `JNI_OnLoad` içeren kütüphanelerin yanı sıra düz `extern "C"` fonksiyonlarını da Hermes JS'ten doğrudan `globalThis.__XHermes` üzerinden çağırabilirsiniz:
+  - **Doğrudan `JNI_OnLoad` (HTTP'siz, Sıfır Overhead Native Köprü)**: Enjekte edilen her `.so` hedef süreçte doğrudan `System.load()` ile yüklendiği için kütüphanenizdeki `JNI_OnLoad(JavaVM *vm, void *reserved)` fonksiyonu **herhangi bir HTTP/loopback katmanı olmadan** anında tetiklenir. Native C/C++ hook'ları (Dobby, ShadowHook, PLT/GOT vb.), JNI metot kayıtları veya doğrudan JSI bağlamaları bu yolla sıfır gecikmeyle kurulabilir.
+  - **Yerleşik C++ `dlopen`/`dlsym` FFI Köprüsü (`libxhermes_ffi.so`)**: `JNI_OnLoad` yazmadan saf `extern "C"` fonksiyonlarını Hermes JS'ten dinamik olarak çağırmak için `globalThis.__XHermes` kullanılabilir:
     ```js
     await globalThis.__XHermes.hasSymbol("libsum.so", "sum");
     const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
     const result = await sum(3, 5); // 8
     ```
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
-- **Uzak Bağlantı ve Senkronizasyon (XHMP v1)**:
+- **Frida Gadget Hazır Modu**:
+  - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
+  - **Listen (Resume)**, **Wait-on-Load** ve **Script** modları arasında kolay geçiş, adres/port/aşama yapılandırması ve canlı config önizlemesi (Android + Web Studio senkronize).
+- **Uzak Bağlantı, QR Kod Eşleştirme ve Senkronizasyon (XHMP v1)**:
   - JSON-RPC 2.0 over WebSocket tabanlı **XHMP v1** protokolü ile [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server) ve [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode) uzantısına bağlanarak betik, hedef ayarları, `.so` kütüphaneleri ve `.zip`/`.xhermes` modül paketlerini çift yönlü senkronize eder.
+  - **Tek Dokunuşta QR Eşleştirme (`xhermes://pair`)**: Web Studio ayarlar penceresinde üretilen QR kodu uygulama içindeki **QR Tara** butonuyla veya telefon kamerasıyla okutarak sunucu adresi ve Auth Token'ı otomatik doldurup anında bağlanın.
 - **Bundle Paket (Modül) Desteği (`.xhermes` / `.zip`)**:
   - `manifest.json` + Pre/Post script + opsiyonel `.so` kütüphanelerini tek bir ZIP arşivinde toplayarak **Modüller** sekmesinden yükleme, aktif/pasif yapma ve kaldırma (mevcut manuel ayarlarla çakışmadan birleştirilir).
   - Detaylı paket ve manifest şeması için bkz: [docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md).
@@ -110,6 +115,13 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 ## 💻 Kaynak Koddan Derleme & CI/CD
 
 Proje GitHub Actions ([android-build.yml](.github/workflows/android-build.yml)) ile otomatik olarak Debug ve Release APK derler ve `v*` etiketlerinde GitHub Release oluşturur.
+
+### Sabit Release Keystore İmzası (GitHub Secrets)
+Release APK'larının uygulama verilerini kaybetmeden üzerine güncellenebilmesi için aşağıdaki 4 GitHub Repository Secret'ını tanımlayabilirsiniz (tanımlı değilse CI otomatik olarak `debug.keystore` ile imzalamaya devam eder):
+- `RELEASE_KEYSTORE_BASE64`: `base64 -w 0 release.keystore` çıktısı
+- `RELEASE_KEYSTORE_PASSWORD`: Keystore parolası
+- `RELEASE_KEY_ALIAS`: Key alias adı
+- `RELEASE_KEY_PASSWORD`: Key parolası
 
 ### Yerel Derleme Gereksinimleri
 - Node.js `v22+`

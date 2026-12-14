@@ -5,7 +5,10 @@ import { ICONS } from '../constants/defaults';
 import { ThemeCtx } from '../theme/theme';
 import {
   DynamicLibrary,
+  FridaGadgetConfig,
+  FridaGadgetMode,
   InstalledApp,
+  LibraryLoadStage,
   PackageConfig,
   SavedScript,
 } from '../types/xhermes';
@@ -336,6 +339,157 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               </>
             )}
           </View>
+
+          <Divider />
+
+          {/* Frida Gadget Ready Mode */}
+          {(() => {
+            const autoGadgetLib = dynamicLibraries.find(
+              l =>
+                l.name.toLowerCase().includes('frida') ||
+                l.fileName.toLowerCase().includes('frida') ||
+                l.name.toLowerCase().includes('gadget'),
+            );
+            const fg: FridaGadgetConfig = {
+              enabled: false,
+              libraryId: autoGadgetLib?.id || null,
+              mode: 'listen',
+              address: '127.0.0.1',
+              port: 27042,
+              scriptCode: "console.log('[XHermes] Frida Gadget script active');",
+              loadStage: 'early',
+              ...(selectedConfig.fridaGadget || {}),
+            };
+            const updateFg = (patch: Partial<FridaGadgetConfig>) => {
+              onUpdateConfigField('fridaGadget', { ...fg, ...patch });
+            };
+            const previewConfig =
+              fg.mode === 'script'
+                ? { interaction: { type: 'script', path: '.../xhermes_libs/frida-gadget-script.js' } }
+                : {
+                    interaction: {
+                      type: 'listen',
+                      address: fg.address || '127.0.0.1',
+                      port: Number(fg.port) || 27042,
+                      on_port_conflict: 'fail',
+                      on_load: fg.mode === 'wait' ? 'wait' : 'resume',
+                    },
+                  };
+
+            return (
+              <View>
+                <SettingRow
+                  title="Frida Gadget Hazır Modu"
+                  description="libfrida-gadget.so ile otomatik libfrida-gadget.config.so üretip hedef sürece erken aşamada enjekte eder."
+                  value={fg.enabled}
+                  onToggle={val => updateFg({ enabled: val })}
+                />
+                {fg.enabled && (
+                  <View style={{ marginTop: 8 }}>
+                    <Text style={s.miniLabel}>Frida Gadget .so Kütüphanesi</Text>
+                    {dynamicLibraries.length === 0 ? (
+                      <Text style={[s.hintText, { color: C.warning, marginBottom: 8 }]}>
+                        Henüz .so kütüphanesi yok. Önce Scriptler sekmesinden {deviceAbi} için libfrida-gadget.so dosyasını ekleyin.
+                      </Text>
+                    ) : (
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
+                        {dynamicLibraries.map(lib => (
+                          <Pill
+                            key={lib.id}
+                            label={lib.name}
+                            selected={fg.libraryId === lib.id}
+                            onPress={() => updateFg({ libraryId: lib.id })}
+                          />
+                        ))}
+                      </ScrollView>
+                    )}
+
+                    <Text style={[s.miniLabel, { marginTop: 8 }]}>Etkileşim Modu (libfrida-gadget.config.so)</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                      {(
+                        [
+                          { id: 'listen', label: 'Listen (Resume)' },
+                          { id: 'wait', label: 'Wait-on-Load' },
+                          { id: 'script', label: 'Script Modu' },
+                        ] as { id: FridaGadgetMode; label: string }[]
+                      ).map(m => (
+                        <Pill
+                          key={m.id}
+                          label={m.label}
+                          selected={fg.mode === m.id}
+                          onPress={() => updateFg({ mode: m.id })}
+                        />
+                      ))}
+                    </View>
+
+                    {fg.mode !== 'script' ? (
+                      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                        <View style={{ flex: 2 }}>
+                          <Text style={s.miniLabel}>Adres</Text>
+                          <TextInput
+                            style={[s.input, { marginBottom: 0 }]}
+                            placeholder="127.0.0.1"
+                            placeholderTextColor={C.outline}
+                            value={fg.address}
+                            onChangeText={val => updateFg({ address: val })}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={s.miniLabel}>Port</Text>
+                          <TextInput
+                            style={[s.input, { marginBottom: 0 }]}
+                            placeholder="27042"
+                            placeholderTextColor={C.outline}
+                            value={String(fg.port || 27042)}
+                            onChangeText={val => {
+                              const n = parseInt(val.replace(/[^0-9]/g, ''), 10);
+                              updateFg({ port: Number.isFinite(n) ? n : 27042 });
+                            }}
+                            keyboardType="numeric"
+                          />
+                        </View>
+                      </View>
+                    ) : (
+                      <View style={{ marginBottom: 8 }}>
+                        <Text style={s.miniLabel}>Frida Gadget Script (JS)</Text>
+                        <TextInput
+                          style={[s.input, { minHeight: 84, textAlignVertical: 'top', fontFamily: 'monospace', fontSize: 12 }]}
+                          multiline
+                          placeholder="console.log('[Frida] Ready');"
+                          placeholderTextColor={C.outline}
+                          value={fg.scriptCode}
+                          onChangeText={val => updateFg({ scriptCode: val })}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                        />
+                      </View>
+                    )}
+
+                    <Text style={s.miniLabel}>Yükleme Aşaması</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                      {(['early', 'before_bundle', 'after_bundle'] as LibraryLoadStage[]).map(st => (
+                        <Pill
+                          key={st}
+                          label={st}
+                          selected={fg.loadStage === st}
+                          onPress={() => updateFg({ loadStage: st })}
+                        />
+                      ))}
+                    </View>
+
+                    <Text style={[s.miniLabel, { marginBottom: 4 }]}>Üretilecek Config Önizleme</Text>
+                    <View style={{ backgroundColor: C.surfaceHigh, borderRadius: 10, padding: 10 }}>
+                      <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurfaceVar }}>
+                        {JSON.stringify(previewConfig, null, 2)}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </View>
+            );
+          })()}
         </View>
       )}
     </ScrollView>

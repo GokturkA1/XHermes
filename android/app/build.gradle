@@ -85,8 +85,8 @@ android {
         applicationId "com.xhermes"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 160
-        versionName "1.6.0"
+        versionCode 170
+        versionName "1.7.0"
     }
     signingConfigs {
         debug {
@@ -95,15 +95,26 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            def ksPath = System.getenv("XHERMES_KEYSTORE_PATH") ?: findProperty("XHERMES_KEYSTORE_PATH") ?: "release.keystore"
+            def ksFile = file(ksPath)
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword System.getenv("XHERMES_KEYSTORE_PASSWORD") ?: findProperty("XHERMES_KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("XHERMES_KEY_ALIAS") ?: findProperty("XHERMES_KEY_ALIAS") ?: ""
+                keyPassword System.getenv("XHERMES_KEY_PASSWORD") ?: findProperty("XHERMES_KEY_PASSWORD") ?: ""
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Uses fixed release keystore when XHERMES_KEYSTORE_PATH / release.keystore is provided,
+            // otherwise falls back to debug.keystore for local / fork PR builds.
+            def hasReleaseKeystore = signingConfigs.release.storeFile != null && signingConfigs.release.storeFile.exists()
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
@@ -116,6 +127,10 @@ dependencies {
     compileOnly 'de.robv.android.xposed:api:82'
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation('com.journeyapps:zxing-android-embedded:4.3.0') {
+        transitive = false
+    }
+    implementation 'com.google.zxing:core:3.5.3'
 
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
