@@ -1,6 +1,6 @@
 [package]
 name = "xhermes_ffi_core"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 description = "Memory-safe Rust FFI (libffi) & Native Event core for XHermes"
 license = "MIT"
