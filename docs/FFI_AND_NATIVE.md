@@ -4,7 +4,7 @@
 
 # XHermes Native `.so` Injection, `JNI_OnLoad` & FFI Reference
 
-This document provides a complete reference for injecting native C/C++/Rust `.so` libraries into React Native processes with **XHermes** (`v2.0+`), covering both integration paths (**`JNI_OnLoad`** and **`extern "C"` FFI**), the **Rust + `libffi` + Synchronous JSI `HostFunction`** layer, the **Native → JS Event Queue**, and the full **`globalThis.__XHermes`** API.
+This document provides a complete reference for injecting native C/C++/Rust `.so` libraries into React Native processes with **XHermes**, covering both integration paths (**`JNI_OnLoad`** and **`extern "C"` FFI**), the **Rust + `libffi` + Synchronous JSI `HostFunction`** layer, the **Native → JS Event Queue**, and the full **`globalThis.__XHermes`** API.
 
 > **Note:** In React Native / Hermes, always access the global object via **`globalThis`** rather than `global` (`globalThis.__XHermes`).
 
@@ -61,10 +61,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Path B: Plain `extern "C"` Functions & Built-in FFI Bridge (`libxhermes_ffi.so`)
 
-To call plain C/C++/Rust functions directly from Hermes JS without writing JNI boilerplate, use XHermes's built-in **Rust + `libffi` (`xhermes_ffi_core`)** bridge (**`libxhermes_ffi.so`**). As of `v2.2.1+`, the FFI call engine (`libffi` `ffi_call` with mixed types & up to 32 arguments), `dlopen` handle cache, panic guard (`catch_unwind`), `serde_json` marshalling, and event ring buffer are implemented in memory-safe **Rust**, paired with a thin C++20 JSI adapter (`jsi_shim.cpp`) and linker `--version-script` symbol isolation.
+To call plain C/C++/Rust functions directly from Hermes JS without writing JNI boilerplate, use XHermes's built-in **Rust + `libffi` (`xhermes_ffi_core`)** bridge (**`libxhermes_ffi.so`**). The FFI call engine (`libffi` `ffi_call` with mixed types & up to 32 arguments), `dlopen` handle cache, panic guard (`catch_unwind`), `serde_json` marshalling, and event ring buffer are implemented in memory-safe **Rust**, paired with a thin C++20 JSI adapter (`jsi_shim.cpp`) and linker `--version-script` symbol isolation.
 
 #### Transport Layer (`ffiMode`)
-1. **Synchronous JSI `HostFunction` (`ffiMode === "jsi"`, Primary — `v2.0.0+`)**:
+1. **Synchronous JSI `HostFunction` (`ffiMode === "jsi"`, Primary)**:
    - XHermes captures the target React Native process's `facebook::jsi::Runtime*` and probes the loaded `libjsi.so` / `libreactnative.so` ELF `PT_DYNAMIC` → `DT_STRTAB` directly via `dl_iterate_phdr` (bypassing Android linker namespace / `RTLD_LOCAL` isolation).
    - When the ABI matches (`RN 0.84+`, `ICast` + `setRuntimeDataImpl`), it installs C++ `HostFunction`s directly onto Hermes `globalThis` (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
    - **No HTTP server, port, or `fetch` is used** — calls execute synchronously in memory with microsecond latency (`bindSync`, `callSymbolSync`, `hasSymbolSync`).
@@ -138,7 +138,7 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 | `"f32"` | `float` | ✓ *(mixed lists supported)* | ✓ | `number` |
 | `"f64"` | `double` | ✓ *(mixed lists supported)* | ✓ | `number` |
 
-### Argument Limits & `libffi` Dynamic Calling (`v2.2.1+`)
+### Argument Limits & `libffi` Dynamic Calling
 - **Maximum Arguments:** **0 to 32 arguments** (`argTypes.length <= 32`).
 - **Arbitrary Mixed Types:** Powered by `libffi` (`ffi_call`), `str`, `f64`, `i32`, `f32`, `u64`, `ptr`, `bool`, and `i8`–`u32` arguments can be mixed in any order (e.g. `fn(const char*, double, int32_t, float, uint64_t)`).
 - **Full 32-bit & 64-bit ABI Compliance:** Register pairs and stack alignment for 64-bit `i64`/`u64`/`f64` values across `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64` are handled automatically by `libffi` (`NaN`/`Infinity` returns serialize safely as `null`).
@@ -167,7 +167,7 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 
 | Property | Type | Description |
 | :--- | :--- | :--- |
-| `version` | `string` | Active XHermes runtime prelude version (e.g. `"2.2.3"`). |
+| `version` | `string` | Active XHermes runtime prelude version string. |
 | `abi` | `string` | Actual ABI of the target Android process (`"arm64-v8a"`, `"armeabi-v7a"`, `"x86_64"`, `"x86"`). |
 | `ffiReady` | `boolean` | Whether JSI or Loopback FFI bridge is ready for calls. |
 | `jsiReady` | `boolean` | Whether synchronous JSI `HostFunction` bridge is active in this process. |

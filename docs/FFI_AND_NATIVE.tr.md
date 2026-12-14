@@ -4,7 +4,7 @@
 
 # XHermes Native `.so` Enjeksiyonu, `JNI_OnLoad` & FFI Referans Dokümantasyonu
 
-Bu doküman, **XHermes** (`v2.0+`) üzerinde hedef React Native süreçlerine native C/C++ `.so` kütüphaneleri enjekte etmenin iki temel yolunu (**`JNI_OnLoad`** ve **`extern "C"` FFI**), **Senkron JSI `HostFunction`** katmanını, **Native → JS Olay Kuyruğunu** ve **`globalThis.__XHermes`** API'sinin tüm özellik ve metotlarını eksiksiz olarak açıklar.
+Bu doküman, **XHermes** üzerinde hedef React Native süreçlerine native C/C++ `.so` kütüphaneleri enjekte etmenin iki temel yolunu (**`JNI_OnLoad`** ve **`extern "C"` FFI**), **Senkron JSI `HostFunction`** katmanını, **Native → JS Olay Kuyruğunu** ve **`globalThis.__XHermes`** API'sinin tüm özellik ve metotlarını eksiksiz olarak açıklar.
 
 > **Not:** React Native / Hermes ortamında global nesne `global` yerine **`globalThis`** olarak erişilmelidir (`globalThis.__XHermes`).
 
@@ -62,10 +62,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Yöntem B: Saf `extern "C"` Fonksiyonları & Yerleşik FFI Köprüsü (`libxhermes_ffi.so`)
 
-`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust + `libffi` çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. `v2.2.1` itibarıyla FFI çağrı motoru (`libffi` `ffi_call`, karışık tip + 32 argüman desteği), `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
+`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust + `libffi` çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. FFI çağrı motoru (`libffi` `ffi_call`, karışık tip + 32 argüman desteği), `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
 
 #### Çalışma Katmanı (`ffiMode`)
-1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil — `v2.0.0+`)**:
+1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil)**:
    - XHermes, hedef React Native uygulamasının `facebook::jsi::Runtime*` işaretçisini yakalar ve ABI uyumluluğunu `dlsym` ile doğrular.
    - Uyumluysa doğrudan Hermes `globalThis` üzerine C++ `HostFunction`'lar kurar (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
    - **HTTP sunucusu, port veya `fetch` kullanılmaz** — çağrılar doğrudan bellek içi C++ üzerinden mikrosaniye gecikmeyle **senkron** çalışır (`bindSync`, `callSymbolSync`, `hasSymbolSync`).
@@ -137,7 +137,7 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 | `"f32"` | `float` | ✓ *(karışık listeler dahil)* | ✓ | `number` |
 | `"f64"` | `double` | ✓ *(karışık listeler dahil)* | ✓ | `number` |
 
-### Argüman Sayısı ve `libffi` Dinamik Çağrı Desteği (`v2.2.1+`)
+### Argüman Sayısı ve `libffi` Dinamik Çağrı Desteği
 - **Maksimum Argüman Sayısı:** **0 ile 32 arası argüman** desteklenir (`argTypes.length <= 32`).
 - **Karışık Tipler Serbesttir:** `libffi` (`ffi_call`) sayesinde aynı fonksiyonda `str`, `f64`, `i32`, `f32`, `u64`, `ptr`, `bool`, `i8`–`u32` argümanları herhangi bir sırada serbestçe karıştırılabilir (ör. `fn(const char*, double, int32_t, float, uint64_t)`).
 - **32-bit & 64-bit Tam ABI Uyumu:** `arm64-v8a`, `armeabi-v7a`, `x86` ve `x86_64` üzerinde 64-bit `i64`/`u64`/`f64` kayıt çiftleri ve yığın hizalamaları `libffi` tarafından otomatik yönetilir (`NaN`/`Infinity` dönüşleri güvenli biçimde `null` olur).
@@ -167,7 +167,7 @@ mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
 
 | Özellik | Tip | Açıklama |
 | :--- | :--- | :--- |
-| `version` | `string` | Yüklü XHermes runtime prelude sürümü (ör. `"2.0.2"`). |
+| `version` | `string` | Yüklü XHermes runtime prelude sürüm dizgisi. |
 | `abi` | `string` | Hedef Android sürecinin gerçek ABI'si (`"arm64-v8a"`, `"armeabi-v7a"`, `"x86_64"`, `"x86"`). |
 | `ffiReady` | `boolean` | JSI veya Loopback FFI köprüsünün çağrıya hazır olup olmadığı. |
 | `jsiReady` | `boolean` | Senkron C++ JSI `HostFunction` köprüsünün bu süreçte aktif olup olmadığı. |

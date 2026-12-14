@@ -137,7 +137,7 @@ Oluşturulan `.xhermes` veya `.zip` dosyasını şu yollarla kurabilirsiniz:
 
 ---
 
-## ⚙️ Modül Ayarları (`options` Şeması — v1.6.0+)
+## ⚙️ Modül Ayarları (`options` Şeması)
 
 Modüller kullanıcı tarafından yapılandırılabilir ayarlar tanımlayabilir. XHermes Android, Web Studio ve VS Code bu şemadan otomatik ayar arayüzü üretir ve değerleri hedef uygulamada `globalThis.__XHermes.getBundleOptions(bundleId)` üzerinden erişilebilir kılar:
 
@@ -180,6 +180,6 @@ if (opts.debugMode) console.log("[MyModule] Region:", opts.region);
 
 ---
 
-## 🧩 `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu — v1.6.0+)
+## 🧩 `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)
 
 Bundle içindeki `.so` kütüphaneleri artık önekli isim yerine izole `xhermes_libs/bundles/<bundleId>/<orijinalAd>.so` klasörüne çıkarılır ve hedef sürece de aynı izole alt klasörle aktarılır. Böylece çoklu `.so` bağımlılıklarında (`DT_NEEDED`, `SONAME`, `dlopen(..., RTLD_NOLOAD)`) orijinal dosya adları %100 korunur.

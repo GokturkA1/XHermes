@@ -10,9 +10,8 @@ Yalnızca en güncel minor sürüm serisi aktif güvenlik yamaları ve hata düz
 
 | Sürüm | Destek Durumu |
 | :--- | :---: |
-| `2.2.x` | ✅ |
-| `2.1.x` | ⚠️ Yalnızca kritik düzeltmeler |
-| `< 2.1.0` | ❌ |
+| En güncel sürüm ([Releases](https://github.com/GokturkA1/XHermes/releases/latest)) | ✅ |
+| Eski sürümler | ❌ |
 
 ---
 
@@ -24,7 +23,7 @@ Bunun yerine **GitHub Security Advisories** üzerinden özel olarak bildirin:
 - https://github.com/GokturkA1/XHermes/security/advisories/new
 
 Bildiriminizde lütfen şu bilgileri ekleyin:
-1. Etkilenen bileşen ve sürüm (örn. `XHermes v2.2.3`, `libxhermes_ffi.so`, `XHermes-Remote-Server`).
+1. Etkilenen bileşen ve kurulu sürüm (örn. `XHermes`, `libxhermes_ffi.so`, `XHermes-Remote-Server`).
 2. Açık yeniden üretim adımları veya PoC.
 3. Olası etki (örn. yetkisiz IPC erişimi, XHMP v1 üzerinden uzaktan kod çalıştırma, Zip-Slip aşımı).
 

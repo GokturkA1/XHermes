@@ -2,7 +2,7 @@
   🌐 <b>Language / Dil:</b> <b>English</b> | <a href="README.tr.md">Türkçe</a>
 </p>
 
-# XHermes (v2.2.3)
+# XHermes
 
 **XHermes** is an **Xposed / LSPosed / Vector / LSPatch** module for Android designed to intercept React Native (**Hermes**, **Static Hermes**, and **JSC**) JavaScript bundle loading, inject custom pre/post scripts, load native `.so` libraries and invoke them synchronously from Hermes via **Rust + `libffi` + JSI**, block original JS bundles, inject an isolated full-screen WebView, manage **Frida Gadget**, and control everything remotely via Web Studio, VS Code, or MCP.
 

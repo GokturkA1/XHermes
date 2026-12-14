@@ -10,9 +10,8 @@ Only the latest minor release series receives active security patches and bug fi
 
 | Version | Supported |
 | :--- | :---: |
-| `2.2.x` | ✅ |
-| `2.1.x` | ⚠️ Critical fixes only |
-| `< 2.1.0` | ❌ |
+| Latest release ([Releases](https://github.com/GokturkA1/XHermes/releases/latest)) | ✅ |
+| Older releases | ❌ |
 
 ---
 
@@ -24,7 +23,7 @@ Instead, report it privately via **GitHub Security Advisories**:
 - https://github.com/GokturkA1/XHermes/security/advisories/new
 
 Please include:
-1. Affected component and version (e.g., `XHermes v2.2.3`, `libxhermes_ffi.so`, `XHermes-Remote-Server`).
+1. Affected component and installed version (e.g., `XHermes`, `libxhermes_ffi.so`, `XHermes-Remote-Server`).
 2. Clear reproduction steps or proof-of-concept.
 3. Potential impact (e.g., unauthorized IPC access, remote code execution via XHMP v1, Zip-Slip bypass).
 

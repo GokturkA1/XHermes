@@ -137,7 +137,7 @@ Install the resulting `.xhermes` / `.zip` via:
 
 ---
 
-## ⚙️ Module Options (`options` Schema — v1.6.0+)
+## ⚙️ Module Options (`options` Schema)
 
 Bundles can declare user-configurable settings. XHermes Android, Web Studio, and VS Code automatically render a settings UI from this schema and expose saved values in Hermes JS via `globalThis.__XHermes.getBundleOptions(bundleId)`:
 
@@ -180,6 +180,6 @@ if (opts.debugMode) console.log("[MyModule] Region:", opts.region);
 
 ---
 
-## 🧩 `.so` Directory Isolation (`SONAME` / `DT_NEEDED` Compatibility — v1.6.0+)
+## 🧩 `.so` Directory Isolation (`SONAME` / `DT_NEEDED` Compatibility)
 
 Native `.so` libraries inside bundles are extracted into an isolated directory `xhermes_libs/bundles/<bundleId>/<originalName>.so` and staged into the target process under the same isolated subdirectory. This preserves original filenames 100% for multi-`.so` dependency chains (`DT_NEEDED`, `SONAME`, `dlopen(..., RTLD_NOLOAD)`).
