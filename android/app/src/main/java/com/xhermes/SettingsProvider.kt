@@ -9,8 +9,74 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.ArrayDeque
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class SettingsProvider : ContentProvider() {
+    data class ReplCommand(val id: String, val code: String, val createdAt: Long)
+    data class ReplResult(val ok: Boolean, val value: String, val error: String?)
+
+    object ReplBroker {
+        private val pendingByPkg = ConcurrentHashMap<String, ArrayDeque<ReplCommand>>()
+        private val latches = ConcurrentHashMap<String, CountDownLatch>()
+        private val results = ConcurrentHashMap<String, ReplResult>()
+
+        fun enqueueAndWait(packageName: String, code: String, timeoutMs: Long): ReplResult {
+            val pkg = packageName.trim().lowercase()
+            val id = UUID.randomUUID().toString()
+            val latch = CountDownLatch(1)
+            latches[id] = latch
+
+            val queue = pendingByPkg.getOrPut(pkg) { ArrayDeque() }
+            synchronized(queue) {
+                if (queue.size >= 32) queue.pollFirst()
+                queue.addLast(ReplCommand(id, code, System.currentTimeMillis()))
+            }
+
+            return try {
+                val completed = latch.await(timeoutMs.coerceIn(1000L, 60000L), TimeUnit.MILLISECONDS)
+                val res = results.remove(id)
+                latches.remove(id)
+                if (!completed || res == null) {
+                    ReplResult(
+                        ok = false,
+                        value = "",
+                        error = "REPL zaman aşımı ($packageName). Hedef uygulamanın açık ve XHermes tarafından kancalanmış olduğundan emin olun.",
+                    )
+                } else {
+                    res
+                }
+            } catch (e: InterruptedException) {
+                latches.remove(id)
+                results.remove(id)
+                ReplResult(ok = false, value = "", error = "REPL kesildi: ${e.message}")
+            }
+        }
+
+        fun pollForPackage(packageName: String): List<ReplCommand> {
+            val pkg = packageName.trim().lowercase()
+            val queue = pendingByPkg[pkg] ?: return emptyList()
+            val out = mutableListOf<ReplCommand>()
+            val now = System.currentTimeMillis()
+            synchronized(queue) {
+                while (queue.isNotEmpty()) {
+                    val cmd = queue.pollFirst() ?: break
+                    if (now - cmd.createdAt < 65000L) {
+                        out.add(cmd)
+                    }
+                }
+            }
+            return out
+        }
+
+        fun complete(id: String, ok: Boolean, value: String, error: String?) {
+            results[id] = ReplResult(ok = ok, value = value, error = error)
+            latches[id]?.countDown()
+        }
+    }
     override fun onCreate(): Boolean = true
 
     override fun query(
@@ -22,6 +88,17 @@ class SettingsProvider : ContentProvider() {
     ): Cursor? {
         val context = context ?: return null
         val path = uri.path ?: ""
+
+        // Live Hermes REPL: target process polls pending eval commands
+        if (path.startsWith("/repl/poll")) {
+            val pkg = uri.getQueryParameter("pkg") ?: ""
+            val cmds = if (pkg.isNotBlank()) ReplBroker.pollForPackage(pkg) else emptyList()
+            val cursor = MatrixCursor(arrayOf("id", "code"))
+            for (cmd in cmds) {
+                cursor.addRow(arrayOf(cmd.id, cmd.code))
+            }
+            return cursor
+        }
 
         // Hooked packages status query
         if (path.contains("hooked_status")) {
@@ -48,6 +125,16 @@ class SettingsProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         val context = context ?: return null
         val path = uri.path ?: ""
+
+        // Live Hermes REPL: target process submits eval result
+        if (path.startsWith("/repl/result") && values != null) {
+            val id = values.getAsString("id") ?: return null
+            val ok = values.getAsBoolean("ok") ?: false
+            val value = values.getAsString("value") ?: ""
+            val error = values.getAsString("error")
+            ReplBroker.complete(id, ok, value, error)
+            return Uri.parse("content://com.xhermes.provider/repl/result/$id")
+        }
 
         // Register a hooked package
         if (path.contains("register_hook") && values != null) {

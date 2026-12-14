@@ -1097,6 +1097,35 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun evalInTargetApp(packageName: String, code: String, timeoutMs: Int, promise: Promise) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) {
+            promise.reject("INVALID_PACKAGE", "Hedef paket adı boş olamaz.")
+            return
+        }
+        Thread {
+            val started = System.currentTimeMillis()
+            try {
+                val res = SettingsProvider.ReplBroker.enqueueAndWait(
+                    pkg,
+                    code,
+                    if (timeoutMs > 0) timeoutMs.toLong() else 10000L,
+                )
+                val obj = org.json.JSONObject().apply {
+                    put("ok", res.ok)
+                    put("packageName", pkg)
+                    put("value", res.value)
+                    put("error", res.error ?: org.json.JSONObject.NULL)
+                    put("durationMs", System.currentTimeMillis() - started)
+                }
+                promise.resolve(obj.toString())
+            } catch (e: Exception) {
+                promise.reject("REPL_ERROR", e.message, e)
+            }
+        }.start()
+    }
+
+    @ReactMethod
     fun scanQrCode(promise: Promise) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {

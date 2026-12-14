@@ -128,9 +128,8 @@ class ModuleEntry : XposedModule() {
 
         // Load early-stage dynamic native libraries (.so) before Application.onCreate / SoLoader
         try {
-            if (ConfigManager.dynamicLibrariesEnabled) {
-                allowLoopbackCleartextForFfi(classLoader)
-            }
+            // Always allow 127.0.0.1 cleartext for NativeFfiBridge + Live Hermes REPL loopback
+            allowLoopbackCleartextForFfi(classLoader)
             ConfigManager.loadLibrariesForStage("early")
         } catch (t: Throwable) {
             XLog.e("XHermes", "Early dynamic library loading failed", t)
@@ -167,8 +166,11 @@ class ModuleEntry : XposedModule() {
             }
         }
 
-        // Initialize Activity WebView hook
+        // Initialize Activity WebView & ReactActivityDelegate isolation hooks
         try {
+            if (ConfigManager.injectWebView && (ConfigManager.blockOriginalBundle || ConfigManager.hollowProcess)) {
+                hookReactActivityDelegateForWebView(classLoader)
+            }
             XLog.i("Initializing Activity WebView hooks...")
             hookActivityForWebView(classLoader)
         } catch (t: Throwable) {
@@ -999,17 +1001,88 @@ class ModuleEntry : XposedModule() {
         }
     }
 
+    private fun isWebViewIsolationActive(): Boolean {
+        return ConfigManager.injectWebView && (ConfigManager.blockOriginalBundle || ConfigManager.hollowProcess)
+    }
+
+    private fun safeDefaultForReturnType(returnType: Class<*>): Any? {
+        return when (returnType) {
+            java.lang.Boolean.TYPE, java.lang.Boolean::class.java -> false
+            java.lang.Integer.TYPE, java.lang.Integer::class.java -> 0
+            java.lang.Long.TYPE, java.lang.Long::class.java -> 0L
+            java.lang.Float.TYPE, java.lang.Float::class.java -> 0f
+            java.lang.Double.TYPE, java.lang.Double::class.java -> 0.0
+            else -> null
+        }
+    }
+
+    private fun hookReactActivityDelegateForWebView(classLoader: ClassLoader) {
+        val delegateClassNames = listOf(
+            "com.facebook.react.ReactActivityDelegate",
+            "com.facebook.react.ReactDelegate",
+        )
+        val guardedMethods = setOf(
+            "onCreate",
+            "loadApp",
+            "onResume",
+            "onPause",
+            "onDestroy",
+            "onBackPressed",
+            "onNewIntent",
+            "onActivityResult",
+            "onWindowFocusChanged",
+            "onConfigurationChanged",
+            "onKeyDown",
+            "onKeyUp",
+            "onKeyLongPress",
+            "onUserLeaveHint",
+            "onRequestPermissionsResult",
+        )
+        var hookedCount = 0
+        for (clsName in delegateClassNames) {
+            try {
+                val cls = classLoader.loadClass(clsName)
+                for (m in cls.declaredMethods) {
+                    if (Modifier.isStatic(m.modifiers) || !guardedMethods.contains(m.name)) continue
+                    try {
+                        hook(m).intercept { chain ->
+                            if (isWebViewIsolationActive()) {
+                                if (m.name == "onBackPressed") {
+                                    val wv = activeWebViewRef?.get()
+                                    if (wv != null && wv.canGoBack()) {
+                                        wv.post { wv.goBack() }
+                                        return@intercept true
+                                    }
+                                    return@intercept false
+                                }
+                                XLog.i("WebView Isolation: short-circuited ${cls.simpleName}.${m.name}()")
+                                return@intercept safeDefaultForReturnType(m.returnType)
+                            }
+                            chain.proceed()
+                        }
+                        hookedCount++
+                    } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+                // Class may not exist in non-RN or heavily obfuscated apps
+            }
+        }
+        if (hookedCount > 0) {
+            XLog.i("WebView Isolation: guarded $hookedCount ReactActivityDelegate/ReactDelegate lifecycle methods.")
+        }
+    }
+
     private fun hookActivityForWebView(classLoader: ClassLoader) {
         val activityClass = classLoader.loadClass("android.app.Activity")
-        
+
         try {
             val attachBaseContextMethod = activityClass.getDeclaredMethod("attachBaseContext", Context::class.java)
             hook(attachBaseContextMethod).intercept { chain ->
                 try {
                     chain.proceed()
                 } catch (t: Throwable) {
-                    if (ConfigManager.hollowProcess) {
-                        XLog.w("Suppressed Activity.attachBaseContext exception in Hollow Mode: " + t.message)
+                    if (ConfigManager.hollowProcess || isWebViewIsolationActive()) {
+                        XLog.w("Suppressed Activity.attachBaseContext exception: " + t.message)
                         null
                     } else {
                         throw t
@@ -1019,24 +1092,25 @@ class ModuleEntry : XposedModule() {
         } catch (_: Throwable) {}
 
         val onCreateMethod = activityClass.getDeclaredMethod("onCreate", android.os.Bundle::class.java)
-        
+
         hook(onCreateMethod).intercept { chain ->
-            val isHollow = ConfigManager.hollowProcess || (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView)
+            val isWebViewMode = isWebViewIsolationActive()
+            val isHollow = ConfigManager.hollowProcess || isWebViewMode
             val result = try {
                 chain.proceed() // Let original onCreate run (satisfies super.onCreate requirement)
             } catch (t: Throwable) {
                 if (isHollow) {
-                    XLog.w("Suppressed Activity.onCreate exception in Hollow Mode: " + t.message)
+                    XLog.w("Suppressed Activity.onCreate exception in WebView/Hollow mode: " + t.message)
                     null
                 } else {
                     throw t
                 }
             }
             val activity = chain.thisObject as android.app.Activity
-            
-            if (isHollow && ConfigManager.injectWebView) {
+
+            if (isWebViewMode) {
                 try {
-                    XLog.i("XHermes: Injecting custom WebView layout...")
+                    XLog.i("XHermes: Injecting optimized WebView layout into ${activity.javaClass.name}...")
                     if (ConfigManager.enableWebViewDebugging) {
                         android.webkit.WebView.setWebContentsDebuggingEnabled(true)
                         XLog.i("XHermes: WebView debugging enabled.")
@@ -1050,21 +1124,32 @@ class ModuleEntry : XposedModule() {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
-                        webViewClient = object : android.webkit.WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                return false
-                            }
-                        }
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         settings.setSupportZoom(false)
                         settings.builtInZoomControls = false
                         settings.displayZoomControls = false
-                        settings.useWideViewPort = false
-                        
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        webViewClient = object : android.webkit.WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: android.webkit.WebView?,
+                                request: android.webkit.WebResourceRequest?
+                            ): Boolean {
+                                return false
+                            }
+                        }
+                        webChromeClient = android.webkit.WebChromeClient()
+
+                        try {
+                            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
+                            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        } catch (_: Throwable) {}
+
                         setOnTouchListener { _, event ->
-                            // Consume multi-touch events to block pinch-to-zoom
                             event.pointerCount > 1
                         }
-                        
+
                         val url = ConfigManager.webViewUrl.trim()
                         if (url.isNotEmpty()) {
                             XLog.i("XHermes: Loading WebView URL: $url")
@@ -1083,13 +1168,136 @@ class ModuleEntry : XposedModule() {
                     }
                     activeWebViewRef = java.lang.ref.WeakReference(webView)
                     activity.setContentView(webView)
-                    XLog.i("Layout successfully overridden with custom WebView.")
+                    XLog.i("Layout successfully overridden with optimized WebView.")
                 } catch (e: Exception) {
                     XLog.e("Error putting WebView on screen", e)
                 }
             }
             result
         }
+
+        // Forward Activity lifecycle (onResume / onPause / onDestroy / onBackPressed / onWindowFocusChanged) safely to WebView
+        try {
+            hook(activityClass.getDeclaredMethod("onResume")).intercept { chain ->
+                val res = try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onResume exception: " + t.message)
+                        null
+                    } else throw t
+                }
+                if (isWebViewIsolationActive()) {
+                    try {
+                        activeWebViewRef?.get()?.let { wv ->
+                            wv.onResume()
+                            wv.resumeTimers()
+                        }
+                    } catch (_: Throwable) {}
+                }
+                res
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onPause")).intercept { chain ->
+                if (isWebViewIsolationActive()) {
+                    try {
+                        activeWebViewRef?.get()?.let { wv ->
+                            wv.onPause()
+                            wv.pauseTimers()
+                        }
+                    } catch (_: Throwable) {}
+                }
+                try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onPause exception: " + t.message)
+                        null
+                    } else throw t
+                }
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onDestroy")).intercept { chain ->
+                if (isWebViewIsolationActive()) {
+                    try {
+                        activeWebViewRef?.get()?.let { wv ->
+                            (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                            wv.stopLoading()
+                            wv.destroy()
+                        }
+                        activeWebViewRef = null
+                    } catch (_: Throwable) {}
+                }
+                try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onDestroy exception: " + t.message)
+                        null
+                    } else throw t
+                }
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onBackPressed")).intercept { chain ->
+                if (isWebViewIsolationActive()) {
+                    val wv = activeWebViewRef?.get()
+                    if (wv != null && wv.canGoBack()) {
+                        wv.goBack()
+                        return@intercept null
+                    }
+                    try {
+                        (chain.thisObject as? android.app.Activity)?.finish()
+                    } catch (_: Throwable) {}
+                    return@intercept null
+                }
+                chain.proceed()
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onWindowFocusChanged", Boolean::class.javaPrimitiveType)).intercept { chain ->
+                try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onWindowFocusChanged exception: " + t.message)
+                        null
+                    } else throw t
+                }
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onNewIntent", android.content.Intent::class.java)).intercept { chain ->
+                try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onNewIntent exception: " + t.message)
+                        null
+                    } else throw t
+                }
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            hook(activityClass.getDeclaredMethod("onConfigurationChanged", android.content.res.Configuration::class.java)).intercept { chain ->
+                try {
+                    chain.proceed()
+                } catch (t: Throwable) {
+                    if (isWebViewIsolationActive() || ConfigManager.hollowProcess) {
+                        XLog.w("Suppressed Activity.onConfigurationChanged exception: " + t.message)
+                        null
+                    } else throw t
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun hookApplicationOnCreate(classLoader: ClassLoader, targetAppClass: String) {

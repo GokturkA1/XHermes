@@ -422,6 +422,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           const raw = await XHermesModule.restartPackage(packageName);
           return JSON.parse(raw);
         },
+        evalInTargetApp: async (packageName: string, code: string, timeoutMs = 10000) => {
+          if (!XHermesModule?.evalInTargetApp) {
+            throw new Error('Native evalInTargetApp unsupported');
+          }
+          const raw = await XHermesModule.evalInTargetApp(packageName, code, timeoutMs);
+          return JSON.parse(raw);
+        },
         startLogStream: async (packageFilter?: string) => {
           if (!XHermesModule?.startLogStream) {
             throw new Error('Native startLogStream unsupported');

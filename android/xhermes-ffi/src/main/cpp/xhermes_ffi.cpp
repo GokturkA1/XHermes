@@ -7,6 +7,9 @@
 #include <vector>
 #include <sstream>
 #include <iomanip>
+#include <deque>
+#include <mutex>
+#include <chrono>
 
 #define LOG_TAG "XHermes-FFI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -103,7 +106,85 @@ float invokeFloatArgs(void* fnPtr, const std::vector<float>& a) {
     }
 }
 
+struct NativeEvent {
+    uint64_t id;
+    int64_t ts;
+    std::string topic;
+    std::string payload;
+};
+
+std::mutex g_eventMutex;
+std::deque<NativeEvent> g_eventQueue;
+uint64_t g_nextEventId = 1;
+constexpr size_t MAX_NATIVE_EVENTS = 256;
+
+void pushNativeEvent(const char* topic, const char* payload) {
+    std::lock_guard<std::mutex> lock(g_eventMutex);
+    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count();
+    NativeEvent ev;
+    ev.id = g_nextEventId++;
+    ev.ts = static_cast<int64_t>(nowMs);
+    ev.topic = topic ? topic : "";
+    ev.payload = payload ? payload : "";
+    g_eventQueue.push_back(std::move(ev));
+    while (g_eventQueue.size() > MAX_NATIVE_EVENTS) {
+        g_eventQueue.pop_front();
+    }
+}
+
 } // namespace
+
+extern "C" __attribute__((visibility("default")))
+void xhermes_emit_event(const char* topic, const char* payload) {
+    pushNativeEvent(topic, payload);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xhermes_module_NativeFfiBridge_nativeEmitEvent(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring jTopic,
+    jstring jPayload
+) {
+    const char* tC = jTopic ? env->GetStringUTFChars(jTopic, nullptr) : nullptr;
+    const char* pC = jPayload ? env->GetStringUTFChars(jPayload, nullptr) : nullptr;
+    pushNativeEvent(tC ? tC : "", pC ? pC : "");
+    if (tC) env->ReleaseStringUTFChars(jTopic, tC);
+    if (pC) env->ReleaseStringUTFChars(jPayload, pC);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jlong jAfterId
+) {
+    uint64_t afterId = jAfterId > 0 ? static_cast<uint64_t>(jAfterId) : 0;
+    std::vector<NativeEvent> batch;
+    uint64_t lastId = afterId;
+    {
+        std::lock_guard<std::mutex> lock(g_eventMutex);
+        for (const auto& ev : g_eventQueue) {
+            if (ev.id > afterId) {
+                batch.push_back(ev);
+                if (ev.id > lastId) lastId = ev.id;
+            }
+        }
+    }
+    std::ostringstream oss;
+    oss << "{\"ok\":true,\"lastId\":" << lastId << ",\"events\":[";
+    for (size_t i = 0; i < batch.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "{\"id\":" << batch[i].id
+            << ",\"ts\":" << batch[i].ts
+            << ",\"topic\":\"" << jsonEscape(batch[i].topic) << "\""
+            << ",\"payload\":\"" << jsonEscape(batch[i].payload) << "\"}";
+    }
+    oss << "]}";
+    return env->NewStringUTF(oss.str().c_str());
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xhermes_module_NativeFfiBridge_nativeHasSymbol(

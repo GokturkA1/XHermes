@@ -15,21 +15,21 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~VS Code, Web Studio (`Kaydet & ↻`), MCP (`xhermes_restart_app`) ve Android arayüzünden hedef uygulamayı tek tıkla kapatıp yeniden başlatma.~~
 - ~~Root / LSPosed ortamında `am force-stop` + paket başlatma entegrasyonu.~~
 
-### 3. 💬 Canlı Hermes REPL (Etkileşimli JS Konsolu)
-- Hedef süreçte çalışan yerel loopback köprüsüne (`/eval` veya WebSocket REPL kanalı) canlı JS değerlendirme desteği ekleme.
-- Web Studio, VS Code ve MCP (`xhermes_eval`) üzerinden çalışan uygulamanın Hermes çalışma zamanında anlık ifade çalıştırıp sonuç/nesne inceleyebilme.
+### ~~3. 💬 Canlı Hermes REPL (Etkileşimli JS Konsolu)~~ *(Tamamlandı — v1.9.0)*
+- ~~Hedef süreçte çalışan yerel loopback köprüsüne (`/eval` veya WebSocket REPL kanalı) canlı JS değerlendirme desteği ekleme.~~
+- ~~Web Studio, VS Code ve MCP (`xhermes_eval`) üzerinden çalışan uygulamanın Hermes çalışma zamanında anlık ifade çalıştırıp sonuç/nesne inceleyebilme.~~
 
 ### 4. ⚡ Native FFI & Bundle (`.xhermes`) Sistemi İyileştirmeleri
 - **Synchronous FFI (JSI `HostFunction`)**: Mevcut async loopback (`fetch` / `Promise`) FFI köprüsüne ek olarak gerçek JSI `HostFunction` bağlama ile mikrosaniye gecikmeli senkron native çağrı desteği.
-- **Native → JS Olay / Callback Kuyruğu**: Vivox vb. native SDK'lardan gelen asenkron olayları JS tarafına iletmek için standart `globalThis.__XHermes.onEvent(topic, fn)` mekanizması.
+- ~~**Native → JS Olay / Callback Kuyruğu**: Vivox vb. native SDK'lardan gelen asenkron olayları JS tarafına iletmek için standart `globalThis.__XHermes.onEvent(topic, fn)` mekanizması.~~ *(Tamamlandı — v1.9.0)*
 - ~~**Bundle `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)**: Bundle içinden çıkan `.so` dosyalarını `xhermes_libs/bundles/<bundleId>/libxxx.so` alt klasörüne çıkararak orijinal dosya adlarını ve `DT_NEEDED` bağımlılıklarını tam koruma.~~ *(Tamamlandı — v1.6.0)*
 - ~~**Bundle Ayarları UI (`manifest.json` `options` Şeması)**: Modüllerin kendi kullanıcı ayarlarını (boolean, string, number, select) tanımlayabilmesi, Android / Web Studio / VS Code'da otomatik ayar penceresi üretilmesi ve `globalThis.__XHermes.getBundleOptions(id)` erişimi.~~ *(Tamamlandı — v1.6.0)*
 - ~~**`.xhermes` Paketleyici CLI & VS Code Komutu**: `xhermes-server pack <folder>` CLI alt komutu ve VS Code `XHermes: Pack & Install Bundle from Folder` komutu.~~ *(Tamamlandı — v1.6.0 / v1.7.0 / v1.5.0)*
 
-### 5. 🌐 WebView Mimarisinin Tam Optimizasyonu
-- **Tüm RN ve Yerel Uygulama Uyumluluğu**:
-  - `ReactActivityDelegate` bağımlılıklarını izole eden akıllı mock/proxy katmanı.
-  - Yaşam döngüsü (`onPause`, `onResume`, `onDestroy`, `onBackPressed`) metotlarının uygulama çökmelerine yol açmadan WebView context'ine aktarılması.
+### ~~5. 🌐 WebView Mimarisinin Tam Optimizasyonu~~ *(Tamamlandı — v1.9.0)*
+- ~~**Tüm RN ve Yerel Uygulama Uyumluluğu**:~~
+  - ~~`ReactActivityDelegate` bağımlılıklarını izole eden akıllı mock/proxy katmanı.~~
+  - ~~Yaşam döngüsü (`onPause`, `onResume`, `onDestroy`, `onBackPressed`) metotlarının uygulama çökmelerine yol açmadan WebView context'ine aktarılması.~~
   - ~~Donanım geri tuşu (`onBackPressed`) navigasyonunun WebView geçmişi (`canGoBack()`) ile tam entegrasyonu.~~ *(Tamamlandı)*
 
 ### 6. 📦 Gelişmiş Betik Yönetimi & Yedekleme

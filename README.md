@@ -1,4 +1,4 @@
-# XHermes (v1.8.0)
+# XHermes (v1.9.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -23,6 +23,8 @@
     const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
     const result = await sum(3, 5); // 8
     ```
+  - **Native → JS Olay / Callback Kuyruğu (`xhermes_emit_event` / `onEvent`)**: Enjekte edilen native `.so` kütüphaneleri kendi thread'lerinden `xhermes_emit_event(topic, jsonPayload)` çağırabilir; Hermes JS tarafı `globalThis.__XHermes.onEvent(topic, fn)` ile asenkron olayları dinleyebilir.
+  - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
 - **Frida Gadget Hazır Modu (Resmi GitHub İndirme & Custom Mod)**:
   - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
@@ -52,7 +54,7 @@
   - Tüm hedef uygulama ayarlarını ve özel betikleri tek bir `.json` dosyası olarak dışa aktarma ve geri yükleme (Android, Web Studio, VS Code ve MCP uyumlu).
   - Uygulama açılışında GitHub Releases API üzerinden sessiz otomatik sürüm kontrolü ve yeni sürüm varsa üst bildirim çubuğu (**İndir ↗**); ayrıca Ayarlar sekmesinden manuel kontrol.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
-- **WebView Enjeksiyonu**: React Native Activity açılışında yerel arayüzü ezerek ekrana `android.webkit.WebView` nesnesi yerleştirir (opsiyonel Chrome DevTools debugging destekli).
+- **Optimize WebView Enjeksiyonu & `ReactActivityDelegate` İzolasyonu**: React Native Activity açılışında `ReactActivityDelegate` / `ReactDelegate` bağımlılıklarını ve telemetri/üçüncü parti kütüphane istisnalarını izole ederek ekrana tam yaşam döngüsü destekli (`onResume`, `onPause`, `onDestroy`, `onBackPressed`, üçüncü parti çerez, `WebChromeClient` ve Chrome DevTools debugging) `android.webkit.WebView` yerleştirir.
 - **Hollow Process (İçi Boş Süreç) Modu**:
   - Uygulamanın `Application.onCreate` çağrısını ve tanımlı `ContentProvider` yapılarını atlamayı amaçlar.
   - Activity yaşam döngüsü çağrılarındaki (`onCreate`, `onResume`, `onWindowFocusChanged` vb.) unhandled istisnaları bastırmaya çalışır.

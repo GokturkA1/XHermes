@@ -30,6 +30,11 @@ export interface XhmpDeviceBridge {
   getInstalledApps: () => Promise<InstalledApp[]>;
   getHookedPackages: () => Promise<string[]>;
   restartApp: (packageName: string) => Promise<{ ok: boolean; packageName: string; usedRoot: boolean; launched: boolean }>;
+  evalInTargetApp: (
+    packageName: string,
+    code: string,
+    timeoutMs?: number,
+  ) => Promise<{ ok: boolean; packageName: string; value: string; error: string | null; durationMs: number }>;
   startLogStream: (packageFilter?: string) => Promise<boolean>;
   stopLogStream: () => Promise<boolean>;
   getRecentLogs: (limit?: number) => Promise<any[]>;
@@ -118,6 +123,7 @@ export class XhmpDeviceClient {
                 'bundles.crud',
                 'apps.list',
                 'apps.restart',
+                'repl.eval',
                 'logs.stream',
                 'backup.sync',
                 'status.read',
@@ -333,6 +339,15 @@ export class XhmpDeviceClient {
           const pkg = String(params.packageName || '').trim();
           if (!pkg) throw new Error('Missing packageName for apps.restart');
           result = await this.bridge.restartApp(pkg);
+          break;
+        }
+        case 'repl.eval': {
+          const pkg = String(params.packageName || '').trim();
+          const code = String(params.code || '');
+          const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : 10000;
+          if (!pkg) throw new Error('Missing packageName for repl.eval');
+          if (!code.trim()) throw new Error('Missing code for repl.eval');
+          result = await this.bridge.evalInTargetApp(pkg, code, timeoutMs);
           break;
         }
         case 'logs.start': {

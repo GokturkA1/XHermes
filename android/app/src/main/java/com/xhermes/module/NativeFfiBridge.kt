@@ -1,5 +1,8 @@
 package com.xhermes.module
 
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -8,6 +11,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.ArrayDeque
 import kotlin.concurrent.thread
 
 object NativeFfiBridge {
@@ -18,6 +22,17 @@ object NativeFfiBridge {
     @Volatile
     var port: Int = 0
         private set
+
+    @Volatile
+    private var replResolver: ContentResolver? = null
+
+    @Volatile
+    private var replPackageName: String = ""
+
+    private data class FallbackEvent(val id: Long, val ts: Long, val topic: String, val payload: String)
+    private val fallbackEventsLock = Any()
+    private val fallbackEvents = ArrayDeque<FallbackEvent>(256)
+    private var nextFallbackEventId = 1L
 
     val authKey: String = run {
         val bytes = ByteArray(16)
@@ -39,6 +54,65 @@ object NativeFfiBridge {
         argTypes: Array<String>,
         argValues: Array<String>,
     ): String
+
+    @JvmStatic
+    external fun nativeEmitEvent(topic: String, payload: String)
+
+    @JvmStatic
+    external fun nativeDrainEvents(afterId: Long): String
+
+    @Synchronized
+    fun configureRepl(resolver: ContentResolver, packageName: String) {
+        replResolver = resolver
+        replPackageName = packageName
+        if (!serverStarted) {
+            startLoopbackServer()
+        }
+    }
+
+    fun emitEvent(topic: String, payload: String) {
+        if (isNativeLoaded) {
+            try {
+                nativeEmitEvent(topic, payload)
+                return
+            } catch (_: Throwable) {}
+        }
+        synchronized(fallbackEventsLock) {
+            val id = nextFallbackEventId++
+            fallbackEvents.addLast(FallbackEvent(id, System.currentTimeMillis(), topic, payload))
+            while (fallbackEvents.size > 256) fallbackEvents.pollFirst()
+        }
+    }
+
+    private fun drainEventsJson(afterId: Long): String {
+        if (isNativeLoaded) {
+            try {
+                return nativeDrainEvents(afterId)
+            } catch (_: Throwable) {}
+        }
+        val arr = JSONArray()
+        var lastId = afterId
+        synchronized(fallbackEventsLock) {
+            for (ev in fallbackEvents) {
+                if (ev.id > afterId) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", ev.id)
+                            put("ts", ev.ts)
+                            put("topic", ev.topic)
+                            put("payload", ev.payload)
+                        }
+                    )
+                    if (ev.id > lastId) lastId = ev.id
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("lastId", lastId)
+            put("events", arr)
+        }.toString()
+    }
 
     @Synchronized
     fun init(ffiLibraryPath: String): Boolean {
@@ -150,6 +224,66 @@ object NativeFfiBridge {
                 when {
                     path == "/ffi/health" -> {
                         writeResponse(sock, 200, """{"ok":true,"loaded":$isNativeLoaded}""")
+                    }
+                    path == "/ffi/events" && method == "POST" -> {
+                        val req = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                        val afterId = req.optLong("afterId", 0L)
+                        writeResponse(sock, 200, drainEventsJson(afterId))
+                    }
+                    path == "/ffi/emit" && method == "POST" -> {
+                        val req = JSONObject(body)
+                        val topic = req.optString("topic", "")
+                        val payload = req.optString("payload", "")
+                        emitEvent(topic, payload)
+                        writeResponse(sock, 200, """{"ok":true}""")
+                    }
+                    path == "/repl/poll" && method == "GET" -> {
+                        val resolver = replResolver
+                        val pkg = replPackageName
+                        val cmdsArr = JSONArray()
+                        if (resolver != null && pkg.isNotBlank()) {
+                            try {
+                                val pollUri = Uri.parse("content://com.xhermes.provider/repl/poll?pkg=${Uri.encode(pkg)}")
+                                resolver.query(pollUri, null, null, null, null)?.use { c ->
+                                    val idIdx = c.getColumnIndex("id")
+                                    val codeIdx = c.getColumnIndex("code")
+                                    while (c.moveToNext()) {
+                                        if (idIdx != -1 && codeIdx != -1) {
+                                            cmdsArr.put(
+                                                JSONObject().apply {
+                                                    put("id", c.getString(idIdx))
+                                                    put("code", c.getString(codeIdx))
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                        val resp = JSONObject().apply {
+                            put("ok", true)
+                            put("commands", cmdsArr)
+                        }.toString()
+                        writeResponse(sock, 200, resp)
+                    }
+                    path == "/repl/result" && method == "POST" -> {
+                        val req = JSONObject(body)
+                        val resolver = replResolver
+                        if (resolver != null) {
+                            try {
+                                val resUri = Uri.parse("content://com.xhermes.provider/repl/result")
+                                val values = ContentValues().apply {
+                                    put("id", req.optString("id", ""))
+                                    put("ok", req.optBoolean("ok", false))
+                                    put("value", req.optString("value", ""))
+                                    if (!req.isNull("error")) {
+                                        put("error", req.optString("error", ""))
+                                    }
+                                }
+                                resolver.insert(resUri, values)
+                            } catch (_: Throwable) {}
+                        }
+                        writeResponse(sock, 200, """{"ok":true}""")
                     }
                     path == "/ffi/has" && method == "POST" -> {
                         val req = JSONObject(body)
