@@ -64,6 +64,7 @@ export default function App() {
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
   const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
+  const returnBundleDetailRef = useRef<InstalledBundle | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
   const navLayoutRef = useRef<NavLayoutMode>('floating');
   themeModeRef.current = themeMode;
@@ -2062,6 +2063,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         }}
         onRestartPackage={handleRestartPackage}
         onDeleteBundle={handleDeleteBundle}
+        onInspectLibrarySymbols={lib => {
+          returnBundleDetailRef.current = selectedBundleDetail;
+          setSelectedBundleDetail(null);
+          handleInspectLibrarySymbols(lib);
+        }}
       />
 
       <SymbolsModal
@@ -2071,7 +2077,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         error={symbolsError}
         search={symbolsSearch}
         onChangeSearch={setSymbolsSearch}
-        onClose={() => setSymbolsModalLib(null)}
+        onClose={() => {
+          setSymbolsModalLib(null);
+          if (returnBundleDetailRef.current) {
+            setSelectedBundleDetail(returnBundleDetailRef.current);
+            returnBundleDetailRef.current = null;
+          }
+        }}
       />
 
       <ConfirmDialog

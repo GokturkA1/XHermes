@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { Pill, SettingRow } from './UiPrimitives';
 import { ThemeCtx } from '../theme/theme';
-import { InstalledBundle } from '../types/xhermes';
+import { DynamicLibrary, InstalledBundle } from '../types/xhermes';
 
 interface BundleDetailModalProps {
   bundle: InstalledBundle | null;
@@ -22,6 +22,7 @@ interface BundleDetailModalProps {
   onUpdateOptions: (bundle: InstalledBundle, nextValues: Record<string, any>) => void;
   onRestartPackage: (pkg: string) => void;
   onDeleteBundle: (bundle: InstalledBundle) => void;
+  onInspectLibrarySymbols: (lib: DynamicLibrary) => void;
 }
 
 export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
@@ -32,6 +33,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
   onUpdateOptions,
   onRestartPackage,
   onDeleteBundle,
+  onInspectLibrarySymbols,
 }) => {
   const { C, s } = useContext(ThemeCtx);
 
@@ -232,22 +234,33 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 bundle.libraries.map((bl, idx) => (
                   <View
                     key={`${bl.fileName}-${idx}`}
-                    style={[s.aboutRow, { flexDirection: 'column', alignItems: 'flex-start', gap: 3 }]}
+                    style={[s.aboutRow, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }]}
                   >
-                    <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }}>{bl.name}</Text>
-                    <Text style={{ color: C.primary, fontSize: 11 }}>
-                      {bl.loadStage} · ABI: {bl.abi}
-                      {bl.sizeBytes ? ` · ${(bl.sizeBytes / 1024).toFixed(1)} KB` : ''}
-                    </Text>
-                    {!!bl.sha256 && (
-                      <Text
-                        style={{ color: C.onSurfaceVar, fontSize: 10, fontFamily: 'monospace' }}
-                        numberOfLines={1}
-                        ellipsizeMode="middle"
-                      >
-                        SHA256: {bl.sha256}
+                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                      <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>
+                        {bl.name}
                       </Text>
-                    )}
+                      <Text style={{ color: C.primary, fontSize: 11 }}>
+                        {bl.loadStage} · ABI: {bl.abi}
+                        {bl.sizeBytes ? ` · ${(bl.sizeBytes / 1024).toFixed(1)} KB` : ''}
+                      </Text>
+                      {!!bl.sha256 && (
+                        <Text
+                          style={{ color: C.onSurfaceVar, fontSize: 10, fontFamily: 'monospace' }}
+                          numberOfLines={1}
+                          ellipsizeMode="middle"
+                        >
+                          SHA256: {bl.sha256}
+                        </Text>
+                      )}
+                    </View>
+                    <TouchableOpacity
+                      style={[s.refreshBtn, { paddingVertical: 6, paddingHorizontal: 10 }]}
+                      onPress={() => onInspectLibrarySymbols(bl)}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={[s.refreshBtnText, { fontSize: 11.5 }]}>ƒ Semboller</Text>
+                    </TouchableOpacity>
                   </View>
                 ))
               )}
