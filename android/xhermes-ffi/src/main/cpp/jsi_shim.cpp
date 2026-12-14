@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <elf.h>
 #include <link.h>
 #include <android/log.h>
 #include <jsi/jsi.h>
@@ -45,38 +46,66 @@ struct RustOwnedString {
     }
 };
 
-void* findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr) {
-    if (void* sym = dlsym(RTLD_DEFAULT, symName)) {
-        if (foundInOut) *foundInOut = "RTLD_DEFAULT";
-        return sym;
-    }
+#if defined(__LP64__)
+using XElfDyn = Elf64_Dyn;
+using XElfHalf = Elf64_Half;
+#else
+using XElfDyn = Elf32_Dyn;
+using XElfHalf = Elf32_Half;
+#endif
 
-    static const char* kCandidates[] = {
-        "libjsi.so",
-        "libreactnative.so",
-        "libhermesvm.so",
-        "libhermes.so",
-        "libhermestooling.so",
-    };
-    for (const char* libName : kCandidates) {
-        dlerror();
-        void* handle = dlopen(libName, RTLD_NOLOAD | RTLD_NOW);
-        if (handle) {
-            void* sym = dlsym(handle, symName);
-            dlclose(handle);
-            if (sym) {
-                if (foundInOut) *foundInOut = libName;
-                return sym;
-            }
+bool hasDynSymInPhdr(const struct dl_phdr_info* info, const char* symName) {
+    if (!info || !info->dlpi_phdr || info->dlpi_phnum == 0) return false;
+    const XElfDyn* dyn = nullptr;
+    for (XElfHalf i = 0; i < info->dlpi_phnum; ++i) {
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) {
+            dyn = reinterpret_cast<const XElfDyn*>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+            break;
         }
     }
+    if (!dyn) return false;
 
+    const char* strtab = nullptr;
+    size_t strsz = 0;
+    for (const XElfDyn* d = dyn; d->d_tag != DT_NULL; ++d) {
+        if (d->d_tag == DT_STRTAB) {
+            uintptr_t ptr = static_cast<uintptr_t>(d->d_un.d_ptr);
+            strtab = reinterpret_cast<const char*>(
+                ptr >= static_cast<uintptr_t>(info->dlpi_addr) ? ptr : static_cast<uintptr_t>(info->dlpi_addr) + ptr
+            );
+        } else if (d->d_tag == DT_STRSZ) {
+            strsz = static_cast<size_t>(d->d_un.d_val);
+        }
+    }
+    if (!strtab || strsz == 0 || strsz > 32 * 1024 * 1024) return false;
+
+    const size_t needleLen = std::strlen(symName);
+    size_t pos = 0;
+    while (pos < strsz) {
+        const char* cur = strtab + pos;
+        size_t len = strnlen(cur, strsz - pos);
+        if (len == needleLen && std::memcmp(cur, symName, needleLen) == 0) {
+            return true;
+        }
+        pos += len + 1;
+    }
+    return false;
+}
+
+bool findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr) {
+    if (dlsym(RTLD_DEFAULT, symName) != nullptr) {
+        if (foundInOut) *foundInOut = "RTLD_DEFAULT";
+        return true;
+    }
+
+    // Walk loaded ELF headers directly via dl_iterate_phdr so Android linker namespaces
+    // (e.g. Xposed module clns vs target app clns) and RTLD_LOCAL never hide libjsi.so symbols.
     struct PhdrCtx {
         const char* symName;
-        void* result;
+        bool found;
         std::string foundIn;
     };
-    PhdrCtx ctx{symName, nullptr, ""};
+    PhdrCtx ctx{symName, false, ""};
     dl_iterate_phdr(
         [](struct dl_phdr_info* info, size_t, void* data) -> int {
             auto* c = static_cast<PhdrCtx*>(data);
@@ -89,13 +118,8 @@ void* findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr)
                 !std::strstr(name, "libhermestooling.so")) {
                 return 0;
             }
-            dlerror();
-            void* handle = dlopen(name, RTLD_NOLOAD | RTLD_NOW);
-            if (!handle) return 0;
-            void* sym = dlsym(handle, c->symName);
-            dlclose(handle);
-            if (sym) {
-                c->result = sym;
+            if (hasDynSymInPhdr(info, c->symName)) {
+                c->found = true;
                 c->foundIn = name;
                 return 1;
             }
@@ -103,28 +127,27 @@ void* findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr)
         },
         &ctx
     );
-    if (ctx.result && foundInOut) {
+    if (ctx.found && foundInOut) {
         *foundInOut = ctx.foundIn;
     }
-    return ctx.result;
+    return ctx.found;
 }
 
 bool isModernJsiAbiCompatible() {
     // RN 0.80+ introduced ICast + Runtime::castInterface and Runtime::deleteProperty(Object, Value).
     // RN 0.84+ also added Runtime::setRuntimeDataImpl / getRuntimeDataImpl to the vtable.
-    // Note: Android SoLoader loads libjsi.so with RTLD_LOCAL, so RTLD_DEFAULT alone misses it.
     std::string libCast, libDel, libRtData;
-    void* castSym = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime13castInterfaceERKNS0_4UUIDE", &libCast);
-    void* delSym = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime14deletePropertyERKNS0_6ObjectERKNS0_5ValueE", &libDel);
-    void* rtDataSym = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime18setRuntimeDataImplERKNS0_4UUIDEPKvPFvS6_E", &libRtData);
+    bool hasCast = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime13castInterfaceERKNS0_4UUIDE", &libCast);
+    bool hasDel = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime14deletePropertyERKNS0_6ObjectERKNS0_5ValueE", &libDel);
+    bool hasRtData = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime18setRuntimeDataImplERKNS0_4UUIDEPKvPFvS6_E", &libRtData);
 
     LOGI(
         "JSI ABI probe: castInterface=%d(%s), deleteProperty=%d(%s), setRuntimeDataImpl=%d(%s)",
-        castSym != nullptr ? 1 : 0, libCast.c_str(),
-        delSym != nullptr ? 1 : 0, libDel.c_str(),
-        rtDataSym != nullptr ? 1 : 0, libRtData.c_str()
+        hasCast ? 1 : 0, libCast.c_str(),
+        hasDel ? 1 : 0, libDel.c_str(),
+        hasRtData ? 1 : 0, libRtData.c_str()
     );
-    return castSym != nullptr && delSym != nullptr && rtDataSym != nullptr;
+    return hasCast && hasDel && hasRtData;
 }
 
 } // namespace
