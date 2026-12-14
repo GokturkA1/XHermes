@@ -1,87 +1,87 @@
-# XHermes - Gelecek Yol Haritası & TODO Listesi
+<p align="center">
+  🌐 <b>Language / Dil:</b> <b>English</b> | <a href="TODO.tr.md">Türkçe</a>
+</p>
 
-Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VSCode`) için tamamlanan temel kilometre taşlarını, planlanan geliştirmeleri ve ekstrem deneysel modülleri takip etmek amacıyla oluşturulmuştur.
+# XHermes — Roadmap & TODO
 
----
-
-## 🚀 Planlanan Geliştirmeler & TODO
-
-### ~~1. 🪵 Canlı Log Akışı (In-App + Web Studio + VS Code + MCP)~~ *(Tamamlandı — v1.4.0)*
-- ~~Hedef uygulamadaki `console.log`/`warn`/`error` ve `XHermes` (`XLog`) çıktılarını canlı logcat akışı üzerinden toplama.~~
-- ~~`XHMP v1` `logs.entry` olayını aktif ederek logları eşzamanlı olarak Android arayüzüne, Web Studio'ya, VS Code `XHermes Device Logs` kanalına ve MCP istemcilerine (`xhermes_get_logs`) akıtma.~~
-- ~~Filtrelenebilir log kategorileri (XHermes, JS, FFI, Hata/Uyarı) ve logları dosyaya aktarma (Export) özelliği.~~
-
-### ~~2. 🔄 Hedef Uygulamayı Uzaktan Yeniden Başlatma (`apps.restart`)~~ *(Tamamlandı — v1.4.0)*
-- ~~VS Code, Web Studio (`Kaydet & ↻`), MCP (`xhermes_restart_app`) ve Android arayüzünden hedef uygulamayı tek tıkla kapatıp yeniden başlatma.~~
-- ~~Root / LSPosed ortamında `am force-stop` + paket başlatma entegrasyonu.~~
-
-### ~~3. 💬 Canlı Hermes REPL (Etkileşimli JS Konsolu)~~ *(Tamamlandı — v1.9.0)*
-- ~~Hedef süreçte çalışan yerel loopback köprüsüne (`/eval` veya WebSocket REPL kanalı) canlı JS değerlendirme desteği ekleme.~~
-- ~~Web Studio, VS Code ve MCP (`xhermes_eval`) üzerinden çalışan uygulamanın Hermes çalışma zamanında anlık ifade çalıştırıp sonuç/nesne inceleyebilme.~~
-
-### ~~4. ⚡ Native FFI & Bundle (`.xhermes`) Sistemi İyileştirmeleri~~ *(Tamamlandı — v2.0.0)*
-- ~~**Synchronous FFI (JSI `HostFunction`)**: Mevcut async loopback (`fetch` / `Promise`) FFI köprüsüne ek olarak gerçek JSI `HostFunction` bağlama (`bindSync`, `callSymbolSync`, `hasSymbolSync` + otomatik fallback) ile HTTP'siz, mikrosaniye gecikmeli senkron native çağrı desteği.~~ *(Tamamlandı — v2.0.0)*
-- ~~**Native → JS Olay / Callback Kuyruğu**: Vivox vb. native SDK'lardan gelen asenkron olayları JS tarafına iletmek için standart `globalThis.__XHermes.onEvent(topic, fn)` mekanizması.~~ *(Tamamlandı — v1.9.0)*
-- ~~**Bundle `.so` Dizin İzolasyonu (`SONAME` / `DT_NEEDED` Uyumu)**: Bundle içinden çıkan `.so` dosyalarını `xhermes_libs/bundles/<bundleId>/libxxx.so` alt klasörüne çıkararak orijinal dosya adlarını ve `DT_NEEDED` bağımlılıklarını tam koruma.~~ *(Tamamlandı — v1.6.0)*
-- ~~**Bundle Ayarları UI (`manifest.json` `options` Şeması)**: Modüllerin kendi kullanıcı ayarlarını (boolean, string, number, select) tanımlayabilmesi, Android / Web Studio / VS Code'da otomatik ayar penceresi üretilmesi ve `globalThis.__XHermes.getBundleOptions(id)` erişimi.~~ *(Tamamlandı — v1.6.0)*
-- ~~**`.xhermes` Paketleyici CLI & VS Code Komutu**: `xhermes-server pack <folder>` CLI alt komutu ve VS Code `XHermes: Pack & Install Bundle from Folder` komutu.~~ *(Tamamlandı — v1.6.0 / v1.7.0 / v1.5.0)*
-
-### ~~5. 🌐 WebView Mimarisinin Tam Optimizasyonu~~ *(Tamamlandı — v1.9.0)*
-- ~~**Tüm RN ve Yerel Uygulama Uyumluluğu**:~~
-  - ~~`ReactActivityDelegate` bağımlılıklarını izole eden akıllı mock/proxy katmanı.~~
-  - ~~Yaşam döngüsü (`onPause`, `onResume`, `onDestroy`, `onBackPressed`) metotlarının uygulama çökmelerine yol açmadan WebView context'ine aktarılması.~~
-  - ~~Donanım geri tuşu (`onBackPressed`) navigasyonunun WebView geçmişi (`canGoBack()`) ile tam entegrasyonu.~~ *(Tamamlandı)*
-
-### 6. 📦 Gelişmiş Betik Yönetimi & Yedekleme
-- **Yerel Betik Paketleme & Hermes Bytecode Derleyici (`hermesc`)**:
-  - Düz `.js` betiklerini enjekte edilmeden önce otomatik olarak `pre.android.bundle` ve `post.android.bundle` halinde paketleme.
-  - `hermesc` entegrasyonu ile betikleri doğrudan Hermes Bytecode (`.hbc`) formatına derleyerek çalışma zamanında yüksek performans sağlama.
-- **Canlı Metro / Expo Dev-Server Entegrasyonu**:
-  - Geliştirme esnasında yerel geliştirme sunucusundan (`http://127.0.0.1:8081` / Expo dev-server) canlı JS paketi çekebilme ve HMR / Live Reload desteği.
-- ~~**Ayar, Betik & Modül Yedekleme / Dışa Aktarma (Backup & Restore)**: Tüm hedef uygulama yapılandırmalarını, özel betikleri ve kütüphane metadatalarını tek bir JSON dosyasına yedekleyip tek dokunuşla geri yükleme.~~ *(Tamamlandı — v1.4.0)*
-  - ~~Uygulamalara özel betik kütüphanesi ve aktif betikleri dinamik açıp kapama anahtarları.~~ *(Tamamlandı — ayrıca `.xhermes` Bundle sistemiyle çakışmasız çoklu modül birleştirme eklendi)*
-
-### ~~7. 💉 Frida Gadget Hazır Modu~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
-- ~~Mimari otomatik tespiti (`arm64-v8a`, `armeabi-v7a` vb.) ve uygun `.so` kütüphanesini uygulama dizinine yerleştirip `System.load` ile yükleme.~~ *(Tamamlandı — Dynamic Library Injection, ELF sembol tarayıcı ve yerleşik C++ FFI köprüsü)*
-- ~~Modül ayarlarından hedef uygulama için tek dokunuşla hazır **Frida Gadget** aktifleştirme, `frida/frida` GitHub Releases üzerinden resmi `.so.xz` otomatik indirme / sürüm yönetimi + **Custom Frida (`.so`)** modu.~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
-- ~~`libfrida-gadget.config.so` üretici ve yöneticisi (Listen / Script / Wait-on-load modları arası kolay geçiş).~~ *(Tamamlandı — v1.7.0)*
-
-### ~~8. 🔗 Dağıtım, Güvenlik & Bağlantı Kolaylıkları~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
-- ~~**QR Kod ile Tek Dokunuşta Uzak Bağlantı**: Web Studio / `XHermes-Remote-Server` bağlantı URL'si (yerel IP veya ngrok) + Auth Token içeren QR kod üretimi ve Android uygulamasından tarayarak tek seferde bağlanma.~~ *(Tamamlandı — v1.7.0)*
-- ~~**Sabit Release Keystore İmzası**: GitHub Actions Release APK'larının `debug.keystore` yerine GitHub Secrets üzerinden sabit bir release keystore ile imzalanması (veri kaybetmeden üzerine güncelleme için).~~ *(Tamamlandı — v1.7.0)*
-- ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden açılışta otomatik sessiz sürüm kontrolü + üst bildirim çubuğu ve manuel kontrol.~~ *(Tamamlandı — v1.4.0 / v1.8.0)*
-
-### ~~9. 🧩 LibXposed API 102 Güncellemesi~~ *(Tamamlandı — v2.1.0)*
-- ~~`io.github.libxposed:api` (`102.0.0`) bağımlılığını, `META-INF/xposed/module.prop` (`minApiVersion=101`, `targetApiVersion=102`, `autoHotReload=false`), ProGuard kurallarını ve `ModuleEntry.kt` (`detach()`) entegrasyonunu **LibXposed API 102** ile tam uyumlu hale getirme.~~ *(Tamamlandı — v2.1.0)*
-
-### ~~10. 🦀 FFI Kütüphanesini (`libxhermes_ffi.so`) Rust ile Yeniden Yazma~~ *(Tamamlandı — v2.2.0)*
-- ~~Mevcut C++ `xhermes_ffi` native kütüphanesini (`dlopen`/`dlsym` handle önbelleği, panic-safe FFI çağrı motoru, `serde_json` marshalling, native olay kuyruğu ve JNI katmanı) bellek güvenliği ve dayanıklılık için **Rust** (`xhermes_ffi_core` staticlib + ince C++20 JSI shim + `--version-script` sembol izolasyonu) ile yeniden yazma ve GitHub Actions CI'ya Rust test + 4-ABI Android çapraz derleme adımlarını ekleme.~~ *(Tamamlandı — v2.2.0)*
-
-### 11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu
-- Android uygulaması (`src/i18n/` + `strings.xml`), Web Studio ve VS Code uzantısındaki tüm arayüz metinlerini yapılandırılmış çeviri dosyalarına (`en.json`, `tr.json` vb.) ayırma.
-- **Weblate** üzerinden topluluk çevirilerini otomatik senkronize etme (GitHub entegrasyonu + uygulama içi dil seçici).
-
-### 12. 📱 F-Droid / IzzyOnDroid Dağıtımı
-- `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.
-- Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`com.xhermes.yml`) ekleme.
+This document tracks completed milestones, upcoming features, and experimental research items across the XHermes ecosystem (`XHermes`, `XHermes-Remote-Server`, `XHermes-VSCode`).
 
 ---
 
-## ✅ Tamamlanan Temel Kilometre Taşları
+## 🚀 Planned Enhancements & TODO
 
-### ~~📝 Uygulama İçi Kod Editörü (In-App Code Editor)~~ *(Büyük Ölçüde Tamamlandı)*
-- ~~Modül arayüzüne (`com.xhermes`) entegre sözdizimi renklendirmeli JS kod editörü (`CodeEditor`), satır numaraları, hızlı ekleme çubuğu, Geri/İleri Al, tam ekran, >18 KB Hızlı Mod ve Pre/Post doğrudan düzenleme.~~ *(İleride otomatik tamamlama ve anlık JS lint eklenebilir)*
+### ~~1. 🪵 Live Log Streaming (In-App + Web Studio + VS Code + MCP)~~ *(Completed — v1.4.0)*
+- ~~Stream `console.log`/`warn`/`error` and `XHermes` (`XLog`) output from the target app via live logcat.~~
+- ~~Emit `XHMP v1` `logs.entry` events simultaneously to the Android UI, Web Studio, VS Code `XHermes Device Logs` channel, and MCP clients (`xhermes_get_logs`).~~
+- ~~Filterable log categories (XHermes, JS, FFI, Error/Warn) and log export.~~
 
-### ~~⚙️ Arayüz ve Ayar Menüsü İyileştirmeleri~~ *(Tamamlandı)*
-- ~~MD3 (Material You Dark) arayüz yenilemesi, Top App Bar, geometrik `NavIcon` ve kapsül alt navigasyon çubuğu.~~
-- ~~Hedef uygulama bazlı özel konfigürasyon profilleri.~~
-- ~~Vector Self-Scope birincil aktiflik algılama + fallback, `LSP ✓` rozeti ve canlı WebSocket bağlantı göstergesi.~~
+### ~~2. 🔄 Remote Target App Restart (`apps.restart`)~~ *(Completed — v1.4.0)*
+- ~~One-click force-stop and relaunch from VS Code, Web Studio (`Save & ↻`), MCP (`xhermes_restart_app`), and Android UI.~~
+- ~~Powered by Shizuku / Sui UserService `am force-stop` + package launch.~~
+
+### ~~3. 💬 Live Hermes REPL (Interactive JS Console)~~ *(Completed — v1.9.0)*
+- ~~Live JS evaluation bridge inside the running target process.~~
+- ~~Evaluate expressions and inspect objects directly inside the Hermes VM from Web Studio, VS Code, and MCP (`xhermes_eval`).~~
+
+### ~~4. ⚡ Native FFI & Bundle (`.xhermes`) Enhancements~~ *(Completed — v2.0.0)*
+- ~~**Synchronous FFI (JSI `HostFunction`)**: Direct in-process synchronous native calls (`bindSync`, `callSymbolSync`, `hasSymbolSync` + automatic loopback fallback) without HTTP overhead.~~ *(Completed — v2.0.0)*
+- ~~**Native → JS Event / Callback Queue**: Standard `globalThis.__XHermes.onEvent(topic, fn)` + `xhermes_emit_event` ring buffer for async native SDK callbacks.~~ *(Completed — v1.9.0)*
+- ~~**Bundle `.so` Directory Isolation (`SONAME` / `DT_NEEDED`)**: Extract bundle `.so` libraries into `xhermes_libs/bundles/<bundleId>/libxxx.so` preserving original filenames and `DT_NEEDED` dependencies.~~ *(Completed — v1.6.0)*
+- ~~**Bundle Options UI (`manifest.json` `options` schema)**: Auto-generated settings UI across Android, Web Studio, and VS Code, accessible via `globalThis.__XHermes.getBundleOptions(id)`.~~ *(Completed — v1.6.0)*
+- ~~**`.xhermes` Packager CLI & VS Code Command**: `xhermes-server pack <folder>` CLI subcommand and VS Code `XHermes: Pack & Install Bundle from Folder`.~~ *(Completed — v1.6.0 / v1.7.0 / v1.5.0)*
+
+### ~~5. 🌐 Full WebView Architecture Optimization~~ *(Completed — v1.9.0)*
+- ~~Smart `ReactActivityDelegate` / `ReactDelegate` isolation layer for RN and native apps.~~
+- ~~Safe lifecycle forwarding (`onPause`, `onResume`, `onDestroy`, `onBackPressed`) to the WebView context without crashes.~~
+- ~~Hardware back button (`onBackPressed`) integrated with WebView navigation history (`canGoBack()`).~~
+
+### 6. 📦 Advanced Script Management & Bundling
+- **Local Script Bundling & Hermes Bytecode Compiler (`hermesc`)**:
+  - Automatically bundle plain `.js` scripts into `pre.android.bundle` / `post.android.bundle` before injection.
+  - Integrate `hermesc` to precompile scripts into Hermes Bytecode (`.hbc`) for faster runtime startup.
+- **Live Metro / Expo Dev-Server Integration**:
+  - Pull live JS bundles from a local dev server (`http://127.0.0.1:8081` / Expo dev-server) with HMR / Live Reload support.
+- ~~**Settings, Scripts & Modules Backup / Restore**: Export and restore all target app configurations, scripts, and metadata as a single JSON file.~~ *(Completed — v1.4.0)*
+
+### ~~7. 💉 Frida Gadget Ready Mode~~ *(Completed — v1.7.0 / v1.8.0)*
+- ~~Automatic ABI detection (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) and staging/loading via `System.load`.~~
+- ~~One-tap **Frida Gadget** toggle per target app, official `frida/frida` GitHub Releases `.so.xz` auto-downloader / version manager + **Custom Frida (`.so`)** mode.~~
+- ~~`libfrida-gadget.config.so` generator and manager (Listen / Script / Wait-on-Load modes).~~
+
+### ~~8. 🔗 Distribution, Security & Pairing Enhancements~~ *(Completed — v1.7.0 / v1.8.0)*
+- ~~**One-Tap QR Code Pairing**: Offline QR code generation in Web Studio (`xhermes://pair`) and in-app ZXing QR scanner in Android.~~
+- ~~**Fixed Release Keystore Signing**: Sign GitHub Actions Release APKs using a fixed keystore via GitHub Secrets for seamless in-place updates.~~
+- ~~**In-App Update Checker**: Silent startup check via GitHub Releases API + dismissible banner and manual check.~~
+
+### ~~9. 🧩 LibXposed API 102 Upgrade~~ *(Completed — v2.1.0)*
+- ~~Upgraded `io.github.libxposed:api` (`102.0.0`), `META-INF/xposed/module.prop` (`minApiVersion=101`, `targetApiVersion=102`, `autoHotReload=false`), official R8/ProGuard rules, and `ModuleEntry.kt` (`detach()`).~~ *(Completed — v2.1.0)*
+
+### ~~10. 🦀 Rewrite FFI Core (`libxhermes_ffi.so`) in Rust~~ *(Completed — v2.2.0 / v2.2.1)*
+- ~~Rewrote `libxhermes_ffi.so` core in memory-safe **Rust** (`xhermes_ffi_core` + `libffi` + `serde_json` + `jni`) with thin C++20 JSI shim, linker `--version-script` symbol isolation, mixed-type 32-arg `libffi` calling convention, namespace-independent `PT_DYNAMIC` JSI ABI probing, and GitHub Actions Rust test + 4-ABI cross-compilation CI.~~ *(Completed — v2.2.0–v2.2.3)*
+
+### 11. 🌍 Internationalization (i18n) & Weblate Integration
+- Extract all UI strings across Android (`src/i18n/` + `strings.xml`), Web Studio, and VS Code into structured locale files (`en.json`, `tr.json`, etc.).
+- Integrate **Weblate** for community translations with GitHub sync and an in-app language selector.
+
+### 12. 📱 F-Droid / IzzyOnDroid Distribution
+- Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
+- Ensure Reproducible Builds compliance and submit metadata (`com.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
 
 ---
 
-## ⚡ EKSTREM DÜZEY DENEYSEL MODÜLLER
+## ✅ Completed Core Milestones
 
-### 13. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
+### ~~📝 In-App Code Editor~~ *(Completed)*
+- ~~Syntax-highlighted JS editor (`CodeEditor`), line numbers, quick-insert bar, Undo/Redo, fullscreen mode, >18 KB Fast Mode, and direct Pre/Post editing.~~
+
+### ~~⚙️ UI & Settings Overhaul~~ *(Completed)*
+- ~~MD3 (Material You Dark & Light) UI redesign, Top App Bar, geometric `NavIcon`, floating capsule navbar & sidebar toggle.~~
+- ~~Per-app configuration profiles, Vector Self-Scope primary activation detection + fallback, Shizuku / Sui indicator, and live WebSocket status badge.~~
+
+---
+
+## ⚡ EXPERIMENTAL / EXTREME RESEARCH
+
+### 13. 🛠️ External `libhermestooling.so` Injection / Production Metro Debugger Unlock
 - **Metro Debugger Unlocking**:
-  - Release derlenmiş (production) React Native uygulamalarında kapatılmış olan C++ Hermes Debugger / Inspector yeteneklerini açma.
-  - `libhermestooling.so` veya özel derlenmiş Hermes runtime kütüphanesini hedef sürece yerleştirerek Chrome DevTools / Flipper / Metro hattını production uygulamada aktif hale getirme denemeleri.
+  - Experiment with unlocking disabled C++ Hermes Debugger / Inspector capabilities in release-built (production) React Native apps by injecting `libhermestooling.so` or a custom-built Hermes runtime for Chrome DevTools / Flipper / Metro attachment.
