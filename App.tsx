@@ -18,6 +18,7 @@ import {
   View,
 } from 'react-native';
 import { BundleDetailModal } from './src/components/BundleDetailModal';
+import { ConfirmDialog, ConfirmDialogState } from './src/components/ConfirmDialog';
 import { NavIcon, NavTabKey } from './src/components/NavIcons';
 import { SymbolsModal } from './src/components/SymbolsModal';
 import { compareSemver, createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
@@ -39,6 +40,7 @@ import {
 import {
   AppVersionInfo,
   DynamicLibrary,
+  FridaReleaseInfo,
   InstalledApp,
   InstalledBundle,
   LibraryAbi,
@@ -112,6 +114,15 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   // GitHub Release Update Checker state
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({ checking: false });
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  // Styled MD3 Confirm Dialog state
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+
+  // Official Frida Gadget GitHub Releases state
+  const [fridaReleases, setFridaReleases] = useState<FridaReleaseInfo[]>([]);
+  const [fridaReleasesLoading, setFridaReleasesLoading] = useState(false);
+  const [fridaDownloadingVersion, setFridaDownloadingVersion] = useState<string | null>(null);
 
   // Shizuku / Sui state
   const [shizukuStatus, setShizukuStatus] = useState<ShizukuStatus>({
@@ -760,8 +771,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
   };
 
-  const handleCheckForUpdates = async () => {
-    setUpdateCheck({ checking: true, error: null });
+  const handleCheckForUpdates = async (silent = false, currentVersionOverride?: string) => {
+    if (!silent) setUpdateCheck({ checking: true, error: null });
     try {
       const res = await fetch('https://api.github.com/repos/GokturkA1/XHermes/releases/latest', {
         headers: { Accept: 'application/vnd.github+json' },
@@ -770,7 +781,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       const data = await res.json();
       const latestTag = String(data.tag_name || '').replace(/^v/i, '');
       const releaseUrl = String(data.html_url || 'https://github.com/GokturkA1/XHermes/releases');
-      const hasUpdate = latestTag ? compareSemver(latestTag, appVersion.versionName) > 0 : false;
+      const currentVer = currentVersionOverride || appVersionRef.current.versionName;
+      const hasUpdate = latestTag ? compareSemver(latestTag, currentVer) > 0 : false;
       setUpdateCheck({
         checking: false,
         latestVersion: latestTag,
@@ -778,12 +790,122 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         hasUpdate,
         error: null,
       });
-      showToast(hasUpdate ? `Yeni sürüm mevcut: v${latestTag}` : 'XHermes güncel');
+      if (hasUpdate) {
+        setUpdateBannerDismissed(false);
+        if (!silent) showToast(`Yeni sürüm mevcut: v${latestTag}`);
+      } else if (!silent) {
+        showToast('XHermes güncel');
+      }
     } catch (e: any) {
-      setUpdateCheck({
-        checking: false,
-        error: e?.message || 'Güncelleme kontrol edilemedi',
+      if (!silent) {
+        setUpdateCheck({
+          checking: false,
+          error: e?.message || 'Güncelleme kontrol edilemedi',
+        });
+      }
+    }
+  };
+
+  const fetchFridaReleases = async () => {
+    setFridaReleasesLoading(true);
+    try {
+      const res = await fetch('https://api.github.com/repos/frida/frida/releases?per_page=8', {
+        headers: { Accept: 'application/vnd.github+json' },
       });
+      if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
+      const list = await res.json();
+      const archMap: Record<string, string> = {
+        'arm64-v8a': 'android-arm64',
+        'armeabi-v7a': 'android-arm',
+        x86_64: 'android-x86_64',
+        x86: 'android-x86',
+      };
+      const fridaArch = archMap[deviceAbi.toLowerCase()] || 'android-arm64';
+      const parsed: FridaReleaseInfo[] = (Array.isArray(list) ? list : [])
+        .filter((r: any) => r && !r.draft && !r.prerelease && typeof r.tag_name === 'string')
+        .slice(0, 6)
+        .map((r: any) => {
+          const ver = String(r.tag_name).replace(/^v/i, '');
+          const expectedAsset = `frida-gadget-${ver}-${fridaArch}.so.xz`;
+          const asset = Array.isArray(r.assets)
+            ? r.assets.find((a: any) => a?.name === expectedAsset)
+            : null;
+          return {
+            version: ver,
+            publishedAt: String(r.published_at || ''),
+            downloadUrl: asset?.browser_download_url
+              ? String(asset.browser_download_url)
+              : `https://github.com/frida/frida/releases/download/${ver}/${expectedAsset}`,
+          };
+        });
+      setFridaReleases(parsed);
+    } catch (e: any) {
+      Alert.alert('Frida Sürümleri Alınamadı', e?.message || 'GitHub bağlantısı başarısız.');
+    } finally {
+      setFridaReleasesLoading(false);
+    }
+  };
+
+  const handleDownloadFridaGadget = async (version: string, downloadUrl?: string) => {
+    if (fridaDownloadingVersion) return;
+    setFridaDownloadingVersion(version);
+    try {
+      const json: string = await XHermesModule.downloadFridaGadget(version, deviceAbi, downloadUrl || null);
+      const info = JSON.parse(json);
+      const libId = `frida-official-${version}-${deviceAbi}`;
+      const newLib: DynamicLibrary = {
+        id: libId,
+        name: info.name || `Frida Gadget v${version} (${deviceAbi})`,
+        fileName: info.fileName,
+        abi: (deviceAbi as LibraryAbi) || 'arm64-v8a',
+        loadStage: 'early',
+        enabled: true,
+        sizeBytes: info.sizeBytes,
+        sha256: info.sha256,
+        sourcePath: info.path,
+      };
+      const nextLibs = [
+        ...dynamicLibrariesRef.current.filter(l => l.id !== libId),
+        newLib,
+      ];
+      setDynamicLibraries(nextLibs);
+      dynamicLibrariesRef.current = nextLibs;
+
+      let nextConfigs = configsRef.current;
+      if (selectedConfigId) {
+        nextConfigs = configsRef.current.map(c => {
+          if (c.id !== selectedConfigId) return c;
+          const prevFg = c.fridaGadget || {
+            enabled: true,
+            source: 'official' as const,
+            libraryId: null,
+            mode: 'listen' as const,
+            address: '127.0.0.1',
+            port: 27042,
+            scriptCode: "console.log('[XHermes] Frida Gadget script active');",
+            loadStage: 'early' as const,
+          };
+          return {
+            ...c,
+            fridaGadget: {
+              ...prevFg,
+              enabled: true,
+              source: 'official',
+              officialVersion: version,
+              libraryId: libId,
+            },
+          };
+        });
+        setConfigs(nextConfigs);
+        configsRef.current = nextConfigs;
+      }
+
+      await saveStateToNative(nextConfigs, scriptsRef.current, remoteSettingsRef.current, false, nextLibs);
+      showToast(`Frida Gadget v${version} indirildi ve bağlandı`);
+    } catch (e: any) {
+      Alert.alert('Frida Gadget İndirme Hatası', e?.message || String(e));
+    } finally {
+      setFridaDownloadingVersion(null);
     }
   };
 
@@ -909,13 +1031,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const fetchAppVersion = async () => {
+    let resolvedVersion = pkgJson.version || '1.0.0';
     try {
       if (XHermesModule?.getAppVersion) {
         const json = await XHermesModule.getAppVersion();
         const parsed: AppVersionInfo = JSON.parse(json);
         setAppVersion(parsed);
+        appVersionRef.current = parsed;
+        if (parsed.versionName) resolvedVersion = parsed.versionName;
       }
     } catch {}
+    // Automatic silent update check on app startup
+    handleCheckForUpdates(true, resolvedVersion);
   };
 
   const fetchDeviceAbi = async () => {
@@ -1417,15 +1544,23 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleDeletePackage = (id: string) => {
-    Alert.alert('Uygulamayı Kaldır', 'Bu uygulamanın tüm yapılandırması silinecek. Devam edilsin mi?', [
-      { text: 'İptal', style: 'cancel' },
-      { text: 'Kaldır', style: 'destructive', onPress: () => {
-        const filtered = configs.filter(c => c.id !== id);
+    const target = configs.find(c => c.id === id);
+    setConfirmDialog({
+      visible: true,
+      title: 'Uygulamayı Kaldır',
+      subtitle: 'Hedef yapılandırması silinecek',
+      highlightTag: target?.targetPackage,
+      message: 'Bu uygulamanın tüm enjeksiyon, betik, kütüphane ve Frida Gadget yapılandırması listeden kaldırılacak. Devam etmek istiyor musunuz?',
+      confirmLabel: 'Uygulamayı Kaldır',
+      cancelLabel: 'Vazgeç',
+      destructive: true,
+      onConfirm: () => {
+        const filtered = configsRef.current.filter(c => c.id !== id);
         setConfigs(filtered);
         if (selectedConfigId === id) setSelectedConfigId(filtered[0]?.id || null);
-        saveStateToNative(filtered, scripts);
-      }},
-    ]);
+        saveStateToNative(filtered, scriptsRef.current);
+      },
+    });
   };
 
   const updateConfigField = (field: keyof PackageConfig, value: any) => {
@@ -1631,6 +1766,57 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           </View>
 
 
+          {/* ── Subtle Auto-Update Notification Banner ───────────────── */}
+          {updateCheck.hasUpdate && updateCheck.latestVersion && !updateBannerDismissed && (
+            <View
+              style={{
+                marginHorizontal: 14,
+                marginTop: 8,
+                marginBottom: 2,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                borderRadius: 14,
+                backgroundColor: C.primaryContainer,
+                borderWidth: 1,
+                borderColor: C.primary,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '800', color: C.onPrimaryContainer }}>
+                  Yeni XHermes sürümü hazır: v{updateCheck.latestVersion}
+                </Text>
+                <Text style={{ fontSize: 11, color: C.onSurfaceVar, marginTop: 1 }}>
+                  Mevcut: v{appVersion.versionName}
+                </Text>
+              </View>
+              {updateCheck.releaseUrl && (
+                <TouchableOpacity
+                  onPress={() => Linking.openURL(updateCheck.releaseUrl!)}
+                  activeOpacity={0.8}
+                  style={{
+                    paddingHorizontal: 11,
+                    paddingVertical: 6,
+                    borderRadius: 10,
+                    backgroundColor: C.primary,
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: C.onPrimary }}>İndir ↗</Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                onPress={() => setUpdateBannerDismissed(true)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                style={{ paddingHorizontal: 4 }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '700', color: C.onPrimaryContainer }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           {currentTab === 'home' && (
             <HomeScreen
               isActive={isActive}
@@ -1679,6 +1865,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               dynamicLibraries={dynamicLibraries}
               deviceAbi={deviceAbi}
               onTogglePackageLibrary={togglePackageLibrary}
+              fridaReleases={fridaReleases}
+              fridaReleasesLoading={fridaReleasesLoading}
+              fridaDownloadingVersion={fridaDownloadingVersion}
+              onFetchFridaReleases={fetchFridaReleases}
+              onDownloadFridaGadget={handleDownloadFridaGadget}
             />
           )}
 
@@ -1768,7 +1959,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               onImportBackup={handleImportBackup}
               appVersion={appVersion}
               updateCheck={updateCheck}
-              onCheckForUpdates={handleCheckForUpdates}
+              onCheckForUpdates={() => handleCheckForUpdates(false)}
               deviceAbi={deviceAbi}
               moduleStatus={moduleStatus}
               isActive={isActive}
@@ -1844,6 +2035,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         search={symbolsSearch}
         onChangeSearch={setSymbolsSearch}
         onClose={() => setSymbolsModalLib(null)}
+      />
+
+      <ConfirmDialog
+        dialog={confirmDialog}
+        onClose={() => setConfirmDialog(null)}
       />
     </SafeAreaView>
     </ThemeCtx.Provider>

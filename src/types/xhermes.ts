@@ -8,15 +8,24 @@ export interface SavedScript {
 export type LibraryLoadStage = 'early' | 'before_bundle' | 'after_bundle';
 export type LibraryAbi = 'any' | 'arm64-v8a' | 'armeabi-v7a' | 'x86_64' | 'x86';
 export type FridaGadgetMode = 'listen' | 'wait' | 'script';
+export type FridaGadgetSource = 'official' | 'custom';
 
 export interface FridaGadgetConfig {
   enabled: boolean;
+  source?: FridaGadgetSource;
+  officialVersion?: string;
   libraryId: string | null;
   mode: FridaGadgetMode;
   address: string;
   port: number;
   scriptCode: string;
   loadStage: LibraryLoadStage;
+}
+
+export interface FridaReleaseInfo {
+  version: string;
+  publishedAt: string;
+  downloadUrl?: string;
 }
 
 export interface DynamicLibrary {

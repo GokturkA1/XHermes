@@ -1,4 +1,4 @@
-# XHermes (v1.7.0)
+# XHermes (v1.8.0)
 
 **XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
 
@@ -24,8 +24,10 @@
     const result = await sum(3, 5); // 8
     ```
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
-- **Frida Gadget Hazır Modu**:
+- **Frida Gadget Hazır Modu (Resmi GitHub İndirme & Custom Mod)**:
   - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
+  - **GitHub (Resmi Otomatik)**: `frida/frida` sürümlerini doğrudan listeler, cihaz ABI'sine uygun `.so.xz` paketini indirip yerel `.xz` çözücüyle açar ve sürüm geçişini yönetir.
+  - **Custom Frida (`.so`)**: Kullanıcının kendi eklediği özel `libfrida-gadget.so` ikilileriyle de çalışır.
   - **Listen (Resume)**, **Wait-on-Load** ve **Script** modları arasında kolay geçiş, adres/port/aşama yapılandırması ve canlı config önizlemesi (Android + Web Studio senkronize).
 - **Uzak Bağlantı, QR Kod Eşleştirme ve Senkronizasyon (XHMP v1)**:
   - JSON-RPC 2.0 over WebSocket tabanlı **XHMP v1** protokolü ile [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server) ve [XHermes-VSCode](https://github.com/GokturkA1/XHermes-VSCode) uzantısına bağlanarak betik, hedef ayarları, `.so` kütüphaneleri ve `.zip`/`.xhermes` modül paketlerini çift yönlü senkronize eder.
@@ -46,9 +48,9 @@
 - **Özelleştirilebilir MD3 Arayüz & Modül Detay Ekranı**:
   - **Görünüm & Stil**: Ayarlar sekmesinden **Koyu / Açık Tema** ve **Yüzen Alt Çubuk (Floating Navbar) / Kenar Çubuğu (Sidebar)** arasında anlık geçiş.
   - **Modül Detay Ekranı**: Kurulu `.xhermes` modüllerinin metadata, hedef ayarlar, gömülü `.so` listesi ve Pre/Post betik önizlemelerini uygulama içinden inceleme ve hedef uygulamayı tek dokunuşla yeniden başlatma.
-- **Yedekleme / Geri Yükleme & Güncelleme Kontrolü**:
+- **Yedekleme / Geri Yükleme & Otomatik Güncelleme Kontrolü**:
   - Tüm hedef uygulama ayarlarını ve özel betikleri tek bir `.json` dosyası olarak dışa aktarma ve geri yükleme (Android, Web Studio, VS Code ve MCP uyumlu).
-  - Ayarlar sekmesinden GitHub Releases API üzerinden tek dokunuşla yeni sürüm kontrolü.
+  - Uygulama açılışında GitHub Releases API üzerinden sessiz otomatik sürüm kontrolü ve yeni sürüm varsa üst bildirim çubuğu (**İndir ↗**); ayrıca Ayarlar sekmesinden manuel kontrol.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
 - **WebView Enjeksiyonu**: React Native Activity açılışında yerel arayüzü ezerek ekrana `android.webkit.WebView` nesnesi yerleştirir (opsiyonel Chrome DevTools debugging destekli).
 - **Hollow Process (İçi Boş Süreç) Modu**:

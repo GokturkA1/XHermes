@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Divider, Pill, SettingRow } from '../components/UiPrimitives';
 import { ICONS } from '../constants/defaults';
 import { ThemeCtx } from '../theme/theme';
@@ -7,6 +7,8 @@ import {
   DynamicLibrary,
   FridaGadgetConfig,
   FridaGadgetMode,
+  FridaGadgetSource,
+  FridaReleaseInfo,
   InstalledApp,
   LibraryLoadStage,
   PackageConfig,
@@ -35,6 +37,11 @@ interface AppsScreenProps {
   dynamicLibraries: DynamicLibrary[];
   deviceAbi: string;
   onTogglePackageLibrary: (libId: string) => void;
+  fridaReleases: FridaReleaseInfo[];
+  fridaReleasesLoading: boolean;
+  fridaDownloadingVersion: string | null;
+  onFetchFridaReleases: () => void;
+  onDownloadFridaGadget: (version: string, downloadUrl?: string) => void;
 }
 
 export const AppsScreen: React.FC<AppsScreenProps> = ({
@@ -59,6 +66,11 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
   dynamicLibraries,
   deviceAbi,
   onTogglePackageLibrary,
+  fridaReleases,
+  fridaReleasesLoading,
+  fridaDownloadingVersion,
+  onFetchFridaReleases,
+  onDownloadFridaGadget,
 }) => {
   const { C, s } = useContext(ThemeCtx);
 
@@ -352,6 +364,8 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
             );
             const fg: FridaGadgetConfig = {
               enabled: false,
+              source: 'official',
+              officialVersion: undefined,
               libraryId: autoGadgetLib?.id || null,
               mode: 'listen',
               address: '127.0.0.1',
@@ -360,9 +374,11 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               loadStage: 'early',
               ...(selectedConfig.fridaGadget || {}),
             };
+            const activeSource: FridaGadgetSource = fg.source === 'custom' ? 'custom' : 'official';
             const updateFg = (patch: Partial<FridaGadgetConfig>) => {
               onUpdateConfigField('fridaGadget', { ...fg, ...patch });
             };
+            const boundLib = dynamicLibraries.find(l => l.id === fg.libraryId);
             const previewConfig =
               fg.mode === 'script'
                 ? { interaction: { type: 'script', path: '.../xhermes_libs/frida-gadget-script.js' } }
@@ -380,28 +396,123 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               <View>
                 <SettingRow
                   title="Frida Gadget Hazır Modu"
-                  description="libfrida-gadget.so ile otomatik libfrida-gadget.config.so üretip hedef sürece erken aşamada enjekte eder."
+                  description="Resmi Frida GitHub sürümünü otomatik indirir veya özel .so seçer; libfrida-gadget.config.so dosyasını otomatik üretip hedef sürece enjekte eder."
                   value={fg.enabled}
-                  onToggle={val => updateFg({ enabled: val })}
+                  onToggle={val => {
+                    updateFg({ enabled: val });
+                    if (val && activeSource === 'official' && fridaReleases.length === 0 && !fridaReleasesLoading) {
+                      onFetchFridaReleases();
+                    }
+                  }}
                 />
                 {fg.enabled && (
                   <View style={{ marginTop: 8 }}>
-                    <Text style={s.miniLabel}>Frida Gadget .so Kütüphanesi</Text>
-                    {dynamicLibraries.length === 0 ? (
-                      <Text style={[s.hintText, { color: C.warning, marginBottom: 8 }]}>
-                        Henüz .so kütüphanesi yok. Önce Scriptler sekmesinden {deviceAbi} için libfrida-gadget.so dosyasını ekleyin.
-                      </Text>
+                    <Text style={s.miniLabel}>Frida Gadget Kaynağı</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                      <Pill
+                        label="GitHub (Resmi Otomatik)"
+                        selected={activeSource === 'official'}
+                        onPress={() => {
+                          updateFg({ source: 'official' });
+                          if (fridaReleases.length === 0 && !fridaReleasesLoading) {
+                            onFetchFridaReleases();
+                          }
+                        }}
+                      />
+                      <Pill
+                        label="Custom Frida (.so)"
+                        selected={activeSource === 'custom'}
+                        onPress={() => updateFg({ source: 'custom' })}
+                      />
+                    </View>
+
+                    {activeSource === 'official' ? (
+                      <View style={{ marginBottom: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                          <Text style={[s.miniLabel, { marginBottom: 0 }]}>
+                            Resmi Frida Sürümü ({deviceAbi})
+                          </Text>
+                          <TouchableOpacity
+                            style={[s.refreshBtn, { paddingVertical: 4, paddingHorizontal: 10 }]}
+                            disabled={fridaReleasesLoading}
+                            onPress={onFetchFridaReleases}
+                          >
+                            <Text style={[s.refreshBtnText, { fontSize: 11 }]}>
+                              {fridaReleasesLoading ? 'Yükleniyor…' : '↻ Sürümleri Getir'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+
+                        {boundLib ? (
+                          <Text style={[s.hintText, { color: C.success, marginBottom: 6 }]}>
+                            ✓ Seçili: {boundLib.name} ({boundLib.sizeBytes ? `${(boundLib.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : 'hazır'})
+                          </Text>
+                        ) : (
+                          <Text style={[s.hintText, { color: C.warning, marginBottom: 6 }]}>
+                            Henüz resmi Frida Gadget indirilmedi. Aşağıdan bir sürüm seçip indirin.
+                          </Text>
+                        )}
+
+                        {fridaDownloadingVersion && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, padding: 8, borderRadius: 10, backgroundColor: C.surfaceHigh }}>
+                            <ActivityIndicator size="small" color={C.primary} />
+                            <Text style={{ fontSize: 12, color: C.onSurface }}>
+                              Frida Gadget v{fridaDownloadingVersion} ({deviceAbi}) indiriliyor ve .xz açılıyor…
+                            </Text>
+                          </View>
+                        )}
+
+                        {fridaReleases.length > 0 ? (
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
+                            {fridaReleases.map(rel => {
+                              const expectedId = `frida-official-${rel.version}-${deviceAbi}`;
+                              const existingLib = dynamicLibraries.find(l => l.id === expectedId);
+                              const isSelected = fg.libraryId === expectedId;
+                              return (
+                                <Pill
+                                  key={rel.version}
+                                  label={existingLib ? `✓ v${rel.version}` : `↓ v${rel.version}`}
+                                  selected={isSelected}
+                                  disabled={Boolean(fridaDownloadingVersion)}
+                                  onPress={() => {
+                                    if (existingLib) {
+                                      updateFg({ source: 'official', officialVersion: rel.version, libraryId: existingLib.id });
+                                    } else {
+                                      onDownloadFridaGadget(rel.version, rel.downloadUrl);
+                                    }
+                                  }}
+                                />
+                              );
+                            })}
+                          </ScrollView>
+                        ) : (
+                          !fridaReleasesLoading && (
+                            <Text style={s.hintText}>
+                              frida/frida GitHub sürümlerini listelemek için "Sürümleri Getir" butonuna dokunun.
+                            </Text>
+                          )
+                        )}
+                      </View>
                     ) : (
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
-                        {dynamicLibraries.map(lib => (
-                          <Pill
-                            key={lib.id}
-                            label={lib.name}
-                            selected={fg.libraryId === lib.id}
-                            onPress={() => updateFg({ libraryId: lib.id })}
-                          />
-                        ))}
-                      </ScrollView>
+                      <View style={{ marginBottom: 8 }}>
+                        <Text style={s.miniLabel}>Custom Frida .so Kütüphanesi</Text>
+                        {dynamicLibraries.length === 0 ? (
+                          <Text style={[s.hintText, { color: C.warning, marginBottom: 8 }]}>
+                            Henüz .so kütüphanesi yok. Önce Scriptler sekmesinden {deviceAbi} için özel libfrida-gadget.so dosyasını ekleyin.
+                          </Text>
+                        ) : (
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
+                            {dynamicLibraries.map(lib => (
+                              <Pill
+                                key={lib.id}
+                                label={lib.name}
+                                selected={fg.libraryId === lib.id}
+                                onPress={() => updateFg({ source: 'custom', libraryId: lib.id })}
+                              />
+                            ))}
+                          </ScrollView>
+                        )}
+                      </View>
                     )}
 
                     <Text style={[s.miniLabel, { marginTop: 8 }]}>Etkileşim Modu (libfrida-gadget.config.so)</Text>

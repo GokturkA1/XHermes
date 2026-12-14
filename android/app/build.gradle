@@ -85,8 +85,8 @@ android {
         applicationId "com.xhermes"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 170
-        versionName "1.7.0"
+        versionCode 180
+        versionName "1.8.0"
     }
     signingConfigs {
         debug {
@@ -131,6 +131,7 @@ dependencies {
         transitive = false
     }
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'org.tukaani:xz:1.10'
 
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
