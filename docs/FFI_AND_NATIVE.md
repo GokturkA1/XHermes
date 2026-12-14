@@ -1,0 +1,273 @@
+# XHermes Native `.so` Enjeksiyonu, `JNI_OnLoad` & FFI Referans Dokümantasyonu
+
+Bu doküman, **XHermes** (`v2.0+`) üzerinde hedef React Native süreçlerine native C/C++ `.so` kütüphaneleri enjekte etmenin iki temel yolunu (**`JNI_OnLoad`** ve **`extern "C"` FFI**), **Senkron JSI `HostFunction`** katmanını, **Native → JS Olay Kuyruğunu** ve **`globalThis.__XHermes`** API'sinin tüm özellik ve metotlarını eksiksiz olarak açıklar.
+
+> **Not:** React Native / Hermes ortamında global nesne `global` yerine **`globalThis`** olarak erişilmelidir (`globalThis.__XHermes`).
+
+---
+
+## 1. İki Temel Native Entegrasyon Yöntemi
+
+XHermes, yapılandırılan (manuel veya `.xhermes` bundle içindeki) tüm `.so` kütüphanelerini Binder IPC (`SettingsProvider`) üzerinden hedef uygulamanın kendi özel dizinine (`/data/user/0/<targetPkg>/files/xhermes_libs/...`) kopyalar, ABI uyumluluğunu kontrol eder ve seçilen aşamada (`early`, `before_bundle`, `after_bundle`) doğrudan Android'in **`System.load(path)`** çağrısıyla hedef sürece yükler.
+
+### Yöntem A: Doğrudan `JNI_OnLoad` (HTTP'siz, Sıfır Overhead, Tam Native Kontrol)
+
+Bir `.so` dosyası `System.load()` ile yüklendiği anda Android ART çalışma zamanı, kütüphane içinde tanımlıysa **`JNI_OnLoad(JavaVM* vm, void* reserved)`** fonksiyonunu otomatik olarak çağırır.
+
+- **Ne zaman kullanılmalı?**
+  - Kendi C/C++ kancalarınızı (Dobby, ShadowHook, PLT/GOT, inline hook vb.) kurmak istiyorsanız.
+  - Hedef uygulamanın Java/Kotlin sınıflarıyla doğrudan JNI üzerinden etkileşime girecekseniz.
+  - Arka plan native thread'leri veya C++ SDK'ları (ör. ses/ağ motorları) başlatıp olayları JS tarafına gönderecekseniz.
+  - Hiçbir HTTP/loopback katmanı kullanmadan sıfır gecikmeyle çalışmak istiyorsanız.
+
+#### Örnek C++ (`JNI_OnLoad` + Native → JS Olay Yayını)
+```cpp
+#include <jni.h>
+#include <dlfcn.h>
+#include <android/log.h>
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "MyNativeMod", __VA_ARGS__)
+
+// XHermes'in yerleşik libxhermes_ffi.so olay kuyruğuna (opsiyonel) erişim
+using EmitEventFn = void (*)(const char* topic, const char* payload);
+
+static void emitToJs(const char* topic, const char* jsonPayload) {
+    auto fn = reinterpret_cast<EmitEventFn>(dlsym(RTLD_DEFAULT, "xhermes_emit_event"));
+    if (fn) {
+        fn(topic, jsonPayload);
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+
+    LOGI("MyNativeMod hedef süreçte JNI_OnLoad ile yüklendi!");
+
+    // Burada kendi native hook'larınızı, JNI RegisterNatives çağrılarınızı
+    // veya arka plan SDK thread'lerinizi başlatabilirsiniz.
+    emitToJs("mymod.ready", "{\"status\":\"initialized\"}");
+
+    return JNI_VERSION_1_6;
+}
+```
+
+---
+
+### Yöntem B: Saf `extern "C"` Fonksiyonları & Yerleşik FFI Köprüsü (`libxhermes_ffi.so`)
+
+`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++ fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz.
+
+#### Çalışma Katmanı (`ffiMode`)
+1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil — `v2.0.0+`)**:
+   - XHermes, hedef React Native uygulamasının `facebook::jsi::Runtime*` işaretçisini yakalar ve ABI uyumluluğunu `dlsym` ile doğrular.
+   - Uyumluysa doğrudan Hermes `globalThis` üzerine C++ `HostFunction`'lar kurar (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
+   - **HTTP sunucusu, port veya `fetch` kullanılmaz** — çağrılar doğrudan bellek içi C++ üzerinden mikrosaniye gecikmeyle **senkron** çalışır (`bindSync`, `callSymbolSync`, `hasSymbolSync`).
+   - Geriye dönük uyumlu async metotlar (`bind`, `callSymbol`, `hasSymbol`) da JSI aktifken HTTP açmadan doğrudan JSI üzerinden çalışır.
+2. **Loopback Köprüsü (`ffiMode === "loopback"`, Otomatik Fallback)**:
+   - Hedef uygulama eski/farklı bir JSI ABI'si kullanıyorsa XHermes çökmeden otomatik olarak yerel `127.0.0.1:<rastgele_port>` loopback köprüsüne geçer (`Promise` tabanlı async API).
+
+#### Örnek C/C++ Kütüphanesi (`libdemo.so`)
+```cpp
+#include <cstdint>
+#include <cstdio>
+
+extern "C" {
+
+// Dışa aktarılan sembollerin görünür olması için visibility("default") önerilir
+__attribute__((visibility("default")))
+int32_t sum(int32_t a, int32_t b) {
+    return a + b;
+}
+
+__attribute__((visibility("default")))
+double multiply_f64(double a, double b) {
+    return a * b;
+}
+
+// DİKKAT: "str" (const char*) dönüşünde XHermes string'i kopyalar ve free() ÇAĞIRMAZ!
+// Bu nedenle static veya thread_local bir buffer döndürün.
+__attribute__((visibility("default")))
+const char* greet(const char* name) {
+    static thread_local char buf[256];
+    std::snprintf(buf, sizeof(buf), "Merhaba, %s!", name ? name : "dunya");
+    return buf;
+}
+
+} // extern "C"
+```
+
+#### Örnek Hermes JS Kullanımı
+```js
+const xh = globalThis.__XHermes;
+
+// 1. Senkron JSI çağrısı (ffiMode === "jsi" ise)
+if (xh.jsiReady) {
+  const sumSync = xh.bindSync("libdemo.so", "sum", "i32", ["i32", "i32"]);
+  const greetSync = xh.bindSync("libdemo.so", "greet", "str", ["str"]);
+  console.log("sumSync:", sumSync(7, 5));       // 12
+  console.log("greetSync:", greetSync("Hermes")); // "Merhaba, Hermes!"
+}
+
+// 2. Evrensel Async API (Hem JSI hem Loopback fallback ile her zaman çalışır)
+const mul = xh.bind("libdemo.so", "multiply_f64", "f64", ["f64", "f64"]);
+mul(3.5, 2.0).then(res => console.log("mul:", res)); // 7
+```
+
+---
+
+## 2. Desteklenen FFI Tipleri, Argüman Sınırları ve Dönüş Değerleri
+
+### Tip Tablosu
+| Tip Adı | C / C++ Karşılığı | Parametre Olarak | Dönüş Tipi Olarak | JS Karşılığı |
+| :--- | :--- | :---: | :---: | :--- |
+| `"void"` | `void` | — | ✓ | `null` |
+| `"i32"` | `int32_t` | ✓ | ✓ | `number` |
+| `"i64"` | `int64_t` | ✓ | ✓ | `number` *(±2⁵³ hassasiyet)* |
+| `"u64"` | `uint64_t` | ✓ | ✓ *(i64 olarak)* | `number` *(hex string `"0x..."` kabul eder)* |
+| `"ptr"` | `void*` / `uintptr_t` | ✓ *(ARM64 TBI tagged ptr uyumlu)* | ✓ | `number` *(veya argümanda `"0x..."` string)* |
+| `"bool"` | `bool` / `int32_t` | ✓ (`true`/`1` → `1`, aksi `0`) | ✓ | `boolean` |
+| `"str"` | `const char*` (UTF-8) | ✓ *(çağrı süresince geçerli kopya)* | ✓ *(kopyalanır, `free()` çağrılmaz)* | `string \| null` |
+| `"f32"` | `float` | ✓ *(yalnızca saf `f32` listesi)* | ✓ | `number` |
+| `"f64"` | `double` | ✓ *(yalnızca saf `f64` listesi)* | ✓ | `number` |
+
+### Argüman Sayısı ve Kısıtlar
+- **Tam sayı / İşaretçi / String / Bool çağrıları (`i32`, `i64`, `u64`, `ptr`, `str`, `bool`)**:
+  - **0 ile 8 arası argüman** desteklenir (`argTypes.length <= 8`).
+  - Dönüş tipi `void`, `bool`, `i32`, `i64`, `ptr`, `str`, `f32` veya `f64` olabilir.
+- **Saf Kayan Nokta çağrıları (`f32` veya `f64`)**:
+  - Tüm argümanlar `"f64"` ve dönüş `"f64"` ise: **0 ile 4 arası argüman**.
+  - Tüm argümanlar `"f32"` ve dönüş `"f32"` ise: **0 ile 4 arası argüman**.
+- **Karışık Argüman Kısıtı**:
+  - Aynı çağrıda `f32`/`f64` ile tam sayı/işaretçi/string argümanları karıştırılamaz. Böyle bir C fonksiyonunuz varsa küçük bir `extern "C"` sarmalayıcı (wrapper) yazıp `i64`/`str`/struct pointer üzerinden aktarmanız önerilir.
+- **Bellek Yönetimi (`"str"` dönüşü)**:
+  - XHermes, C fonksiyonunun döndürdüğü `const char*` işaretçisini okuyup JS string'ine kopyalar; işaretçi üzerinde **`free()` çağırmaz**. `NULL` dönerse JS tarafına `null` gelir.
+
+---
+
+## 3. Yükleme Aşamaları (`loadStage`) ve `DT_NEEDED` Bağımlılıkları
+
+| Aşama | Tetiklenme Zamanı | Tipik Kullanım |
+| :--- | :--- | :--- |
+| `"early"` | `Application.attach` hemen sonrası (`Application.onCreate` ve `SoLoader` öncesi) | Frida Gadget, erken native/SSL/anti-tamper kancaları |
+| `"before_bundle"` | Hermes JS bundle & Pre-Script yüklenmeden hemen önce *(varsayılan)* | Pre-Script'ten çağrılacak FFI kütüphaneleri, SDK köprüleri |
+| `"after_bundle"` | Orijinal JS bundle yüklendikten sonra, Post-Script'ten önce | Uygulama JS'i hazır olduktan sonra çalışacak eklentiler |
+
+- **Bundle Dizin İzolasyonu & `DT_NEEDED`**:
+  - `.xhermes` paketlerinden çıkan kütüphaneler `xhermes_libs/bundles/<bundleId>/libxxx.so` altına orijinal adlarıyla çıkarılır ve `manifest.json` içindeki `libraries` sırasına göre `RTLD_NOW | RTLD_GLOBAL` ile yüklenir.
+  - Bağımlı bir kütüphane (`libchild.so`) başka bir kütüphaneye (`libparent.so`) ihtiyaç duyuyorsa `manifest.json` içinde **`libparent.so` önce**, **`libchild.so` sonra** listelenmelidir.
+
+---
+
+## 4. `globalThis.__XHermes` Tam API Referansı
+
+### 4.1. Özellikler (Properties)
+
+| Özellik | Tip | Açıklama |
+| :--- | :--- | :--- |
+| `version` | `string` | Yüklü XHermes runtime prelude sürümü (ör. `"2.0.2"`). |
+| `abi` | `string` | Hedef Android sürecinin gerçek ABI'si (`"arm64-v8a"`, `"armeabi-v7a"`, `"x86_64"`, `"x86"`). |
+| `ffiReady` | `boolean` | JSI veya Loopback FFI köprüsünün çağrıya hazır olup olmadığı. |
+| `jsiReady` | `boolean` | Senkron C++ JSI `HostFunction` köprüsünün bu süreçte aktif olup olmadığı. |
+| `ffiMode` | `"jsi" \| "loopback" \| "none"` | Aktif FFI taşıma modu (`"jsi"` → HTTP'siz senkron, `"loopback"` → yerel fallback). |
+| `replReady` | `boolean` | Canlı Hermes REPL kanalının aktif olup olmadığı. |
+| `libs` | `LibInfo[]` | Hedef sürece aktarılan tüm `.so` kütüphanelerinin listesi ve yüklenme durumları. |
+| `bundleOptions` | `Record<string, Record<string, any>>` | Aktif `.xhermes` modüllerinin kullanıcı ayar değerleri (`bundleId` anahtarlı). |
+| `fridaGadget` | `object \| null` | Frida Gadget Hazır Modu aktifse `{ enabled, mode, address, port, loadStage, configPath }`, aksi halde `null`. |
+
+#### `LibInfo` Nesne Yapısı (`__XHermes.libs[i]`)
+```ts
+{
+  id: string;               // Kütüphane benzersiz kimliği
+  name: string;             // Görünen ad (ör. "libsum.so")
+  fileName: string;         // Göreli dosya yolu (ör. "bundles/my-mod/libsum.so")
+  abi: string;              // "any" | "arm64-v8a" | ...
+  loadStage: string;        // "early" | "before_bundle" | "after_bundle"
+  path: string;             // Hedef süreçteki tam mutlak dosya yolu
+  loaded: boolean;          // System.load() başarıyla tamamlandı mı?
+  error: string | null;     // Yükleme hatası varsa mesajı, yoksa null
+  hermesExportHint: string; // Opsiyonel NativeModule/TurboModule ipucu adı
+}
+```
+
+---
+
+### 4.2. Kütüphane ve Modül Yardımcıları
+
+| Metot | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `getLib(nameOrId)` | `nameOrId: string` | `LibInfo \| null` | `id`, `name`, `fileName` veya dosya taban adına (`libfoo.so`) göre kütüphane bilgisini döndürür. |
+| `hasLib(nameOrId)` | `nameOrId: string` | `boolean` | Kütüphanenin bulunup başarıyla yüklendiğini (`loaded === true`) kontrol eder. |
+| `getBundleOptions(bundleId)` | `bundleId: string` | `Record<string, any>` | Belirtilen `.xhermes` modülünün kullanıcı ayarlarını (yoksa `{}`) döndürür. |
+
+---
+
+### 4.3. Senkron JSI FFI Metotları *(HTTP'siz — `jsiReady === true` gerektirir)*
+
+| Metot | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `hasSymbolSync(lib, sym)` | `lib: string`, `sym: string` | `boolean` | Verilen `.so` içinde `sym` sembolünün dışa aktarılıp aktarılmadığını anında kontrol eder. |
+| `callSymbolSync(lib, sym, retType, argTypes, args)` | `lib: string`, `sym: string`, `retType?: string` *(varsayılan `"i32"`)*, `argTypes?: string[]`, `args?: any[]` | Dönüş tipine göre JS değeri | Sembolü doğrudan JSI `HostFunction` ile senkron çağırır. Hata durumunda JS `Error` fırlatır. |
+| `bindSync(lib, sym, retType, argTypes)` | `lib: string`, `sym: string`, `retType?: string`, `argTypes?: string[]` | `(...args: any[]) => any` | Tekrarlı çağrılar için doğrudan senkron JS fonksiyonu sarmalayıcısı üretir. |
+
+```js
+const add = globalThis.__XHermes.bindSync("libsum.so", "sum", "i32", ["i32", "i32"]);
+const total = add(10, 25); // 35 (senkron, Promise yok)
+```
+
+---
+
+### 4.4. Evrensel Async FFI Metotları *(JSI varsa HTTP'siz, yoksa Loopback)*
+
+| Metot | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `hasSymbol(lib, sym)` | `lib: string`, `sym: string` | `Promise<boolean>` | Sembol varlığını kontrol eder. |
+| `callSymbol(lib, sym, retType, argTypes, args)` | `lib: string`, `sym: string`, `retType?: string`, `argTypes?: string[]`, `args?: any[]` | `Promise<any>` | Sembolü çağırır; hata olursa rejected `Promise` döner. |
+| `bind(lib, sym, retType, argTypes)` | `lib: string`, `sym: string`, `retType?: string`, `argTypes?: string[]` | `(...args: any[]) => Promise<any>` | Tekrarlı çağrılar için `Promise` dönen JS fonksiyonu üretir. |
+
+```js
+const addAsync = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
+const total = await addAsync(10, 25); // 35
+```
+
+---
+
+### 4.5. Native → JS Olay / Callback Kuyruğu
+
+Native `.so` kütüphaneleri herhangi bir C++ thread'inden `xhermes_emit_event(topic, payload)` çağırdığında olaylar 256 kapasiteli thread-safe ring buffer'a yazılır ve JS tarafındaki dinleyicilere iletilir (dinleyici yoksa arka planda sıfır CPU harcar).
+
+| Metot | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `onEvent(topic, fn)` | `topic: string` *(tüm konular için `"*"`)*, `fn: (payload, rawEvent) => void` | `() => void` *(abonelikten çıkma fonksiyonu)* | Belirtilen konudaki olayları dinler. `payload` geçerli JSON ise otomatik parse edilir; `rawEvent` `{ id, ts, topic, payload }` içerir. |
+| `offEvent(topic, fn?)` | `topic: string`, `fn?: Function` | `void` | Belirli bir dinleyiciyi (veya `fn` verilmezse o konudaki tüm dinleyicileri) kaldırır. |
+| `emitEvent(topic, payload)` | `topic: string`, `payload: any` | `Promise<{ ok: boolean }>` | JS tarafından olay kuyruğuna test veya modüller arası olay gönderir. |
+
+```js
+const unsub = globalThis.__XHermes.onEvent("vivox.login", (data, ev) => {
+  console.log("Vivox olayı:", ev.id, data);
+});
+
+// Dinlemeyi durdurmak için:
+unsub();
+```
+
+---
+
+### 4.6. React Native NativeModule / TurboModule Yardımcıları
+
+| Metot | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `getExport(nameOrId)` | `nameOrId: string` | `any \| null` | Kütüphanenin `hermesExportHint` alanını (veya doğrudan verilen adı) `globalThis[name]` ve `globalThis.__turboModuleProxy(name)` üzerinde arar. |
+| `callNative(moduleName, methodName, ...args)` | `moduleName: string`, `methodName: string`, `...args: any[]` | Metodun dönüş değeri | `getExport(moduleName)` ile bulunan modülün `methodName` metodunu verilen argümanlarla çağırır; bulunamazsa `Error` fırlatır. |
+
+---
+
+## 5. Hata Ayıklama İpuçları
+
+- **Aktif FFI modunu kontrol edin:** Canlı Hermes REPL veya Post-Script üzerinden `globalThis.__XHermes.ffiMode` ve `globalThis.__XHermes.libs` değerlerini yazdırın.
+- **Sembol bulunamıyor (`Symbol not found`):**
+  - C++ dosyalarında fonksiyonların `extern "C"` bloğu içinde olduğundan (C++ name mangling olmaması için) ve `__attribute__((visibility("default")))` taşıdığından emin olun.
+  - XHermes içindeki **`ƒ Semboller`** (Android / Web Studio / VS Code) düğmesiyle `.so` dosyasının gerçek `.dynsym` tablosundaki dışa aktarılmış tam sembol adlarını doğrulayabilirsiniz.
+- **Logcat filtreleri:** Native yükleme ve FFI/JSI çıktıları `XHermes` ve `XHermes-FFI` etiketleri altında loglanır.

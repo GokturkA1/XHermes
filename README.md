@@ -31,6 +31,7 @@
   - **Native → JS Olay / Callback Kuyruğu (`xhermes_emit_event` / `onEvent`)**: Enjekte edilen native `.so` kütüphaneleri kendi thread'lerinden `xhermes_emit_event(topic, jsonPayload)` çağırabilir; Hermes JS tarafı `globalThis.__XHermes.onEvent(topic, fn)` ile asenkron olayları dinleyebilir.
   - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
+  - Detaylı `JNI_OnLoad`, `extern "C"` FFI, JSI ve `globalThis.__XHermes` API rehberi için bkz: [docs/FFI_AND_NATIVE.md](docs/FFI_AND_NATIVE.md).
 - **Frida Gadget Hazır Modu (Resmi GitHub İndirme & Custom Mod)**:
   - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
   - **GitHub (Resmi Otomatik)**: `frida/frida` sürümlerini doğrudan listeler, cihaz ABI'sine uygun `.so.xz` paketini indirip yerel `.xz` çözücüyle açar ve sürüm geçişini yönetir.
