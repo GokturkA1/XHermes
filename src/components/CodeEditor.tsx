@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useI18n } from '../i18n';
 import { TOKEN_COLORS, tokenizeJavaScript } from '../utils/jsHighlighter';
 
 interface CodeEditorProps {
@@ -47,6 +48,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onSave,
 }) => {
   const [selection, setSelection] = useState({ start: value.length, end: value.length });
+  const { t } = useI18n();
   const [fullscreen, setFullscreen] = useState(false);
   const [userHighlightPref, setUserHighlightPref] = useState(true);
   const [history, setHistory] = useState<string[]>([value]);
@@ -120,8 +122,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         <View style={styles.headerBar}>
           <View style={styles.metaRow}>
             <Text style={styles.metaText}>
-              JS • {lineCount} satır • {(value.length / 1024).toFixed(1)} KB
-              {!highlightEnabled ? ' • ⚡ Hızlı Mod' : ''}
+              {t('editor.statusLine', { lines: lineCount, kb: (value.length / 1024).toFixed(1) })}
+              {!highlightEnabled ? t('editor.fastModeBadge') : ''}
             </Text>
           </View>
           <View style={styles.actionRow}>
@@ -129,7 +131,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               <TouchableOpacity
                 onPress={() => setUserHighlightPref((v) => !v)}
                 style={[styles.iconBtn, userHighlightPref && styles.iconBtnActive]}>
-                <Text style={styles.iconBtnText}>{userHighlightPref ? 'Renk' : 'Düz'}</Text>
+                <Text style={styles.iconBtnText}>{userHighlightPref ? t('editor.highlightOn') : t('editor.highlightOff')}</Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity
@@ -155,7 +157,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         {!highlightEnabled && (
           <View style={styles.largeBanner}>
             <Text style={styles.largeBannerText}>
-              ⚡ Büyük dosya ({(value.length / 1024).toFixed(1)} KB): Performans için renklendirme kapatıldı. Rahat düzenleme için XHermes-VSCode kullanabilirsiniz.
+              {t('editor.largeFileBanner', { kb: (value.length / 1024).toFixed(1) })}
             </Text>
           </View>
         )}
@@ -263,7 +265,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 onSave();
                 setFullscreen(false);
               }}>
-              <Text style={styles.saveModalBtnText}>Kaydet ve Kapat</Text>
+              <Text style={styles.saveModalBtnText}>{t('editor.saveAndClose')}</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -282,7 +284,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           <View style={styles.modalTopBar}>
             <Text style={styles.modalTitle} numberOfLines={1}>{title}</Text>
             <TouchableOpacity onPress={() => setFullscreen(false)} style={styles.closeBtn}>
-              <Text style={styles.closeBtnText}>Kapat</Text>
+              <Text style={styles.closeBtnText}>{t('common.close')}</Text>
             </TouchableOpacity>
           </View>
           {renderEditorBody(true)}

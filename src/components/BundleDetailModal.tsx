@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Pill, SettingRow } from './UiPrimitives';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { DynamicLibrary, InstalledBundle } from '../types/xhermes';
 
@@ -36,6 +37,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
   onInspectLibrarySymbols,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   return (
     <Modal visible={Boolean(bundle)} animationType="slide" onRequestClose={onClose}>
@@ -71,7 +73,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
               </View>
             </View>
             <TouchableOpacity style={s.refreshBtn} onPress={onClose} activeOpacity={0.75}>
-              <Text style={s.refreshBtnText}>✕ Kapat</Text>
+              <Text style={s.refreshBtnText}>{t('bundle.closeBtn')}</Text>
             </TouchableOpacity>
           </View>
 
@@ -83,7 +85,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 onPress={() => onToggleEnabled(bundle, !bundle.enabled)}
               >
                 <Text style={s.btnPrimaryText}>
-                  {bundle.enabled ? '● Aktif (Kapat)' : '○ Pasif (Aç)'}
+                  {bundle.enabled ? t('bundle.activeDisable') : t('bundle.inactiveEnable')}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -91,7 +93,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 disabled={!shizukuReady}
                 onPress={() => onRestartPackage(bundle.targetPackage)}
               >
-                <Text style={s.refreshBtnText}>↻ Yeniden Başlat</Text>
+                <Text style={s.refreshBtnText}>{t('apps.restart')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[s.btnDangerCompact, { paddingVertical: 11 }]}
@@ -100,7 +102,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                   onDeleteBundle(bundle);
                 }}
               >
-                <Text style={s.btnDangerText}>Kaldır</Text>
+                <Text style={s.btnDangerText}>{t('bundle.remove')}</Text>
               </TouchableOpacity>
             </View>
 
@@ -108,7 +110,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             {bundle.optionsSchema && bundle.optionsSchema.length > 0 && (
               <View style={s.card}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <Text style={[s.cardTitle, { marginBottom: 0 }]}>Modül Ayarları ({bundle.optionsSchema.length})</Text>
+                  <Text style={[s.cardTitle, { marginBottom: 0 }]}>{t('bundle.optionsTitle', { count: bundle.optionsSchema.length })}</Text>
                   <TouchableOpacity
                     style={s.refreshBtn}
                     onPress={() => {
@@ -119,7 +121,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                       onUpdateOptions(bundle, defaults);
                     }}
                   >
-                    <Text style={s.refreshBtnText}>Sıfırla</Text>
+                    <Text style={s.refreshBtnText}>{t('common.reset')}</Text>
                   </TouchableOpacity>
                 </View>
                 {bundle.optionsSchema.map(opt => {
@@ -180,12 +182,12 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
 
             {/* Metadata */}
             <View style={s.card}>
-              <Text style={s.cardTitle}>Modül Bilgileri</Text>
+              <Text style={s.cardTitle}>{t('bundle.infoTitle')}</Text>
               <View style={s.aboutRow}><Text style={s.aboutLabel}>ID</Text><Text style={s.aboutValue}>{bundle.id}</Text></View>
-              <View style={s.aboutRow}><Text style={s.aboutLabel}>Hedef Paket</Text><Text style={s.aboutValue}>{bundle.targetPackage}</Text></View>
-              <View style={s.aboutRow}><Text style={s.aboutLabel}>Yazar</Text><Text style={s.aboutValue}>{bundle.author || '—'}</Text></View>
+              <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('bundle.targetPackage')}</Text><Text style={s.aboutValue}>{bundle.targetPackage}</Text></View>
+              <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('bundle.author')}</Text><Text style={s.aboutValue}>{bundle.author || '—'}</Text></View>
               <View style={s.aboutRow}>
-                <Text style={s.aboutLabel}>Kurulum</Text>
+                <Text style={s.aboutLabel}>{t('bundle.installedAt')}</Text>
                 <Text style={s.aboutValue}>
                   {bundle.installedAt ? new Date(bundle.installedAt).toLocaleString() : '—'}
                 </Text>
@@ -197,10 +199,10 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
 
             {/* Target Settings */}
             <View style={s.card}>
-              <Text style={s.cardTitle}>Hedef Uygulama Ayarları</Text>
+              <Text style={s.cardTitle}>{t('bundle.targetSettingsTitle')}</Text>
               {[
-                ['Orijinal Bundle Engelle', Boolean(bundle.settings?.blockOriginalBundle)],
-                ['WebView Enjekte Et', Boolean(bundle.settings?.injectWebView)],
+                [t('apps.blockOriginalBundle'), Boolean(bundle.settings?.blockOriginalBundle)],
+                [t('apps.injectWebView'), Boolean(bundle.settings?.injectWebView)],
                 ['WebView Debugging', Boolean(bundle.settings?.enableWebViewDebugging)],
                 ['Hollow Process', Boolean(bundle.settings?.hollowProcess)],
               ].map(([label, on], idx, arr) => (
@@ -213,7 +215,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 >
                   <Text style={s.aboutLabel}>{String(label)}</Text>
                   <Text style={[s.aboutValue, { color: on ? C.success : C.outline }]}>
-                    {on ? 'Açık' : 'Kapalı'}
+                    {on ? t('common.enabled') : t('common.disabled')}
                   </Text>
                 </View>
               ))}
@@ -227,9 +229,9 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
 
             {/* Embedded Libraries */}
             <View style={s.card}>
-              <Text style={s.cardTitle}>Gömülü Kütüphaneler ({bundle.libraries.length})</Text>
+              <Text style={s.cardTitle}>{t('bundle.embeddedLibsTitle', { count: bundle.libraries.length })}</Text>
               {bundle.libraries.length === 0 ? (
-                <Text style={s.cardDesc}>Bu modül .so kütüphanesi içermiyor.</Text>
+                <Text style={s.cardDesc}>{t('bundle.noEmbeddedLibs')}</Text>
               ) : (
                 bundle.libraries.map((bl, idx) => (
                   <View
@@ -259,7 +261,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                       onPress={() => onInspectLibrarySymbols(bl)}
                       activeOpacity={0.75}
                     >
-                      <Text style={[s.refreshBtnText, { fontSize: 11.5 }]}>ƒ Semboller</Text>
+                      <Text style={[s.refreshBtnText, { fontSize: 11.5 }]}>{t('scripts.symbols')}</Text>
                     </TouchableOpacity>
                   </View>
                 ))
@@ -269,7 +271,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             {/* Pre-Script Preview */}
             {!!bundle.preScript && (
               <View style={s.card}>
-                <Text style={s.cardTitle}>Pre-Script Önizleme</Text>
+                <Text style={s.cardTitle}>{t('bundle.prePreview')}</Text>
                 <ScrollView
                   horizontal
                   style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}
@@ -284,7 +286,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             {/* Post-Script Preview */}
             {!!bundle.postScript && (
               <View style={s.card}>
-                <Text style={s.cardTitle}>Post-Script Önizleme</Text>
+                <Text style={s.cardTitle}>{t('bundle.postPreview')}</Text>
                 <ScrollView
                   horizontal
                   style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}

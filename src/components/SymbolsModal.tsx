@@ -62,7 +62,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
               </Text>
               {data && (
                 <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 2 }}>
-                  {data.functions.length} fonksiyon • {data.objects.length} nesne • Toplam {data.total}
+                  {t('symbols.counts', { fns: data.functions.length, objs: data.objects.length, total: data.total })}
                 </Text>
               )}
             </View>
@@ -102,7 +102,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
               ) : (
                 <View style={{ gap: 6 }}>
                   {fns.length > 0 && (
-                    <Text style={[s.miniLabel, { color: C.primary, marginTop: 4 }]}>Fonksiyonlar ({fns.length})</Text>
+                    <Text style={[s.miniLabel, { color: C.primary, marginTop: 4 }]}>{t('symbols.functionsHeader', { count: fns.length })}</Text>
                   )}
                   {fns.slice(0, 300).map((sym, idx) => (
                     <View
@@ -118,7 +118,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
                     </View>
                   ))}
                   {objs.length > 0 && (
-                    <Text style={[s.miniLabel, { color: C.tertiary, marginTop: 10 }]}>Diğer / Nesneler ({objs.length})</Text>
+                    <Text style={[s.miniLabel, { color: C.tertiary, marginTop: 10 }]}>{t('symbols.objectsHeader', { count: objs.length })}</Text>
                   )}
                   {objs.slice(0, 150).map((sym, idx) => (
                     <View

@@ -2,6 +2,7 @@ import React, { useContext } from 'react';
 import { ActivityIndicator, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Divider, Pill, SettingRow } from '../components/UiPrimitives';
 import { ICONS } from '../constants/defaults';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import {
   DynamicLibrary,
@@ -73,16 +74,17 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
   onDownloadFridaGadget,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       {/* Search & Add */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Uygulama Ekle</Text>
+        <Text style={s.cardTitle}>{t('apps.addTitle')}</Text>
         <View style={s.searchBarWrap}>
           <TextInput
             style={s.searchBarInput}
-            placeholder="Uygulama veya paket adı ara…"
+            placeholder={t('apps.searchPlaceholder')}
             placeholderTextColor={C.outline}
             value={searchQuery}
             onChangeText={onChangeSearchQuery}
@@ -97,7 +99,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
         </View>
 
         <TouchableOpacity style={s.filterRow} onPress={() => onToggleFilterRNOnly(!filterRNOnly)} activeOpacity={0.7}>
-          <Text style={s.filterText}>Sadece React Native uygulamalar</Text>
+          <Text style={s.filterText}>{t('apps.rnOnly')}</Text>
           <Switch
             value={filterRNOnly}
             onValueChange={onToggleFilterRNOnly}
@@ -138,7 +140,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
         <View style={s.addRow}>
           <TextInput
             style={[s.input, { flex: 1, marginBottom: 0, marginRight: 8 }]}
-            placeholder="com.ornek.uygulama"
+            placeholder={t('apps.addManualPlaceholder')}
             placeholderTextColor={C.outline}
             value={newPackageInput}
             onChangeText={onChangeNewPackageInput}
@@ -146,16 +148,16 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
             autoCorrect={false}
           />
           <TouchableOpacity style={s.btnPrimary} onPress={() => onAddPackage()} activeOpacity={0.75}>
-            <Text style={s.btnPrimaryText}>Ekle</Text>
+            <Text style={s.btnPrimaryText}>{t('apps.addBtn')}</Text>
           </TouchableOpacity>
         </View>
       </View>
 
       {/* Configured packages */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Kayıtlı Uygulamalar ({configs.length})</Text>
+        <Text style={s.cardTitle}>{t('apps.configuredApps', { count: configs.length })}</Text>
         {configs.length === 0 ? (
-          <Text style={s.emptyText}>Henüz uygulama eklenmedi.</Text>
+          <Text style={s.emptyText}>{t('apps.noConfigured')}</Text>
         ) : (
           configs.map(config => {
             const isHooked = hookedPackages.includes(config.targetPackage);
@@ -171,7 +173,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       {isHooked ? (
                         <View style={s.hookedBadge}><Text style={s.hookedBadgeText}>LSP ✓</Text></View>
                       ) : (
-                        <View style={s.notHookedBadge}><Text style={s.notHookedBadgeText}>Kapsam Dışı</Text></View>
+                        <View style={s.notHookedBadge}><Text style={s.notHookedBadgeText}>{t('apps.outOfScope')}</Text></View>
                       )}
                     </View>
                   </View>
@@ -210,35 +212,35 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               onPress={() => onRestartPackage(selectedConfig.targetPackage)}
               activeOpacity={0.7}
             >
-              <Text style={s.refreshBtnText}>↻ Yeniden Başlat</Text>
+              <Text style={s.refreshBtnText}>{t('apps.restart')}</Text>
             </TouchableOpacity>
           </View>
 
           <SettingRow
-            title="Enjeksiyonu Etkinleştir"
-            description="Bu uygulama için tüm kancalamaları etkinleştirir."
+            title={t('apps.enableInjection')}
+            description={t('apps.enableInjectionDesc')}
             value={selectedConfig.enabled}
             onToggle={val => onUpdateConfigField('enabled', val)}
           />
           <Divider />
           <SettingRow
-            title="Orijinal Bundle'ı Engelle"
-            description="Uygulamanın kendi JS kodunun yüklenmesini engeller."
+            title={t('apps.blockOriginalBundle')}
+            description={t('apps.blockOriginalBundleDesc')}
             value={selectedConfig.blockOriginalBundle}
             onToggle={val => onUpdateConfigField('blockOriginalBundle', val)}
           />
           <Divider />
           <SettingRow
-            title="WebView Enjekte Et"
-            description="React Native yerine tam ekran WebView yükler."
+            title={t('apps.injectWebView')}
+            description={t('apps.injectWebViewDesc')}
             value={selectedConfig.injectWebView && selectedConfig.blockOriginalBundle}
             onToggle={val => onUpdateConfigField('injectWebView', val)}
             disabled={!selectedConfig.blockOriginalBundle}
           />
           <Divider />
           <SettingRow
-            title="Hollow Process (Agresif İçi Boş Süreç)"
-            description="Uygulamanın TTI/Analitik sınıflarını ve ContentProvider'larını en ilk kapıda durdurarak tamamen içi boş bir kabuk yaratır."
+            title={t('apps.hollowProcess')}
+            description={t('apps.hollowProcessDesc')}
             value={selectedConfig.hollowProcess || false}
             onToggle={val => onUpdateConfigField('hollowProcess', val)}
           />
@@ -261,7 +263,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               <Divider />
               <SettingRow
                 title="WebView Debugging"
-                description="Chrome DevTools ile uzaktan hata ayıklamayı açar."
+                description={t('apps.webViewDebuggingDesc')}
                 value={selectedConfig.enableWebViewDebugging && selectedConfig.injectWebView}
                 onToggle={val => onUpdateConfigField('enableWebViewDebugging', val)}
                 disabled={!selectedConfig.injectWebView}
@@ -274,12 +276,12 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
           {/* Pre Script assignment */}
           <View style={[selectedConfig.injectWebView && { opacity: 0.4 }]}>
             <SettingRow
-              title="Öncül Script (Pre)"
+              title={t('apps.preScript')}
               value={selectedConfig.preScriptEnabled && !selectedConfig.injectWebView}
               onToggle={val => onUpdateConfigField('preScriptEnabled', val)}
               disabled={selectedConfig.injectWebView}
             />
-            <Text style={s.miniLabel}>Bağlı script seçin:</Text>
+            <Text style={s.miniLabel}>{t('apps.selectBoundScript')}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
               {scripts.filter(sc => sc.type === 'pre').map(sc => (
                 <Pill
@@ -298,12 +300,12 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
           {/* Post Script assignment */}
           <View style={[selectedConfig.injectWebView && { opacity: 0.4 }]}>
             <SettingRow
-              title="Ardıl Script (Post)"
+              title={t('apps.postScript')}
               value={selectedConfig.postScriptEnabled && !selectedConfig.injectWebView}
               onToggle={val => onUpdateConfigField('postScriptEnabled', val)}
               disabled={selectedConfig.injectWebView}
             />
-            <Text style={s.miniLabel}>Bağlı script seçin:</Text>
+            <Text style={s.miniLabel}>{t('apps.selectBoundScript')}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
               {scripts.filter(sc => sc.type === 'post').map(sc => (
                 <Pill
@@ -323,18 +325,18 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
           <View>
             <SettingRow
               title="Dynamic Library Injection (.so)"
-              description="Seçili native .so kütüphanelerini hedef sürece yükler ve Hermes globalThis.__XHermes köprüsüne bağlar."
+              description={t('apps.dynamicLibsDesc')}
               value={selectedConfig.dynamicLibrariesEnabled || false}
               onToggle={val => onUpdateConfigField('dynamicLibrariesEnabled', val)}
             />
             {selectedConfig.dynamicLibrariesEnabled && (
               <>
                 <Text style={s.miniLabel}>
-                  Enjekte edilecek .so kütüphaneleri ({(selectedConfig.dynamicLibraryIds || []).length} seçili • Cihaz ABI: {deviceAbi}):
+                  {t('apps.dynamicLibsSelected', { count: (selectedConfig.dynamicLibraryIds || []).length, abi: deviceAbi })}
                 </Text>
                 {dynamicLibraries.length === 0 ? (
                   <Text style={s.hintText}>
-                    Henüz .so kütüphanesi eklenmedi. Scriptler sekmesinden veya VSCode uzantısından .so yükleyebilirsiniz.
+                    {t('apps.noDynamicLibsHint')}
                   </Text>
                 ) : (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
@@ -395,8 +397,8 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
             return (
               <View>
                 <SettingRow
-                  title="Frida Gadget Hazır Modu"
-                  description="Resmi Frida GitHub sürümünü otomatik indirir veya özel .so seçer; libfrida-gadget.config.so dosyasını otomatik üretip hedef sürece enjekte eder."
+                  title={t('apps.fridaTitle')}
+                  description={t('apps.fridaDesc')}
                   value={fg.enabled}
                   onToggle={val => {
                     updateFg({ enabled: val });
@@ -407,10 +409,10 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                 />
                 {fg.enabled && (
                   <View style={{ marginTop: 8 }}>
-                    <Text style={s.miniLabel}>Frida Gadget Kaynağı</Text>
+                    <Text style={s.miniLabel}>{t('apps.fridaSource')}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
                       <Pill
-                        label="GitHub (Resmi Otomatik)"
+                        label={t('apps.fridaSourceOfficial')}
                         selected={activeSource === 'official'}
                         onPress={() => {
                           updateFg({ source: 'official' });
@@ -420,7 +422,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                         }}
                       />
                       <Pill
-                        label="Custom Frida (.so)"
+                        label={t('apps.fridaSourceCustom')}
                         selected={activeSource === 'custom'}
                         onPress={() => updateFg({ source: 'custom' })}
                       />
@@ -430,7 +432,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       <View style={{ marginBottom: 8 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                           <Text style={[s.miniLabel, { marginBottom: 0 }]}>
-                            Resmi Frida Sürümü ({deviceAbi})
+                            {t('apps.fridaOfficialVersion', { abi: deviceAbi })}
                           </Text>
                           <TouchableOpacity
                             style={[s.refreshBtn, { paddingVertical: 4, paddingHorizontal: 10 }]}
@@ -438,18 +440,23 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                             onPress={onFetchFridaReleases}
                           >
                             <Text style={[s.refreshBtnText, { fontSize: 11 }]}>
-                              {fridaReleasesLoading ? 'Yükleniyor…' : '↻ Sürümleri Getir'}
+                              {fridaReleasesLoading ? t('common.loading') : t('apps.fridaFetchReleases')}
                             </Text>
                           </TouchableOpacity>
                         </View>
 
                         {boundLib ? (
                           <Text style={[s.hintText, { color: C.success, marginBottom: 6 }]}>
-                            ✓ Seçili: {boundLib.name} ({boundLib.sizeBytes ? `${(boundLib.sizeBytes / (1024 * 1024)).toFixed(1)} MB` : 'hazır'})
+                            {t('apps.fridaSelected', {
+                              name: boundLib.name,
+                              size: boundLib.sizeBytes
+                                ? `${(boundLib.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                                : t('apps.fridaReady'),
+                            })}
                           </Text>
                         ) : (
                           <Text style={[s.hintText, { color: C.warning, marginBottom: 6 }]}>
-                            Henüz resmi Frida Gadget indirilmedi. Aşağıdan bir sürüm seçip indirin.
+                            {t('apps.fridaNotDownloaded')}
                           </Text>
                         )}
 
@@ -457,7 +464,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, padding: 8, borderRadius: 10, backgroundColor: C.surfaceHigh }}>
                             <ActivityIndicator size="small" color={C.primary} />
                             <Text style={{ fontSize: 12, color: C.onSurface }}>
-                              Frida Gadget v{fridaDownloadingVersion} ({deviceAbi}) indiriliyor ve .xz açılıyor…
+                              {t('apps.fridaDownloading', { version: fridaDownloadingVersion, abi: deviceAbi })}
                             </Text>
                           </View>
                         )}
@@ -487,18 +494,16 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                           </ScrollView>
                         ) : (
                           !fridaReleasesLoading && (
-                            <Text style={s.hintText}>
-                              frida/frida GitHub sürümlerini listelemek için "Sürümleri Getir" butonuna dokunun.
-                            </Text>
+                            <Text style={s.hintText}>{t('apps.fridaFetchHint')}</Text>
                           )
                         )}
                       </View>
                     ) : (
                       <View style={{ marginBottom: 8 }}>
-                        <Text style={s.miniLabel}>Custom Frida .so Kütüphanesi</Text>
+                        <Text style={s.miniLabel}>{t('apps.fridaCustomLib')}</Text>
                         {dynamicLibraries.length === 0 ? (
                           <Text style={[s.hintText, { color: C.warning, marginBottom: 8 }]}>
-                            Henüz .so kütüphanesi yok. Önce Scriptler sekmesinden {deviceAbi} için özel libfrida-gadget.so dosyasını ekleyin.
+                            {t('apps.fridaNoCustomLibs', { abi: deviceAbi })}
                           </Text>
                         ) : (
                           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
@@ -515,13 +520,13 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       </View>
                     )}
 
-                    <Text style={[s.miniLabel, { marginTop: 8 }]}>Etkileşim Modu (libfrida-gadget.config.so)</Text>
+                    <Text style={[s.miniLabel, { marginTop: 8 }]}>{t('apps.fridaModeLabel')}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
                       {(
                         [
                           { id: 'listen', label: 'Listen (Resume)' },
                           { id: 'wait', label: 'Wait-on-Load' },
-                          { id: 'script', label: 'Script Modu' },
+                          { id: 'script', label: t('apps.fridaModeScript') },
                         ] as { id: FridaGadgetMode; label: string }[]
                       ).map(m => (
                         <Pill
@@ -536,7 +541,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                     {fg.mode !== 'script' ? (
                       <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
                         <View style={{ flex: 2 }}>
-                          <Text style={s.miniLabel}>Adres</Text>
+                          <Text style={s.miniLabel}>{t('apps.fridaAddress')}</Text>
                           <TextInput
                             style={[s.input, { marginBottom: 0 }]}
                             placeholder="127.0.0.1"
@@ -548,7 +553,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                           />
                         </View>
                         <View style={{ flex: 1 }}>
-                          <Text style={s.miniLabel}>Port</Text>
+                          <Text style={s.miniLabel}>{t('apps.fridaPort')}</Text>
                           <TextInput
                             style={[s.input, { marginBottom: 0 }]}
                             placeholder="27042"
@@ -578,7 +583,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       </View>
                     )}
 
-                    <Text style={s.miniLabel}>Yükleme Aşaması</Text>
+                    <Text style={s.miniLabel}>{t('apps.fridaLoadStage')}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
                       {(['early', 'before_bundle', 'after_bundle'] as LibraryLoadStage[]).map(st => (
                         <Pill
@@ -590,7 +595,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       ))}
                     </View>
 
-                    <Text style={[s.miniLabel, { marginBottom: 4 }]}>Üretilecek Config Önizleme</Text>
+                    <Text style={[s.miniLabel, { marginBottom: 4 }]}>{t('apps.fridaConfigPreview')}</Text>
                     <View style={{ backgroundColor: C.surfaceHigh, borderRadius: 10, padding: 10 }}>
                       <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurfaceVar }}>
                         {JSON.stringify(previewConfig, null, 2)}

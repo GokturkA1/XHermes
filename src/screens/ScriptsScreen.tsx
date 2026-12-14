@@ -2,6 +2,7 @@ import React, { useContext } from 'react';
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { CodeEditor } from '../components/CodeEditor';
 import { Pill } from '../components/UiPrimitives';
+import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import {
   DynamicLibrary,
@@ -70,39 +71,40 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
   onDeleteLibrary,
 }) => {
   const { C, s } = useContext(ThemeCtx);
+  const { t } = useI18n();
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       {/* New script form */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Yeni Script Oluştur</Text>
+        <Text style={s.cardTitle}>{t('scripts.newScript')}</Text>
         <TextInput
           style={s.input}
-          placeholder="Script Adı"
+          placeholder={t('scripts.namePlaceholder')}
           placeholderTextColor={C.outline}
           value={newScriptName}
           onChangeText={onChangeNewScriptName}
         />
         <View style={s.typeRow}>
-          <Text style={s.miniLabel}>Tip: </Text>
-          <Pill label="Öncül (Pre)" selected={newScriptType === 'pre'} onPress={() => onChangeNewScriptType('pre')} />
-          <Pill label="Ardıl (Post)" selected={newScriptType === 'post'} onPress={() => onChangeNewScriptType('post')} />
+          <Text style={s.miniLabel}>{t('scripts.typeLabel')}</Text>
+          <Pill label={t('scripts.typePre')} selected={newScriptType === 'pre'} onPress={() => onChangeNewScriptType('pre')} />
+          <Pill label={t('scripts.typePost')} selected={newScriptType === 'post'} onPress={() => onChangeNewScriptType('post')} />
         </View>
         <CodeEditor
           value={newScriptCode}
           onChangeText={onChangeNewScriptCode}
-          placeholder="// JavaScript kodlarınızı yazın…"
+          placeholder={t('scripts.codePlaceholder')}
           minHeight={180}
-          title={newScriptName.trim() || 'Yeni Script'}
+          title={newScriptName.trim() || t('scripts.newScriptDefault')}
         />
         <TouchableOpacity style={[s.btnPrimary, { marginTop: 12, alignSelf: 'stretch' }]} onPress={onAddNewScript}>
-          <Text style={s.btnPrimaryText}>Kütüphaneye Kaydet</Text>
+          <Text style={s.btnPrimaryText}>{t('scripts.saveToLibrary')}</Text>
         </TouchableOpacity>
       </View>
 
       {/* Script library */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Script Kütüphanesi ({scripts.length})</Text>
+        <Text style={s.cardTitle}>{t('scripts.savedScripts', { count: scripts.length })}</Text>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
           {scripts.map(sc => (
             <Pill
@@ -118,19 +120,19 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
       {/* Edit selected script */}
       {selectedScript && (
         <View style={s.card}>
-          <Text style={s.cardTitle}>Düzenle: {selectedScript.name}</Text>
+          <Text style={s.cardTitle}>{t('scripts.editTitle', { name: selectedScript.name })}</Text>
           <CodeEditor
             key={selectedScript.id}
             value={selectedScript.code}
             onChangeText={val => onUpdateScript(selectedScript.id, val)}
             minHeight={260}
-            title={`Düzenle: ${selectedScript.name}`}
-            onSave={() => onShowToast('Script kaydedildi')}
+            title={t('scripts.editTitle', { name: selectedScript.name })}
+            onSave={() => onShowToast(t('scripts.scriptSaved'))}
           />
-          <Text style={s.hintText}>Değişiklikler otomatik kaydedilir.</Text>
+          <Text style={s.hintText}>{t('scripts.autoSaveHint')}</Text>
           {!selectedScript.id.startsWith('default-') && (
             <TouchableOpacity style={s.btnDanger} onPress={() => onDeleteScript(selectedScript.id)}>
-              <Text style={s.btnDangerText}>Scripti Kalıcı Olarak Sil</Text>
+              <Text style={s.btnDangerText}>{t('scripts.deletePermanent')}</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -138,13 +140,11 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
 
       {/* Dynamic Libraries (.so) Manager */}
       <View style={s.card}>
-        <Text style={s.cardTitle}>Dynamic Libraries (.so) ({dynamicLibraries.length})</Text>
-        <Text style={s.cardDesc}>
-          Cihaz ABI: {deviceAbi}. Cihazdan .so dosyası seçebilir veya XHermes-VSCode / Web Dashboard üzerinden yükleyebilirsiniz.
-        </Text>
+        <Text style={s.cardTitle}>{t('scripts.dynamicLibs', { count: dynamicLibraries.length })}</Text>
+        <Text style={s.cardDesc}>{t('scripts.dynamicLibsDesc', { abi: deviceAbi })}</Text>
         <TextInput
           style={s.input}
-          placeholder="Özel Kütüphane Adı (opsiyonel, örn: libsum.so)"
+          placeholder={t('scripts.libNamePlaceholder')}
           placeholderTextColor={C.outline}
           value={newLibName}
           onChangeText={onChangeNewLibName}
@@ -153,7 +153,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
         />
         <TextInput
           style={[s.input, { marginTop: 8 }]}
-          placeholder="Hermes Export Adı (opsiyonel, örn: MyNativePlugin)"
+          placeholder={t('scripts.libExportPlaceholder')}
           placeholderTextColor={C.outline}
           value={newLibExportHint}
           onChangeText={onChangeNewLibExportHint}
@@ -161,14 +161,14 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
           autoCorrect={false}
         />
 
-        <Text style={[s.miniLabel, { marginTop: 12, marginBottom: 6 }]}>Yükleme Aşaması</Text>
+        <Text style={[s.miniLabel, { marginTop: 12, marginBottom: 6 }]}>{t('scripts.loadStage')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           <Pill label="Early" selected={newLibStage === 'early'} onPress={() => onChangeNewLibStage('early')} />
           <Pill label="Before Bundle" selected={newLibStage === 'before_bundle'} onPress={() => onChangeNewLibStage('before_bundle')} />
           <Pill label="After Bundle" selected={newLibStage === 'after_bundle'} onPress={() => onChangeNewLibStage('after_bundle')} />
         </View>
 
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 6 }]}>Hedef ABI</Text>
+        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 6 }]}>{t('scripts.targetAbi')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           <Pill label="Any" selected={newLibAbi === 'any'} onPress={() => onChangeNewLibAbi('any')} />
           <Pill label="arm64-v8a" selected={newLibAbi === 'arm64-v8a'} onPress={() => onChangeNewLibAbi('arm64-v8a')} />
@@ -180,7 +180,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
           style={[s.btnPrimary, { marginTop: 14, alignSelf: 'stretch' }]}
           onPress={onPickLibraryFile}
         >
-          <Text style={s.btnPrimaryText}>Dosya Seç (.so)</Text>
+          <Text style={s.btnPrimaryText}>{t('scripts.pickSo')}</Text>
         </TouchableOpacity>
 
         {dynamicLibraries.length > 0 && (
@@ -201,7 +201,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
                 </Text>
                 {lib.fileName && lib.fileName !== lib.name && (
                   <Text style={{ color: C.outline, fontSize: 11, marginTop: 1 }} numberOfLines={1}>
-                    Dosya: {lib.fileName}
+                    {t('scripts.fileLabel', { name: lib.fileName })}
                   </Text>
                 )}
                 <Text style={{ color: C.onSurfaceVar, fontSize: 11, marginTop: 4 }}>
@@ -221,7 +221,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
                     }}
                   >
                     <Text style={{ color: C.onPrimaryContainer, fontSize: 12, fontWeight: '700' }}>
-                      Sembolleri Göster
+                      {t('scripts.showSymbols')}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -234,7 +234,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
                       alignItems: 'center',
                     }}
                   >
-                    <Text style={{ color: C.error, fontSize: 12, fontWeight: '700' }}>Sil</Text>
+                    <Text style={{ color: C.error, fontSize: 12, fontWeight: '700' }}>{t('common.delete')}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
