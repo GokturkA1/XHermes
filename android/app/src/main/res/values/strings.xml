@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">XHermes</string>
+    <string name="app_description">React Native (Hermes/JSC) JS &amp; Native (.so) enjeksiyonu, Frida Gadget, Canlı REPL, WebView izolasyonu ve uzak yönetim modülü.</string>
 </resources>

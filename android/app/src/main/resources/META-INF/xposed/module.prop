@@ -1,10 +1,10 @@
 id=com.xhermes.module
-name=XHermes Module
-version=v1.6.0
-versionCode=160
-author=Antigravity
-description=React Native Hermes JS Injector module
+name=XHermes
+version=v1.9.1
+versionCode=191
+author=GokturkA
+description=React Native (Hermes/JSC) JS & Native (.so) enjeksiyonu, Frida Gadget, Canlı REPL, WebView izolasyonu ve uzak yönetim modülü.
 minApiVersion=101
 targetApiVersion=101
-staticScope=true
+staticScope=false
 exceptionMode=protective
