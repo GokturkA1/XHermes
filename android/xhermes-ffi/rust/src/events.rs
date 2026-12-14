@@ -95,9 +95,13 @@ pub fn drain_events_json(after_id: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn event_push_and_drain_works() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let before: serde_json::Value =
             serde_json::from_str(&drain_events_json(0)).expect("valid json");
         let start_id = before["lastId"].as_u64().unwrap_or(0);
@@ -120,6 +124,7 @@ mod tests {
 
     #[test]
     fn event_queue_caps_at_max() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for i in 0..(MAX_NATIVE_EVENTS + 40) {
             push_event("cap_test", &format!("payload-{i}"));
         }
