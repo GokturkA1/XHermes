@@ -41,15 +41,15 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~**Ayar, Betik & Modül Yedekleme / Dışa Aktarma (Backup & Restore)**: Tüm hedef uygulama yapılandırmalarını, özel betikleri ve kütüphane metadatalarını tek bir JSON dosyasına yedekleyip tek dokunuşla geri yükleme.~~ *(Tamamlandı — v1.4.0)*
   - ~~Uygulamalara özel betik kütüphanesi ve aktif betikleri dinamik açıp kapama anahtarları.~~ *(Tamamlandı — ayrıca `.xhermes` Bundle sistemiyle çakışmasız çoklu modül birleştirme eklendi)*
 
-### ~~7. 💉 Frida Gadget Hazır Modu~~ *(Tamamlandı — v1.7.0)*
+### ~~7. 💉 Frida Gadget Hazır Modu~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
 - ~~Mimari otomatik tespiti (`arm64-v8a`, `armeabi-v7a` vb.) ve uygun `.so` kütüphanesini uygulama dizinine yerleştirip `System.load` ile yükleme.~~ *(Tamamlandı — Dynamic Library Injection, ELF sembol tarayıcı ve yerleşik C++ FFI köprüsü)*
-- ~~Modül ayarlarından hedef uygulama için tek dokunuşla hazır **Frida Gadget** aktifleştirme seçeneği.~~ *(Tamamlandı — v1.7.0)*
+- ~~Modül ayarlarından hedef uygulama için tek dokunuşla hazır **Frida Gadget** aktifleştirme, `frida/frida` GitHub Releases üzerinden resmi `.so.xz` otomatik indirme / sürüm yönetimi + **Custom Frida (`.so`)** modu.~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
 - ~~`libfrida-gadget.config.so` üretici ve yöneticisi (Listen / Script / Wait-on-load modları arası kolay geçiş).~~ *(Tamamlandı — v1.7.0)*
 
-### ~~8. 🔗 Dağıtım, Güvenlik & Bağlantı Kolaylıkları~~ *(Tamamlandı — v1.7.0)*
+### ~~8. 🔗 Dağıtım, Güvenlik & Bağlantı Kolaylıkları~~ *(Tamamlandı — v1.7.0 / v1.8.0)*
 - ~~**QR Kod ile Tek Dokunuşta Uzak Bağlantı**: Web Studio / `XHermes-Remote-Server` bağlantı URL'si (yerel IP veya ngrok) + Auth Token içeren QR kod üretimi ve Android uygulamasından tarayarak tek seferde bağlanma.~~ *(Tamamlandı — v1.7.0)*
 - ~~**Sabit Release Keystore İmzası**: GitHub Actions Release APK'larının `debug.keystore` yerine GitHub Secrets üzerinden sabit bir release keystore ile imzalanması (veri kaybetmeden üzerine güncelleme için).~~ *(Tamamlandı — v1.7.0)*
-- ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden yeni XHermes sürümlerini kontrol edip bildirim gösterme.~~ *(Tamamlandı — v1.4.0)*
+- ~~**Uygulama İçi Güncelleme Kontrolü**: GitHub Releases API üzerinden açılışta otomatik sessiz sürüm kontrolü + üst bildirim çubuğu ve manuel kontrol.~~ *(Tamamlandı — v1.4.0 / v1.8.0)*
 
 ---
 
