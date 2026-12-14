@@ -477,7 +477,7 @@ object ConfigManager {
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
 
             val preludeJs = """
-                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v2.3.1)
+                // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude (v2.3.2)
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
                   var libs = ${libsArray.toString()};
@@ -812,7 +812,7 @@ object ConfigManager {
                   }
 
                   var bridge = {
-                    version: "2.3.1",
+                    version: "2.3.2",
                     abi: "$abi",
                     ffiReady: JSI_READY || FFI_READY,
                     jsiReady: JSI_READY,

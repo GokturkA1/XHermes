@@ -22,6 +22,7 @@ class XHermesDaemonService : Service() {
         const val CHANNEL_ID = "xhermes_daemon_channel"
         const val NOTIFICATION_ID = 9410
         const val ACTION_STOP = "com.xhermes.ACTION_STOP_DAEMON"
+        const val ACTION_REPOST = "com.xhermes.ACTION_REPOST_DAEMON_NOTIFICATION"
 
         @Volatile
         var isRunning: Boolean = false
@@ -62,6 +63,14 @@ class XHermesDaemonService : Service() {
             startForeground(NOTIFICATION_ID, notif)
         }
 
+        // Also notify explicitly on repost so Android 14+ restores dismissed FGS notifications immediately
+        if (intent?.action == ACTION_REPOST) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, notif)
+            } catch (_: Throwable) {}
+        }
+
         acquireWakeLock()
         isRunning = true
         return START_STICKY
@@ -82,11 +91,12 @@ class XHermesDaemonService : Service() {
             if (existing == null) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "XHermes Arkaplan Servisi",
+                    getString(R.string.daemon_channel_name),
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Uzak sunucu bağlantısını ve canlı log akışını arkaplanda açık tutar."
+                    description = getString(R.string.daemon_channel_desc)
                     setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 nm.createNotificationChannel(ch)
             }
@@ -114,15 +124,33 @@ class XHermesDaemonService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("XHermes Arkaplan Daemon Aktif")
-            .setContentText("Uzak sunucu bağlantısı ve canlı log toplama çalışıyor.")
+        val repostIntent = Intent(this, XHermesDaemonService::class.java).apply {
+            action = ACTION_REPOST
+        }
+        val repostPending = PendingIntent.getService(
+            this,
+            2,
+            repostIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.daemon_notif_title))
+            .setContentText(getString(R.string.daemon_notif_text))
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
-            .addAction(0, "Durdur", stopPending)
+            .setDeleteIntent(repostPending)
+            .addAction(0, getString(R.string.daemon_notif_stop), stopPending)
             .build()
+
+        notif.flags = notif.flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
+        return notif
     }
 
     private fun acquireWakeLock() {

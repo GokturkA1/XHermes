@@ -69,6 +69,7 @@ export default function App() {
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
   const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
+  const daemonPrefRef = useRef<boolean>(true);
   const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
   const returnBundleDetailRef = useRef<InstalledBundle | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
@@ -326,8 +327,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     } catch {}
   }, []);
 
-  const handleToggleDaemon = async (enable: boolean) => {
+  const handleToggleDaemon = async (enable: boolean, silent = false) => {
     try {
+      daemonPrefRef.current = enable;
       if (enable) {
         if (Platform.OS === 'android' && Platform.Version >= 33) {
           try {
@@ -336,14 +338,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         }
         await XHermesModule?.startDaemonService?.();
         setDaemonRunning(true);
-        showToast('Arkaplan Daemon başlatıldı');
+        if (!silent) showToast(t('toast.daemonStarted'));
       } else {
         await XHermesModule?.stopDaemonService?.();
         setDaemonRunning(false);
-        showToast('Arkaplan Daemon durduruldu');
+        if (!silent) showToast(t('toast.daemonStopped'));
+      }
+      if (!silent) {
+        saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, bundlesRef.current);
       }
     } catch (e: any) {
-      showNotice('Daemon Hatası', e?.message || 'Arkaplan servisi değiştirilemedi.', 'danger');
+      if (!silent) {
+        showNotice(t('common.error'), e?.message || 'Background service error.', 'danger');
+      }
     }
   };
 
@@ -760,6 +767,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     if (extra.uiPrefs.language === 'system' || extra.uiPrefs.language === 'en' || extra.uiPrefs.language === 'tr') {
                       setLanguageMode(extra.uiPrefs.language);
                     }
+                    if (typeof extra.uiPrefs.daemonEnabled === 'boolean') {
+                      daemonPrefRef.current = extra.uiPrefs.daemonEnabled;
+                    }
                   }
                 } else {
                   setRemoteSettings(prev => ({ ...prev, ...extra }));
@@ -776,6 +786,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       showNotice('Hata', 'Ayarlar yüklenemedi.', 'danger');
     } finally {
       setLoading(false);
+      // Auto-start Background Daemon by default unless user explicitly disabled it
+      if (daemonPrefRef.current) {
+        handleToggleDaemon(true, true);
+      }
     }
   };
 
@@ -847,6 +861,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             themeMode: themeModeRef.current,
             navLayout: navLayoutRef.current,
             language: languageModeRef.current,
+            daemonEnabled: daemonPrefRef.current,
           },
         });
         await XHermesModule.saveConfigs(JSON.stringify(payload));

@@ -1,4 +1,9 @@
 <resources>
     <string name="app_name">XHermes</string>
     <string name="app_description">React Native (Hermes/JSC) JS &amp; Native (.so) enjeksiyonu, Frida Gadget, Canlı REPL, WebView izolasyonu ve uzak yönetim modülü.</string>
+    <string name="daemon_channel_name">XHermes Arkaplan Servisi</string>
+    <string name="daemon_channel_desc">Uzak sunucu bağlantısını ve canlı log akışını arkaplanda açık tutar.</string>
+    <string name="daemon_notif_title">XHermes Arkaplan Daemon Aktif</string>
+    <string name="daemon_notif_text">Uzak sunucu bağlantısı ve canlı log toplama çalışıyor.</string>
+    <string name="daemon_notif_stop">Durdur</string>
 </resources>

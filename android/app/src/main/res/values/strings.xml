@@ -1,4 +1,9 @@
 <resources>
     <string name="app_name">XHermes</string>
     <string name="app_description">React Native (Hermes/JSC) JS &amp; Native (.so) injection, Frida Gadget, Live REPL, WebView isolation, and remote management module.</string>
+    <string name="daemon_channel_name">XHermes Background Service</string>
+    <string name="daemon_channel_desc">Keeps remote server connection and live logcat streaming active in the background.</string>
+    <string name="daemon_notif_title">XHermes Background Daemon Active</string>
+    <string name="daemon_notif_text">Remote server connection and live log collection are running.</string>
+    <string name="daemon_notif_stop">Stop</string>
 </resources>

@@ -12,6 +12,7 @@ export interface UiPreferencesPayload {
   themeMode: ThemeMode;
   navLayout: NavLayoutMode;
   language?: string;
+  daemonEnabled?: boolean;
 }
 
 export function reconstructLegacyConfigs(parsedConfigs: any[]): {
