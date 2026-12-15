@@ -67,9 +67,10 @@ This document tracks completed milestones, upcoming features, and experimental r
 - ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Refactored backend into Hexagonal (Ports & Adapters) architecture with canonical `xhermes-remote-server/protocol` exports, rebuilt Web Studio in React + TypeScript + Vite, added Zod MCP validation (27 tools), fixed security/leak bugs, and expanded test suites.~~
 - ~~**`XHermes-VSCode` (VS Code Extension):** Modularized commands, `DeviceSessionStore` sequence guard, CSP/nonce-hardened WebViews, full XHMP v1 parity (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, per-app `.so` & WebView config), and unit tests.~~
 
-### 13. 📱 F-Droid / IzzyOnDroid Distribution
+### 13. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Repository Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
 - Ensure Reproducible Builds compliance and submit metadata (`com.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
+- Submit and maintain XHermes in the **LSPosed / Vector Xposed Module Repository** (`Xposed-Modules-Repo`).
 
 ---
 

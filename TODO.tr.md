@@ -69,9 +69,10 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Backend kanonik `xhermes-remote-server/protocol` tiplemesiyle Hexagonal (Ports & Adapters) mimariye geçirildi; Web Studio React + TypeScript + Vite ile yeniden yazıldı; 27 Zod doğrulamalı MCP aracı, güvenlik/sızıntı düzeltmeleri ve testler eklendi.~~
 - ~~**`XHermes-VSCode` (VS Code Eklentisi):** Komutlar modülerleştirildi, `DeviceSessionStore` sequence guard, CSP/nonce korumalı WebView'lar, tam XHMP v1 paritesi (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, uygulama bazlı `.so` & WebView ayarları) ve birim testleri eklendi.~~
 
-### 13. 📱 F-Droid / IzzyOnDroid Dağıtımı
+### 13. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Deposu Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.
 - Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`com.xhermes.yml`) ekleme.
+- XHermes'i **LSPosed / Vector Xposed Modül Deposuna** (`Xposed-Modules-Repo`) ekleme ve yayınlama.
 
 ---
 
