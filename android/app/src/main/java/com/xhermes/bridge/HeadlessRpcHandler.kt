@@ -82,8 +82,8 @@ object HeadlessRpcHandler {
                 val st = loadState(context)
                 val primaryAbi = getPrimaryAbi()
                 var gadgetLib: JSONObject? = null
-                for (i in 0 until st.libs.length()) {
-                    val lib = st.libs.optJSONObject(i) ?: continue
+                for (i in 0 until st.libraries.length()) {
+                    val lib = st.libraries.optJSONObject(i) ?: continue
                     val fn = lib.optString("fileName", "").lowercase()
                     val nm = lib.optString("name", "").lowercase()
                     if (fn.contains("frida") || nm.contains("frida")) {
