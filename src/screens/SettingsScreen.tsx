@@ -336,9 +336,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       {/* About */}
       <View style={s.card}>
         <Text style={s.cardTitle}>{t('settings.aboutTitle')}</Text>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutVersion')}</Text><Text style={s.aboutValue}>{appVersion.versionName} (build {appVersion.versionCode})</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutVersion')}</Text><Text style={s.aboutValue}>{appVersion.versionName} (code {appVersion.versionCode})</Text></View>
+        {appVersion.channel && (
+          <View style={s.aboutRow}>
+            <Text style={s.aboutLabel}>{t('settings.aboutChannel')}</Text>
+            <Text style={[s.aboutValue, { color: appVersion.channel === 'stable' ? C.success : C.warning }]}>
+              {appVersion.channel.toUpperCase()}{appVersion.branch ? ` (${appVersion.branch})` : ''}
+            </Text>
+          </View>
+        )}
+        {appVersion.commitSha && appVersion.commitSha !== 'unknown' && (
+          <View style={s.aboutRow}>
+            <Text style={s.aboutLabel}>{t('settings.aboutCommit')}</Text>
+            <Text style={s.aboutValue}>{appVersion.commitSha}{appVersion.buildTime && appVersion.buildTime !== 'unknown' ? ` • ${appVersion.buildTime.slice(0, 10)}` : ''}</Text>
+          </View>
+        )}
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDeveloper')}</Text><Text style={s.aboutValue}>GokturkA</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutAbi')}</Text><Text style={s.aboutValue}>{deviceAbi}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutAbi')}</Text><Text style={s.aboutValue}>{deviceAbi}{appVersion.builtAbis ? ` (${appVersion.builtAbis})` : ''}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutFramework')}</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 102)'}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDetection')}</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? t('settings.aboutSelfScopePrimary') : moduleStatus.method}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutProtocol')}</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>

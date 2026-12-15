@@ -131,7 +131,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </Text>
                 {currentTab === 'home' && (
                   <View style={s.versionChip}>
-                    <Text style={s.versionChipText}>v{appVersion.versionName}</Text>
+                    <Text style={s.versionChipText} numberOfLines={1}>
+                      v{appVersion.versionName.split('+')[0]}
+                    </Text>
                   </View>
                 )}
               </View>

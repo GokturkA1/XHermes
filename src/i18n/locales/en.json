@@ -132,6 +132,8 @@
   "settings.checkingUpdates": "Checking…",
   "settings.aboutTitle": "About",
   "settings.aboutVersion": "Version",
+  "settings.aboutChannel": "Build Channel",
+  "settings.aboutCommit": "Commit",
   "settings.aboutDeveloper": "Developer",
   "settings.aboutAbi": "Device ABI",
   "settings.aboutFramework": "Framework",

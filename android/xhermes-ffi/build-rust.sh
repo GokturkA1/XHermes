@@ -62,14 +62,33 @@ export CFLAGS_x86_64_linux_android="-fPIC"
 # Ensure libffi-sys configure picks up llvm-ar / llvm-ranlib cleanly
 export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
 
-TARGETS=(
-  "aarch64-linux-android"
-  "armv7-linux-androideabi"
-  "i686-linux-android"
-  "x86_64-linux-android"
-)
+# Allow filtering ABIs via XHERMES_ABIS (comma-separated, e.g. "arm64-v8a").
+# Defaults to all 4 supported Android ABIs.
+ABIS_CSV="${XHERMES_ABIS:-arm64-v8a,armeabi-v7a,x86,x86_64}"
+IFS=',' read -r -a REQUESTED_ABIS <<< "${ABIS_CSV}"
 
-echo "Building xhermes_ffi_core (Rust + libffi) using NDK at ${ANDROID_NDK_HOME} (API ${API_LEVEL})..."
+TARGETS=()
+for abi in "${REQUESTED_ABIS[@]}"; do
+  abi_trimmed="$(echo "${abi}" | tr -d '[:space:]')"
+  case "${abi_trimmed}" in
+    arm64-v8a)   TARGETS+=("aarch64-linux-android") ;;
+    armeabi-v7a) TARGETS+=("armv7-linux-androideabi") ;;
+    x86)         TARGETS+=("i686-linux-android") ;;
+    x86_64)      TARGETS+=("x86_64-linux-android") ;;
+    "")          ;;
+    *)
+      echo "ERROR: Unsupported ABI in XHERMES_ABIS: ${abi_trimmed}" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ "${#TARGETS[@]}" -eq 0 ]; then
+  echo "ERROR: No valid Android ABIs resolved from XHERMES_ABIS=${ABIS_CSV}" >&2
+  exit 1
+fi
+
+echo "Building xhermes_ffi_core (Rust + libffi) for [${TARGETS[*]}] using NDK at ${ANDROID_NDK_HOME} (API ${API_LEVEL})..."
 cd "${RUST_DIR}"
 
 for target in "${TARGETS[@]}"; do
@@ -83,4 +102,4 @@ for target in "${TARGETS[@]}"; do
   ls -lh "${LIB_PATH}"
 done
 
-echo "All 4 Android ABI Rust+libffi staticlibs built successfully."
+echo "Rust+libffi staticlibs built successfully for ${#TARGETS[@]} ABI(s)."

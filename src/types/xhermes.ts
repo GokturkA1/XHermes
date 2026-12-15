@@ -122,6 +122,13 @@ export interface ModuleStatusDetail {
 export interface AppVersionInfo {
   versionName: string;
   versionCode: number;
+  baseVersion?: string;
+  channel?: 'stable' | 'ci' | 'pr' | 'local' | string;
+  commitSha?: string;
+  branch?: string;
+  buildNumber?: string;
+  buildTime?: string;
+  builtAbis?: string;
 }
 
 export type RemoteConnectionState =

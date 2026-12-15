@@ -72,6 +72,57 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def runGit = { List<String> args ->
+    try {
+        def stdout = new ByteArrayOutputStream()
+        exec {
+            commandLine(["git"] + args)
+            standardOutput = stdout
+            errorOutput = new ByteArrayOutputStream()
+            ignoreExitValue = true
+        }
+        return stdout.toString("UTF-8").trim()
+    } catch (Exception ignored) {
+        return ""
+    }
+}
+
+def baseVersionName = "2.7.0"
+def baseVersionCode = 270
+
+def rawSha = (findProperty("XHERMES_GIT_SHA") ?: System.getenv("XHERMES_GIT_SHA") ?: System.getenv("GITHUB_SHA") ?: System.getenv("GIT_COMMIT") ?: runGit(["rev-parse", "--short=7", "HEAD"]) ?: "unknown").toString().trim()
+def gitSha = rawSha.length() > 7 ? rawSha.substring(0, 7) : (rawSha.isEmpty() ? "unknown" : rawSha)
+
+def gitBranch = (findProperty("XHERMES_GIT_BRANCH") ?: System.getenv("XHERMES_GIT_BRANCH") ?: System.getenv("GITHUB_REF_NAME") ?: System.getenv("BRANCH_NAME") ?: runGit(["rev-parse", "--abbrev-ref", "HEAD"]) ?: "unknown").toString().trim()
+def githubRef = (System.getenv("GITHUB_REF") ?: "").toString()
+def exactTag = githubRef.startsWith("refs/tags/v") ? githubRef.substring("refs/tags/".length()) : runGit(["describe", "--tags", "--exact-match", "--match", "v*"])
+
+def commitsSinceTag = 0
+if (exactTag.isEmpty()) {
+    def latestTag = runGit(["describe", "--tags", "--abbrev=0", "--match", "v*"])
+    def countStr = latestTag.isEmpty()
+        ? runGit(["rev-list", "--count", "HEAD"])
+        : runGit(["rev-list", "--count", "${latestTag}..HEAD"])
+    commitsSinceTag = countStr.isInteger() ? countStr.toInteger() : 0
+}
+
+def isCi = (System.getenv("CI") == "true") || (System.getenv("GITHUB_ACTIONS") == "true") || (System.getenv("JENKINS_URL") != null)
+def isPr = (System.getenv("GITHUB_EVENT_NAME") == "pull_request") || (System.getenv("CHANGE_ID") != null)
+def buildChannel = (findProperty("XHERMES_CHANNEL") ?: System.getenv("XHERMES_CHANNEL") ?: (
+    !exactTag.isEmpty() ? "stable" : (isPr ? "pr" : (isCi ? "ci" : "local"))
+)).toString().trim()
+
+def ciBuildNumber = (findProperty("XHERMES_BUILD_NUMBER") ?: System.getenv("XHERMES_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: System.getenv("BUILD_NUMBER") ?: "${commitsSinceTag}").toString().trim()
+def buildTime = (findProperty("XHERMES_BUILD_TIME") ?: System.getenv("XHERMES_BUILD_TIME") ?: runGit(["show", "-s", "--format=%cI", "HEAD"]) ?: "unknown").toString().trim()
+def builtAbis = (findProperty("reactNativeArchitectures") ?: "armeabi-v7a,arm64-v8a,x86,x86_64").toString().trim()
+
+def computedVersionCode = (baseVersionCode * 1000) + Math.min(Math.max(commitsSinceTag, 0), 999)
+def computedVersionName = buildChannel == "stable"
+    ? baseVersionName
+    : (buildChannel == "local"
+        ? "${baseVersionName}-local+${gitSha}"
+        : "${baseVersionName}-${buildChannel}.${ciBuildNumber}+${gitSha}")
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -80,13 +131,21 @@ android {
     namespace "com.xhermes"
     buildFeatures {
         aidl true
+        buildConfig true
     }
     defaultConfig {
         applicationId "com.xhermes"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 270
-        versionName "2.7.0"
+        versionCode computedVersionCode
+        versionName computedVersionName
+        buildConfigField "String", "XHERMES_BASE_VERSION", "\"${baseVersionName}\""
+        buildConfigField "String", "XHERMES_BUILD_CHANNEL", "\"${buildChannel}\""
+        buildConfigField "String", "XHERMES_GIT_SHA", "\"${gitSha}\""
+        buildConfigField "String", "XHERMES_GIT_BRANCH", "\"${gitBranch.replace('"', '')}\""
+        buildConfigField "String", "XHERMES_BUILD_NUMBER", "\"${ciBuildNumber.replace('"', '')}\""
+        buildConfigField "String", "XHERMES_BUILD_TIME", "\"${buildTime.replace('"', '')}\""
+        buildConfigField "String", "XHERMES_BUILT_ABIS", "\"${builtAbis.replace('"', '')}\""
     }
     signingConfigs {
         debug {
@@ -148,4 +207,26 @@ repositories {
     google()
     mavenCentral()
     maven { url "https://api.xposed.info/" }
+}
+
+tasks.register("printBuildMetadata") {
+    doLast {
+        def meta = [
+            versionName    : computedVersionName,
+            versionCode    : computedVersionCode,
+            baseVersion    : baseVersionName,
+            channel        : buildChannel,
+            commitSha      : gitSha,
+            branch         : gitBranch,
+            buildNumber    : ciBuildNumber,
+            commitsSinceTag: commitsSinceTag,
+            buildTime      : buildTime,
+            abis           : builtAbis.split(",").collect { it.trim() }.findAll { !it.isEmpty() }
+        ]
+        def json = groovy.json.JsonOutput.toJson(meta)
+        def outFile = layout.buildDirectory.file("outputs/xhermes-build-info.json").get().asFile
+        outFile.parentFile.mkdirs()
+        outFile.setText(json + "\n", "UTF-8")
+        println json
+    }
 }

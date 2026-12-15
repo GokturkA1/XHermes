@@ -132,6 +132,8 @@
   "settings.checkingUpdates": "Kontrol ediliyor…",
   "settings.aboutTitle": "Hakkında",
   "settings.aboutVersion": "Sürüm",
+  "settings.aboutChannel": "Derleme Kanalı",
+  "settings.aboutCommit": "Commit",
   "settings.aboutDeveloper": "Geliştirici",
   "settings.aboutAbi": "Cihaz ABI",
   "settings.aboutFramework": "Framework",

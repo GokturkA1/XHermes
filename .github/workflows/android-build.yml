@@ -10,18 +10,41 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      full_build:
+        description: 'Build all 4 ABIs (Debug + Release). Uncheck for fast arm64-v8a Release test build.'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
   build-android:
-    name: Build Debug & Release APKs
+    name: Build XHermes Android
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for SemVer & commit distance)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build profile
+        id: profile
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || { [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] && [[ "${{ inputs.full_build }}" != "false" ]]; }; then
+            echo "is_full_build=true" >> "${GITHUB_OUTPUT}"
+            echo "target_abis=armeabi-v7a,arm64-v8a,x86,x86_64" >> "${GITHUB_OUTPUT}"
+            echo "rust_targets=aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android" >> "${GITHUB_OUTPUT}"
+            echo "gradle_tasks=assembleDebug assembleRelease" >> "${GITHUB_OUTPUT}"
+          else
+            echo "is_full_build=false" >> "${GITHUB_OUTPUT}"
+            echo "target_abis=arm64-v8a" >> "${GITHUB_OUTPUT}"
+            echo "rust_targets=aarch64-linux-android" >> "${GITHUB_OUTPUT}"
+            echo "gradle_tasks=assembleRelease" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -35,10 +58,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Rust Toolchain (Android targets)
+      - name: Setup Rust Toolchain (target Android ABIs)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: ${{ steps.profile.outputs.rust_targets }}
 
       - name: Cache Rust Cargo build
         uses: Swatinem/rust-cache@v2
@@ -55,17 +78,35 @@ jobs:
       - name: Run Rust FFI unit tests
         run: cargo test --manifest-path android/xhermes-ffi/rust/Cargo.toml -- --nocapture
 
-      - name: Install Android SDK 36, Build Tools 36.0.0, CMake 3.22.1 & NDK 27.1.12297006
+      - name: Cache lightweight Android SDK packages (API 36, Build Tools 36.0.0, CMake 3.22.1)
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-36
+            ${{ env.ANDROID_HOME }}/build-tools/36.0.0
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-sdk-${{ runner.os }}-api36-bt36.0.0-cmake3.22.1
+
+      - name: Ensure Android SDK 36, Build Tools 36.0.0, CMake 3.22.1 & NDK 27.1.12297006
         run: |
+          MISSING=()
+          [ -d "${ANDROID_HOME}/platform-tools" ]       || MISSING+=("platform-tools")
+          [ -d "${ANDROID_HOME}/platforms/android-36" ] || MISSING+=("platforms;android-36")
+          [ -d "${ANDROID_HOME}/build-tools/36.0.0" ]   || MISSING+=("build-tools;36.0.0")
+          [ -d "${ANDROID_HOME}/cmake/3.22.1" ]         || MISSING+=("cmake;3.22.1")
+          [ -d "${ANDROID_HOME}/ndk/27.1.12297006" ]    || MISSING+=("ndk;27.1.12297006")
+
+          if [ "${#MISSING[@]}" -eq 0 ]; then
+            echo "All required Android SDK/NDK components are already present; skipping sdkmanager."
+            exit 0
+          fi
+
+          echo "Installing missing Android SDK components: ${MISSING[*]}"
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           yes | "${SDKMANAGER}" --licenses > /dev/null 2>&1 || true
           for attempt in 1 2 3; do
-            if "${SDKMANAGER}" \
-              "platform-tools" \
-              "platforms;android-36" \
-              "build-tools;36.0.0" \
-              "cmake;3.22.1" \
-              "ndk;27.1.12297006"; then
+            if "${SDKMANAGER}" "${MISSING[@]}"; then
               break
             fi
             echo "sdkmanager attempt ${attempt} failed; retrying in 5s..."
@@ -73,7 +114,9 @@ jobs:
             [ "${attempt}" -eq 3 ] && exit 1
           done
 
-      - name: Build Rust FFI core staticlibs (4 Android ABIs)
+      - name: Build Rust FFI core staticlibs (${{ steps.profile.outputs.target_abis }})
+        env:
+          XHERMES_ABIS: ${{ steps.profile.outputs.target_abis }}
         run: |
           export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.1.12297006"
           chmod +x android/xhermes-ffi/build-rust.sh
@@ -105,7 +148,7 @@ jobs:
             echo "::notice::RELEASE_KEYSTORE_BASE64 secret is not set; Release APK will fall back to debug.keystore."
           fi
 
-      - name: Build Debug and Release APKs
+      - name: Build Android APKs (${{ steps.profile.outputs.gradle_tasks }} | ${{ steps.profile.outputs.target_abis }})
         working-directory: android
         env:
           XHERMES_KEYSTORE_PATH: release.keystore
@@ -113,19 +156,22 @@ jobs:
           XHERMES_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           XHERMES_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleDebug assembleRelease --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          ./gradlew ${{ steps.profile.outputs.gradle_tasks }} :app:printBuildMetadata --no-daemon --build-cache \
+            -PreactNativeArchitectures=${{ steps.profile.outputs.target_abis }}
 
       - name: Cleanup Release Keystore
         if: always()
         run: rm -f android/app/release.keystore
 
       - name: Verify native libraries & Rust FFI exports in Release APK
+        env:
+          TARGET_ABIS: ${{ steps.profile.outputs.target_abis }}
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
           unzip -l "${APK}" | grep -E "libappmodules\.so|libxhermes_ffi\.so"
-          unzip -l "${APK}" | grep -q "lib/arm64-v8a/libappmodules.so"
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+          IFS=',' read -r -a ABIS <<< "${TARGET_ABIS}"
+          for abi in "${ABIS[@]}"; do
+            unzip -l "${APK}" | grep -q "lib/${abi}/libappmodules.so"
             unzip -l "${APK}" | grep -q "lib/${abi}/libxhermes_ffi.so"
           done
           TMP_SO="$(mktemp -d)"
@@ -148,24 +194,90 @@ jobs:
           fi
           rm -rf "${TMP_SO}"
 
-      - name: Prepare APK artifacts
+      - name: Prepare APK artifacts & build-info.json
+        id: artifacts
+        env:
+          TARGET_ABIS: ${{ steps.profile.outputs.target_abis }}
+          IS_FULL_BUILD: ${{ steps.profile.outputs.is_full_build }}
         run: |
           mkdir -p dist-apks
-          VERSION_TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apks/XHermes-${VERSION_TAG}-debug.apk"
-            cp android/app/build/outputs/apk/release/app-release.apk "dist-apks/XHermes-${VERSION_TAG}-release.apk"
-          else
-            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apks/XHermes-debug.apk"
-            cp android/app/build/outputs/apk/release/app-release.apk "dist-apks/XHermes-release.apk"
-          fi
-          ls -lh dist-apks
+          META_JSON="$(cat android/app/build/outputs/xhermes-build-info.json)"
+          echo "Build metadata: ${META_JSON}"
 
-      - name: Upload APK build artifacts
+          VERSION_NAME="$(node -e 'console.log(JSON.parse(process.argv[1]).versionName)' "${META_JSON}")"
+          VERSION_CODE="$(node -e 'console.log(JSON.parse(process.argv[1]).versionCode)' "${META_JSON}")"
+          CHANNEL="$(node -e 'console.log(JSON.parse(process.argv[1]).channel)' "${META_JSON}")"
+          COMMIT_SHA="$(node -e 'console.log(JSON.parse(process.argv[1]).commitSha)' "${META_JSON}")"
+          SAFE_VERSION="$(echo "${VERSION_NAME}" | tr '+' '-')"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            PREFIX="XHermes-${GITHUB_REF_NAME}"
+          elif [[ "${IS_FULL_BUILD}" == "true" ]]; then
+            PREFIX="XHermes-${SAFE_VERSION}-universal"
+          else
+            PREFIX="XHermes-${SAFE_VERSION}-${TARGET_ABIS}"
+          fi
+
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "dist-apks/${PREFIX}-release.apk"
+          fi
+          if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apks/${PREFIX}-debug.apk"
+          fi
+
+          # Generate machine-readable build-info.json (ready for Telegram webhooks, Jenkins, or release bots)
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const meta = JSON.parse(process.argv[1]);
+            const files = fs.readdirSync("dist-apks").filter(f => f.endsWith(".apk")).sort().map(name => {
+              const buf = fs.readFileSync(`dist-apks/${name}`);
+              return {
+                name,
+                sizeBytes: buf.length,
+                sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+              };
+            });
+            meta.runId = process.env.GITHUB_RUN_ID || "";
+            meta.runUrl = process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID
+              ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+              : "";
+            meta.artifacts = files;
+            fs.writeFileSync("dist-apks/build-info.json", JSON.stringify(meta, null, 2) + "\n");
+          ' "${META_JSON}"
+
+          echo "artifact_name=XHermes-${SAFE_VERSION}" >> "${GITHUB_OUTPUT}"
+          ls -lh dist-apks
+          cat dist-apks/build-info.json
+
+          {
+            echo "## XHermes Android Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Version** | \`${VERSION_NAME}\` (code \`${VERSION_CODE}\`) |"
+            echo "| **Channel** | \`${CHANNEL}\` |"
+            echo "| **Commit** | \`${COMMIT_SHA}\` |"
+            echo "| **ABIs** | \`${TARGET_ABIS}\` |"
+            echo "| **Full Build** | \`${IS_FULL_BUILD}\` |"
+            echo ""
+            echo "### Artifacts"
+            for f in dist-apks/*.apk; do
+              [ -f "$f" ] || continue
+              BN="$(basename "$f")"
+              SZ="$(du -h "$f" | cut -f1)"
+              SUM="$(sha256sum "$f" | cut -d' ' -f1)"
+              echo "- \`${BN}\` (${SZ}) — SHA-256: \`${SUM}\`"
+            done
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload APK & build metadata artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: XHermes-APKs-${{ github.ref_name }}
-          path: dist-apks/*.apk
+          name: ${{ steps.artifacts.outputs.artifact_name }}
+          path: |
+            dist-apks/*.apk
+            dist-apks/build-info.json
           retention-days: 14
 
       - name: Publish APKs to GitHub Release
@@ -175,9 +287,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "${TAG}" > /dev/null 2>&1; then
-            gh release upload "${TAG}" dist-apks/*.apk --clobber
+            gh release upload "${TAG}" dist-apks/*.apk dist-apks/build-info.json --clobber
           else
-            gh release create "${TAG}" dist-apks/*.apk \
+            gh release create "${TAG}" dist-apks/*.apk dist-apks/build-info.json \
               --title "Release ${TAG}" \
               --generate-notes
           fi

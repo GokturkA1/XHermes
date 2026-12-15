@@ -273,6 +273,13 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             val obj = org.json.JSONObject().apply {
                 put("versionName", versionName)
                 put("versionCode", versionCode)
+                put("baseVersion", BuildConfig.XHERMES_BASE_VERSION)
+                put("channel", BuildConfig.XHERMES_BUILD_CHANNEL)
+                put("commitSha", BuildConfig.XHERMES_GIT_SHA)
+                put("branch", BuildConfig.XHERMES_GIT_BRANCH)
+                put("buildNumber", BuildConfig.XHERMES_BUILD_NUMBER)
+                put("buildTime", BuildConfig.XHERMES_BUILD_TIME)
+                put("builtAbis", BuildConfig.XHERMES_BUILT_ABIS)
             }
             promise.resolve(obj.toString())
         } catch (e: Exception) {
