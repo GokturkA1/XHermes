@@ -184,11 +184,13 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun getInstalledApps(promise: Promise) {
-        try {
-            promise.resolve(com.xhermes.bridge.InstalledAppsHelper.listInstalledAppsJson(reactApplicationContext))
-        } catch (e: Exception) {
-            promise.reject("GET_APPS_ERROR", e.message, e)
-        }
+        Thread({
+            try {
+                promise.resolve(com.xhermes.bridge.InstalledAppsHelper.listInstalledAppsJson(reactApplicationContext))
+            } catch (e: Exception) {
+                promise.reject("GET_APPS_ERROR", e.message, e)
+            }
+        }, "XHermesInstalledApps").start()
     }
 
     @ReactMethod
@@ -567,6 +569,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun startDaemonServiceWithMode(mode: String?, promise: Promise) {
         val normMode = (mode ?: "auto").trim().lowercase()
+        ensureDaemonRemoteCallbackRegistered()
         Thread {
             try {
                 val usePrivileged = when (normMode) {

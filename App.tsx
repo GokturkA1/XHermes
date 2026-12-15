@@ -69,6 +69,7 @@ export default function App() {
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
   const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
+  const [daemonInitialized, setDaemonInitialized] = useState<boolean>(false);
   const [daemonMode, setDaemonMode] = useState<'auto' | 'privileged' | 'foreground'>('auto');
   const [daemonBackend, setDaemonBackend] = useState<'privileged' | 'foreground' | 'stopped'>('stopped');
   const daemonPrefRef = useRef<boolean>(true);
@@ -475,30 +476,33 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     };
   }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs]);
 
+  const buildDaemonSnapshot = useCallback(() => ({
+    enabled: remoteSettingsRef.current.enabled,
+    serverUrl: remoteSettingsRef.current.serverUrl,
+    token: remoteSettingsRef.current.token,
+    deviceId: remoteSettingsRef.current.deviceId,
+    deviceName: remoteSettingsRef.current.deviceName,
+    appVersion: appVersionRef.current.versionName,
+    deviceAbi: deviceAbiRef.current,
+    moduleActive: isActiveRef.current,
+    scripts: scriptsRef.current,
+    configs: configsRef.current,
+    libs: dynamicLibrariesRef.current,
+    bundles: bundlesRef.current,
+    hookedPackages: hookedPackagesRef.current,
+  }), []);
+
   useEffect(() => {
-    if (!XHermesModule?.syncRemoteSnapshotToDaemon) return;
+    if (!XHermesModule?.syncRemoteSnapshotToDaemon || !daemonInitialized) return;
     const timer = setTimeout(() => {
       try {
-        const snapshot = {
-          enabled: remoteSettings.enabled,
-          serverUrl: remoteSettings.serverUrl,
-          token: remoteSettings.token,
-          deviceId: remoteSettings.deviceId,
-          deviceName: remoteSettings.deviceName,
-          appVersion: appVersion.versionName,
-          deviceAbi,
-          moduleActive: isActive,
-          scripts,
-          configs,
-          libs: dynamicLibraries,
-          bundles,
-          hookedPackages,
-        };
-        XHermesModule.syncRemoteSnapshotToDaemon(JSON.stringify(snapshot)).catch(() => {});
+        XHermesModule.syncRemoteSnapshotToDaemon(JSON.stringify(buildDaemonSnapshot())).catch(() => {});
       } catch {}
-    }, 300);
+    }, 200);
     return () => clearTimeout(timer);
   }, [
+    daemonInitialized,
+    buildDaemonSnapshot,
     remoteSettings,
     appVersion.versionName,
     deviceAbi,
@@ -514,6 +518,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   daemonBackendRef.current = daemonBackend;
 
   useEffect(() => {
+    // Wait until initial settings & daemon backend detection finish (<50ms) so JS never opens a throwaway WS
+    if (!daemonInitialized) return;
+
     const daemonOwnsRemote = daemonRunning && daemonBackend === 'privileged';
     const hasValidRemote = Boolean(
       remoteSettings.enabled && remoteSettings.serverUrl.trim() && remoteSettings.token.trim(),
@@ -525,21 +532,26 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       xhmpClientRef.current?.setDaemonNotifySink((method, params) => {
         XHermesModule?.sendDaemonNotification?.(method, JSON.stringify(params || {})).catch(() => {});
       });
-      XHermesModule?.setDaemonRemoteEnabled?.(hasValidRemote).catch(() => {});
-      if (hasValidRemote) {
-        XHermesModule?.getDaemonRemoteState?.()
-          .then((raw: string) => {
-            try {
+      // Push snapshot FIRST, then enable daemon WebSocket in FIFO order so snapshot is never null!
+      (async () => {
+        try {
+          if (hasValidRemote) {
+            await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
+          }
+          await XHermesModule?.setDaemonRemoteEnabled?.(hasValidRemote);
+          if (hasValidRemote) {
+            const raw: string = await XHermesModule?.getDaemonRemoteState?.();
+            if (raw) {
               const parsed = JSON.parse(raw);
               if (parsed?.state) setRemoteState(parsed.state);
               setRemoteError(parsed?.error || null);
-            } catch {}
-          })
-          .catch(() => {});
-      } else {
-        setRemoteState('disconnected');
-        setRemoteError(null);
-      }
+            }
+          } else {
+            setRemoteState('disconnected');
+            setRemoteError(null);
+          }
+        } catch {}
+      })();
       return;
     }
 
@@ -553,11 +565,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
     const timer = setTimeout(() => {
       xhmpClientRef.current?.connect(remoteSettings);
-    }, 800);
+    }, 500);
     return () => clearTimeout(timer);
   }, [
+    daemonInitialized,
     daemonRunning,
     daemonBackend,
+    buildDaemonSnapshot,
     remoteSettings.enabled,
     remoteSettings.serverUrl,
     remoteSettings.token,
@@ -942,8 +956,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       setLoading(false);
       // Auto-start Background Daemon by default unless user explicitly disabled it
       if (daemonPrefRef.current) {
-        handleToggleDaemon(true, true);
+        await handleToggleDaemon(true, true);
       }
+      setDaemonInitialized(true);
     }
   };
 

@@ -118,9 +118,14 @@ class PrivilegedXhmpRelay(
                 lastEndpointKey = ""
                 disconnectNow("Remote disabled in settings")
             } else if (nextKey != lastEndpointKey || ws == null) {
+                val changed = nextKey != lastEndpointKey
                 lastEndpointKey = nextKey
-                disconnectNow("Settings changed", keepOwnerFlag = true)
-                connectIfReady()
+                if (changed && ws != null) {
+                    disconnectNow("Settings changed", keepOwnerFlag = true)
+                }
+                if (ws == null) {
+                    connectIfReady()
+                }
             }
         } catch (_: Throwable) {}
     }
