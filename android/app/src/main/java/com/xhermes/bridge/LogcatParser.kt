@@ -34,6 +34,7 @@ object LogcatParser {
             }
             return JSONObject().apply {
                 put("timestamp", ts)
+                put("ts", System.currentTimeMillis())
                 put("pid", pid)
                 put("level", level)
                 put("tag", tag)
@@ -43,6 +44,7 @@ object LogcatParser {
         }
         return JSONObject().apply {
             put("timestamp", "")
+            put("ts", System.currentTimeMillis())
             put("pid", 0)
             put("level", "info")
             put("tag", "logcat")

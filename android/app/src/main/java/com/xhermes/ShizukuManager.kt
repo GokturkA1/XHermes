@@ -292,7 +292,22 @@ class ShizukuManager(
             try {
                 val svc = userService
                 if (svc != null && svc.asBinder().pingBinder()) {
-                    svc.sendRpcResponse(reqId, resultJson, errorCode, errorMessage)
+                    if (resultJson != null && resultJson.length > 120_000) {
+                        val tmp = java.io.File.createTempFile("xh_resp_", ".json", context.cacheDir)
+                        try {
+                            tmp.writeText(resultJson, Charsets.UTF_8)
+                            android.os.ParcelFileDescriptor.open(
+                                tmp,
+                                android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                            ).use { pfd ->
+                                svc.sendRpcResponseFd(reqId, pfd, errorCode, errorMessage)
+                            }
+                        } finally {
+                            tmp.delete()
+                        }
+                    } else {
+                        svc.sendRpcResponse(reqId, resultJson, errorCode, errorMessage)
+                    }
                 }
             } catch (_: Throwable) {}
         }

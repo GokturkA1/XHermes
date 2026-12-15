@@ -61,7 +61,27 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         },
         onStartLogStream = { sink ->
             relayLogSink = sink
-            startLogcatInternal()
+            val started = startLogcatInternal()
+            // Emit immediate confirmation & replay recent buffered entries so Web Studio sees logs instantly
+            try {
+                val initEntry = JSONObject().apply {
+                    put("timestamp", java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()))
+                    put("ts", System.currentTimeMillis())
+                    put("pid", Process.myPid())
+                    put("level", "info")
+                    put("tag", "XHermes")
+                    put("category", "xhermes")
+                    put("message", "Live logcat stream active (AIDL Daemon UID=${Process.myUid()})")
+                }
+                sink(initEntry)
+                synchronized(recentLogsLock) {
+                    val tail = recentLogs.toList().takeLast(30)
+                    for (item in tail) {
+                        sink(item)
+                    }
+                }
+            } catch (_: Throwable) {}
+            started
         },
         onStopLogStream = {
             relayLogSink = null
@@ -112,6 +132,26 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     override fun sendRpcResponse(reqId: String?, resultJson: String?, errorCode: Int, errorMessage: String?) {
         if (reqId.isNullOrEmpty()) return
         xhmpRelay.sendUiRpcResponse(reqId, resultJson, errorCode, errorMessage)
+    }
+
+    override fun sendRpcResponseFd(reqId: String?, resultFd: android.os.ParcelFileDescriptor?, errorCode: Int, errorMessage: String?) {
+        if (reqId.isNullOrEmpty()) {
+            try { resultFd?.close() } catch (_: Throwable) {}
+            return
+        }
+        if (resultFd == null) {
+            xhmpRelay.sendUiRpcResponse(reqId, null, errorCode, errorMessage)
+            return
+        }
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(resultFd).use { input ->
+                val json = input.bufferedReader(Charsets.UTF_8).readText()
+                xhmpRelay.sendUiRpcResponse(reqId, json, errorCode, errorMessage)
+            }
+        } catch (e: Throwable) {
+            try { resultFd.close() } catch (_: Throwable) {}
+            xhmpRelay.sendUiRpcResponse(reqId, null, -32603, e.message ?: "Failed to read RPC response FD")
+        }
     }
 
     override fun sendRemoteNotification(method: String?, paramsJson: String?) {

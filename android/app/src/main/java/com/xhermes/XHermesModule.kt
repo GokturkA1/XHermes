@@ -43,6 +43,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     init {
+        ensureDaemonRemoteCallbackRegistered()
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
                 if (requestCode == REQUEST_SCAN_QR) {

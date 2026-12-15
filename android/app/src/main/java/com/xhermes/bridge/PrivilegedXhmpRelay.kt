@@ -426,12 +426,54 @@ class PrivilegedXhmpRelay(
                 }
             }
 
-            // If XHermes UI is attached, forward full RPCs to UI for live execution & state sync
+            // Fast snapshot-backed read/list RPCs (0ms latency, zero Binder size limit, works with UI open OR closed!)
+            when (method) {
+                "scripts.list" -> if (snap.has("scripts")) {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("scripts", snap.optJSONArray("scripts") ?: JSONArray())
+                    })
+                    return
+                }
+                "configs.list" -> if (snap.has("configs")) {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("configs", snap.optJSONArray("configs") ?: JSONArray())
+                    })
+                    return
+                }
+                "libs.list" -> if (snap.has("libs")) {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("libs", snap.optJSONArray("libs") ?: JSONArray())
+                        put("deviceAbi", snap.optString("deviceAbi", "arm64-v8a"))
+                    })
+                    return
+                }
+                "bundles.list" -> if (snap.has("bundles")) {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("bundles", snap.optJSONArray("bundles") ?: JSONArray())
+                    })
+                    return
+                }
+                "apps.hooked" -> if (snap.has("hookedPackages")) {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("packages", snap.optJSONArray("hookedPackages") ?: JSONArray())
+                    })
+                    return
+                }
+                "apps.list" -> {
+                    val cachedApps = snap.optJSONArray("installedApps")
+                    if (cachedApps != null && cachedApps.length() > 0) {
+                        sendResult(webSocket, id, JSONObject().apply { put("apps", cachedApps) })
+                        return
+                    }
+                }
+            }
+
+            // If XHermes UI is attached, forward write/REPL/symbols/backup/status RPCs to UI
             if (remoteCallback != null && forwardToUi(webSocket, id, method, params)) {
                 return
             }
 
-            // UI is closed -> serve read/list/status RPCs seamlessly from the synced snapshot
+            // UI is closed -> serve fallback read/status RPCs seamlessly from the synced snapshot
             when (method) {
                 "status.read" -> sendResult(webSocket, id, JSONObject().apply {
                     put("moduleActive", snap.optBoolean("moduleActive", false))
@@ -454,6 +496,9 @@ class PrivilegedXhmpRelay(
                 })
                 "apps.hooked" -> sendResult(webSocket, id, JSONObject().apply {
                     put("packages", snap.optJSONArray("hookedPackages") ?: JSONArray())
+                })
+                "apps.list" -> sendResult(webSocket, id, JSONObject().apply {
+                    put("apps", snap.optJSONArray("installedApps") ?: JSONArray())
                 })
                 else -> sendError(
                     webSocket,

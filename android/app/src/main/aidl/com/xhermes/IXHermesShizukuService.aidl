@@ -26,4 +26,5 @@ interface IXHermesShizukuService {
     void sendRemoteNotification(String method, String paramsJson) = 17;
     void setDaemonRemoteEnabled(boolean enabled) = 18;
     String getRemoteConnectionState() = 19;
+    void sendRpcResponseFd(String reqId, in ParcelFileDescriptor resultFd, int errorCode, String errorMessage) = 20;
 }

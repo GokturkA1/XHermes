@@ -490,6 +490,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     libs: dynamicLibrariesRef.current,
     bundles: bundlesRef.current,
     hookedPackages: hookedPackagesRef.current,
+    installedApps: installedAppsRef.current,
   }), []);
 
   useEffect(() => {
@@ -512,6 +513,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     dynamicLibraries,
     bundles,
     hookedPackages,
+    installedApps,
   ]);
 
   const daemonBackendRef = useRef<'privileged' | 'foreground' | 'stopped'>('stopped');
