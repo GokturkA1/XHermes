@@ -100,25 +100,35 @@ class PrivilegedXhmpRelay(
         }
     }
 
+    private fun buildEndpointKey(snap: JSONObject): String {
+        val remoteEnabled = snap.optBoolean("enabled", false)
+        val url = snap.optString("serverUrl", "").trim()
+        val token = snap.optString("token", "").trim()
+        val deviceId = snap.optString("deviceId", "").trim()
+        val deviceName = snap.optString("deviceName", "").trim()
+        return "$remoteEnabled|$url|$token|$deviceId|$deviceName"
+    }
+
     fun updateSnapshot(json: String?) {
         if (json.isNullOrBlank()) return
         try {
             val parsed = JSONObject(json)
             snapshot = parsed
-            if (!ownerEnabled.get()) return
+            val nextKey = buildEndpointKey(parsed)
+            if (!ownerEnabled.get()) {
+                lastEndpointKey = nextKey
+                return
+            }
 
             val remoteEnabled = parsed.optBoolean("enabled", false)
             val url = parsed.optString("serverUrl", "").trim()
             val token = parsed.optString("token", "").trim()
-            val deviceId = parsed.optString("deviceId", "").trim()
-            val deviceName = parsed.optString("deviceName", "").trim()
-            val nextKey = "$remoteEnabled|$url|$token|$deviceId|$deviceName"
 
             if (!remoteEnabled || url.isEmpty() || token.isEmpty()) {
                 lastEndpointKey = ""
                 disconnectNow("Remote disabled in settings")
             } else if (nextKey != lastEndpointKey || ws == null) {
-                val changed = nextKey != lastEndpointKey
+                val changed = lastEndpointKey.isNotEmpty() && nextKey != lastEndpointKey
                 lastEndpointKey = nextKey
                 if (changed && ws != null) {
                     disconnectNow("Settings changed", keepOwnerFlag = true)
@@ -235,6 +245,7 @@ class PrivilegedXhmpRelay(
         if (rawUrl.isEmpty() || token.isEmpty()) return
 
         cancelReconnect()
+        lastEndpointKey = buildEndpointKey(snap)
         setState("connecting", null)
         val wsUrl = normalizeDeviceWsUrl(rawUrl)
         val req = Request.Builder()

@@ -266,7 +266,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         if (logRunning.get() && logProc != null) {
             return true
         }
-        stopLogcat()
+        stopLogcatProcessOnly()
         logRunning.set(true)
         val t = Thread {
             var proc: java.lang.Process? = null
@@ -328,13 +328,17 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         return true
     }
 
-    override fun stopLogcat() {
+    private fun stopLogcatProcessOnly() {
         logRunning.set(false)
-        activeCallback = null
-        relayLogSink = null
         try { logProc?.destroy() } catch (_: Throwable) {}
         logProc = null
         try { logThread?.interrupt() } catch (_: Throwable) {}
         logThread = null
+    }
+
+    override fun stopLogcat() {
+        activeCallback = null
+        relayLogSink = null
+        stopLogcatProcessOnly()
     }
 }
