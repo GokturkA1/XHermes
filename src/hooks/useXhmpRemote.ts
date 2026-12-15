@@ -307,6 +307,73 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           const raw = await XHermesModule.restartPackage(packageName);
           return JSON.parse(raw);
         },
+        forceStopApp: async (packageName: string) => {
+          if (!XHermesModule?.forceStopPackage) {
+            throw new Error('Native forceStopPackage unsupported');
+          }
+          const raw = await XHermesModule.forceStopPackage(packageName);
+          return JSON.parse(raw);
+        },
+        getFridaStatus: async () => {
+          const o = optsRef.current;
+          const gadgetLib = o.dynamicLibrariesRef.current.find(
+            l => l.fileName.toLowerCase().includes('frida') || l.name.toLowerCase().includes('frida'),
+          );
+          const configuredPackages = o.configsRef.current
+            .filter(c => Boolean(c.fridaGadget))
+            .map(c => ({
+              packageName: c.targetPackage,
+              enabled: Boolean(c.fridaGadget?.enabled),
+              mode: c.fridaGadget?.mode ?? 'listen',
+              host: (c.fridaGadget as any)?.host ?? (c.fridaGadget as any)?.address ?? '127.0.0.1',
+              port: c.fridaGadget?.port ?? 27042,
+            }));
+          return {
+            installed: Boolean(gadgetLib),
+            abi: o.deviceAbiRef.current,
+            libraryId: gadgetLib?.id ?? null,
+            fileName: gadgetLib?.fileName ?? null,
+            sizeBytes: gadgetLib?.sizeBytes ?? 0,
+            configuredPackages,
+          };
+        },
+        configureFrida: async (packageName: string, fridaCfg: Record<string, unknown>) => {
+          const o = optsRef.current;
+          const existing = o.configsRef.current.find(c => c.targetPackage === packageName);
+          let nextConfigs: PackageConfig[];
+          let target: PackageConfig;
+          if (existing) {
+            target = { ...existing, fridaGadget: fridaCfg as any };
+            nextConfigs = o.configsRef.current.map(c => (c.id === existing.id ? target : c));
+          } else {
+            target = {
+              id: `cfg-${Date.now()}`,
+              targetPackage: packageName,
+              enabled: true,
+              preScriptId: null,
+              postScriptId: null,
+              preScriptEnabled: false,
+              postScriptEnabled: false,
+              blockOriginalBundle: false,
+              injectWebView: false,
+              enableWebViewDebugging: false,
+              webViewUrl: '',
+              hollowProcess: false,
+              fridaGadget: fridaCfg as any,
+            };
+            nextConfigs = [...o.configsRef.current, target];
+          }
+          o.setConfigs(nextConfigs);
+          await o.saveStateToNative(
+            nextConfigs,
+            o.scriptsRef.current,
+            o.remoteSettingsRef.current,
+            true,
+            o.dynamicLibrariesRef.current,
+            o.bundlesRef.current,
+          );
+          return { ok: true, config: target };
+        },
         evalInTargetApp: async (packageName: string, code: string, timeoutMs = 10000) => {
           if (!XHermesModule?.evalInTargetApp) {
             throw new Error('Native evalInTargetApp unsupported');

@@ -69,9 +69,15 @@ pub fn parse_i64(raw: &str) -> Result<i64, String> {
             .map_err(|e| format!("Invalid hex i64 '{raw}': {e}"));
     }
     if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
-        return i64::from_str_radix(hex, 16)
-            .map(|v| -v)
-            .map_err(|e| format!("Invalid signed hex i64 '{raw}': {e}"));
+        let mag = u64::from_str_radix(hex, 16)
+            .map_err(|e| format!("Invalid signed hex i64 '{raw}': {e}"))?;
+        if mag == (i64::MAX as u64) + 1 {
+            return Ok(i64::MIN);
+        }
+        if mag <= i64::MAX as u64 {
+            return Ok(-(mag as i64));
+        }
+        return Err(format!("Signed hex i64 overflow '{raw}'"));
     }
     if let Some(oct) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
         return i64::from_str_radix(oct, 8)
@@ -148,7 +154,8 @@ enum MarshalledArg {
 fn ret_type_to_ffi(ret_type: &str) -> Type {
     match ret_type {
         "void" => Type::void(),
-        "bool" | "i32" => Type::i32(),
+        "bool" => Type::u8(),
+        "i32" => Type::i32(),
         "i8" => Type::i8(),
         "u8" => Type::u8(),
         "i16" => Type::i16(),
@@ -319,8 +326,8 @@ pub fn invoke_fn_ptr(
                 make_ok_value(Value::Null)
             }
             "bool" => {
-                let raw: isize = cif.call(code, &ffi_args);
-                make_ok_value(Value::Bool((raw as i32) != 0))
+                let raw: usize = cif.call(code, &ffi_args);
+                make_ok_value(Value::Bool((raw as u8) != 0))
             }
             "i8" => {
                 let raw: isize = cif.call(code, &ffi_args);
@@ -344,15 +351,31 @@ pub fn invoke_fn_ptr(
             }
             "i64" => {
                 let res: i64 = cif.call(code, &ffi_args);
-                make_ok_value(json!(res))
+                const MAX_SAFE: i64 = 9_007_199_254_740_991;
+                if res > MAX_SAFE || res < -MAX_SAFE {
+                    make_ok_value(Value::String(res.to_string()))
+                } else {
+                    make_ok_value(json!(res))
+                }
             }
             "u64" => {
                 let res: u64 = cif.call(code, &ffi_args);
-                make_ok_value(json!(res))
+                const MAX_SAFE: u64 = 9_007_199_254_740_991;
+                if res > MAX_SAFE {
+                    make_ok_value(Value::String(format!("0x{res:x}")))
+                } else {
+                    make_ok_value(json!(res))
+                }
             }
             "ptr" => {
                 let res: usize = cif.call(code, &ffi_args);
-                make_ok_value(json!(res as u64))
+                let as_u64 = res as u64;
+                const MAX_SAFE: u64 = 9_007_199_254_740_991;
+                if as_u64 > MAX_SAFE {
+                    make_ok_value(Value::String(format!("0x{as_u64:x}")))
+                } else {
+                    make_ok_value(json!(as_u64))
+                }
             }
             "f64" => {
                 let res: f64 = cif.call(code, &ffi_args);
@@ -585,5 +608,46 @@ mod tests {
         );
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["ok"], false);
+    }
+
+    extern "C" fn test_return_bool_false() -> bool {
+        false
+    }
+
+    extern "C" fn test_return_bool_true() -> bool {
+        true
+    }
+
+    extern "C" fn test_return_tbi_u64() -> u64 {
+        0xb400_0072_7a1f_67d8
+    }
+
+    extern "C" fn test_return_i64_min() -> i64 {
+        i64::MIN
+    }
+
+    #[test]
+    fn parses_i64_min_hex_and_preserves_64bit_and_bool_returns() {
+        assert_eq!(parse_i64("-0x8000000000000000").unwrap(), i64::MIN);
+        assert!(parse_i64("-0x8000000000000001").is_err());
+
+        let b_false = invoke_fn_ptr(test_return_bool_false as *mut c_void, "bool", &[], &[]);
+        assert_eq!(serde_json::from_str::<Value>(&b_false).unwrap(), json!({"ok": true, "value": false}));
+
+        let b_true = invoke_fn_ptr(test_return_bool_true as *mut c_void, "bool", &[], &[]);
+        assert_eq!(serde_json::from_str::<Value>(&b_true).unwrap(), json!({"ok": true, "value": true}));
+
+        // ARM64 TBI u64 > 2^53-1 must be encoded as hex string to prevent JS float64 rounding
+        let tbi = invoke_fn_ptr(test_return_tbi_u64 as *mut c_void, "u64", &[], &[]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&tbi).unwrap(),
+            json!({"ok": true, "value": "0xb40000727a1f67d8"})
+        );
+
+        let min_i64 = invoke_fn_ptr(test_return_i64_min as *mut c_void, "i64", &[], &[]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&min_i64).unwrap(),
+            json!({"ok": true, "value": i64::MIN.to_string()})
+        );
     }
 }

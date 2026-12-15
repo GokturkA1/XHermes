@@ -3,11 +3,11 @@
 #include <link.h>
 #include <android/log.h>
 #include <jsi/jsi.h>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <unordered_set>
 
 #define LOG_TAG "XHermes-FFI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -31,11 +31,23 @@ void xhermes_rs_free_string(char* ptr);
 namespace {
 
 std::mutex g_jsiInstallMutex;
-std::unordered_set<uintptr_t> g_installedRuntimes;
 
 struct RustOwnedString {
     char* ptr;
     explicit RustOwnedString(char* p) : ptr(p) {}
+    RustOwnedString(const RustOwnedString&) = delete;
+    RustOwnedString& operator=(const RustOwnedString&) = delete;
+    RustOwnedString(RustOwnedString&& other) noexcept : ptr(other.ptr) {
+        other.ptr = nullptr;
+    }
+    RustOwnedString& operator=(RustOwnedString&& other) noexcept {
+        if (this != &other) {
+            if (ptr) xhermes_rs_free_string(ptr);
+            ptr = other.ptr;
+            other.ptr = nullptr;
+        }
+        return *this;
+    }
     ~RustOwnedString() {
         if (ptr) {
             xhermes_rs_free_string(ptr);
@@ -158,12 +170,7 @@ extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
         return 0;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
-        if (g_installedRuntimes.count(runtimePtr) > 0) {
-            return 1;
-        }
-    }
+    std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
 
     if (!isModernJsiAbiCompatible()) {
         LOGI("Target process uses pre-ICast JSI ABI; skipping direct JSI install (loopback fallback active).");
@@ -173,6 +180,9 @@ extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
     try {
         auto* rt = reinterpret_cast<facebook::jsi::Runtime*>(runtimePtr);
         auto global = rt->global();
+        if (global.hasProperty(*rt, "__xhermesJsiCall")) {
+            return 1;
+        }
 
         // 1. __xhermesJsiHas(libPath, symbolName) -> boolean
         auto hasName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiHas");
@@ -242,7 +252,9 @@ extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
                 uint64_t afterId = 0;
                 if (count >= 1 && args[0].isNumber()) {
                     double d = args[0].asNumber();
-                    if (d > 0) afterId = static_cast<uint64_t>(d);
+                    if (std::isfinite(d) && d > 0.0 && d < 18446744073709551616.0) {
+                        afterId = static_cast<uint64_t>(d);
+                    }
                 }
                 RustOwnedString res(xhermes_rs_drain_events(afterId));
                 return facebook::jsi::String::createFromUtf8(r, res.c_str());
@@ -268,10 +280,6 @@ extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
         );
         global.setProperty(*rt, emitName, std::move(emitFn));
 
-        {
-            std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
-            g_installedRuntimes.insert(runtimePtr);
-        }
         LOGI("Installed Rust-backed synchronous JSI HostFunctions (__xhermesJsiCall/Has/Events/Emit) on Hermes runtime.");
         return 1;
     } catch (const std::exception& e) {

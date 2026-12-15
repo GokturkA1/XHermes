@@ -77,6 +77,73 @@ object HeadlessRpcHandler {
                 JSONObject().put("ok", true)
             }
 
+            // --- Frida Gadget ---
+            "frida.status" -> synchronized(stateLock) {
+                val st = loadState(context)
+                val primaryAbi = getPrimaryAbi()
+                var gadgetLib: JSONObject? = null
+                for (i in 0 until st.libs.length()) {
+                    val lib = st.libs.optJSONObject(i) ?: continue
+                    val fn = lib.optString("fileName", "").lowercase()
+                    val nm = lib.optString("name", "").lowercase()
+                    if (fn.contains("frida") || nm.contains("frida")) {
+                        gadgetLib = lib
+                        break
+                    }
+                }
+                val configured = JSONArray()
+                for (i in 0 until st.configs.length()) {
+                    val cfg = st.configs.optJSONObject(i) ?: continue
+                    val fg = cfg.optJSONObject("fridaGadget") ?: continue
+                    val pkg = cfg.optString("targetPackage", cfg.optString("packageName", ""))
+                    if (pkg.isNotEmpty()) {
+                        configured.put(JSONObject().apply {
+                            put("packageName", pkg)
+                            put("enabled", fg.optBoolean("enabled", false))
+                            put("mode", fg.optString("mode", "listen"))
+                            put("host", fg.optString("host", "127.0.0.1"))
+                            put("port", fg.optInt("port", 27042))
+                        })
+                    }
+                }
+                JSONObject().apply {
+                    put("installed", gadgetLib != null)
+                    put("abi", primaryAbi)
+                    put("libraryId", gadgetLib?.optString("id") ?: JSONObject.NULL)
+                    put("fileName", gadgetLib?.optString("fileName") ?: JSONObject.NULL)
+                    put("sizeBytes", gadgetLib?.optLong("sizeBytes", 0L) ?: 0L)
+                    put("configuredPackages", configured)
+                }
+            }
+            "frida.configure" -> synchronized(stateLock) {
+                val pkg = params.optString("packageName", "").trim()
+                val fgCfg = params.optJSONObject("config")
+                    ?: throw IllegalArgumentException("Missing config object for frida.configure")
+                if (pkg.isEmpty()) throw IllegalArgumentException("Missing packageName for frida.configure")
+                val st = loadState(context)
+                var target: JSONObject? = null
+                for (i in 0 until st.configs.length()) {
+                    val c = st.configs.optJSONObject(i) ?: continue
+                    val p = c.optString("targetPackage", c.optString("packageName", ""))
+                    if (p == pkg) {
+                        target = c
+                        break
+                    }
+                }
+                if (target == null) {
+                    target = JSONObject().apply {
+                        put("id", "cfg-${System.currentTimeMillis()}")
+                        put("targetPackage", pkg)
+                        put("packageName", pkg)
+                        put("enabled", true)
+                    }
+                    st.configs.put(target)
+                }
+                target.put("fridaGadget", fgCfg)
+                persistState(context, st)
+                JSONObject().put("ok", true).put("config", target)
+            }
+
             // --- Configs ---
             "configs.list" -> synchronized(stateLock) {
                 val st = loadState(context)
@@ -731,16 +798,23 @@ object HeadlessRpcHandler {
 
     private fun getAppVersionName(context: Context): String {
         return try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.6.0"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                ?: com.xhermes.BuildConfig.VERSION_NAME
         } catch (_: Throwable) {
-            "2.6.0"
+            com.xhermes.BuildConfig.VERSION_NAME
         }
     }
 
     private fun getHookedPackagesArray(context: Context): JSONArray {
         val prefs = context.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
         val set = prefs.getStringSet("hooked_packages", emptySet()) ?: emptySet()
-        return JSONArray(set.toList().sorted())
+        val now = System.currentTimeMillis()
+        val ttlMs = 24L * 60L * 60L * 1000L
+        val active = set.filter { pkg ->
+            val ts = prefs.getLong("ts_$pkg", 0L)
+            ts == 0L || (now - ts) < ttlMs
+        }.sorted()
+        return JSONArray(active)
     }
 
     private fun isModuleActive(context: Context): Boolean {

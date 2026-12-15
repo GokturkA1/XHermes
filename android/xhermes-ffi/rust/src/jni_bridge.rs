@@ -14,19 +14,33 @@ unsafe fn xhermes_jsi_install_cpp(_runtime_ptr: usize) -> i32 {
     0
 }
 
+fn clear_pending_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
 fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> String {
     if s.is_null() {
         return String::new();
     }
-    env.get_string(s)
-        .map(|js| js.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    match env.get_string(s) {
+        Ok(js) => js.to_string_lossy().into_owned(),
+        Err(_) => {
+            clear_pending_exception(env);
+            String::new()
+        }
+    }
 }
 
-fn string_to_jstring(env: &JNIEnv, s: &str) -> jstring {
-    env.new_string(s)
-        .map(|js| js.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+fn string_to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
+    match env.new_string(s) {
+        Ok(js) => js.into_raw(),
+        Err(_) => {
+            clear_pending_exception(env);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 fn jstring_array_to_vec(env: &mut JNIEnv, arr: &JObjectArray, default_val: &str) -> Vec<String> {
@@ -35,17 +49,24 @@ fn jstring_array_to_vec(env: &mut JNIEnv, arr: &JObjectArray, default_val: &str)
     }
     let len = match env.get_array_length(arr) {
         Ok(l) if l > 0 => l,
-        _ => return Vec::new(),
+        Ok(_) => return Vec::new(),
+        Err(_) => {
+            clear_pending_exception(env);
+            return Vec::new();
+        }
     };
     let mut out = Vec::with_capacity(len as usize);
     for i in 0..len {
         let val = match env.get_object_array_element(arr, i) {
             Ok(obj) if !obj.is_null() => {
                 let js = JString::from(obj);
-                let s = env
-                    .get_string(&js)
-                    .map(|java_str| java_str.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| default_val.to_owned());
+                let s = match env.get_string(&js) {
+                    Ok(java_str) => java_str.to_string_lossy().into_owned(),
+                    Err(_) => {
+                        clear_pending_exception(env);
+                        default_val.to_owned()
+                    }
+                };
                 let _ = env.delete_local_ref(js);
                 s
             }
@@ -53,7 +74,10 @@ fn jstring_array_to_vec(env: &mut JNIEnv, arr: &JObjectArray, default_val: &str)
                 let _ = env.delete_local_ref(obj);
                 default_val.to_owned()
             }
-            Err(_) => default_val.to_owned(),
+            Err(_) => {
+                clear_pending_exception(env);
+                default_val.to_owned()
+            }
         };
         out.push(val);
     }
@@ -76,7 +100,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeEmitEvent<'
 
 #[no_mangle]
 pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents<'local>(
-    env: JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_after_id: jlong,
 ) -> jstring {
@@ -86,7 +110,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents
     }))
     .unwrap_or_else(|_| r#"{"ok":false,"error":"Rust panic in nativeDrainEvents"}"#.to_owned());
 
-    string_to_jstring(&env, &json_str)
+    string_to_jstring(&mut env, &json_str)
 }
 
 #[no_mangle]
@@ -136,7 +160,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeCallSymbol<
     }))
     .unwrap_or_else(|_| ffi_call::make_error_json("Rust panic in nativeCallSymbol"));
 
-    string_to_jstring(&env, &result_json)
+    string_to_jstring(&mut env, &result_json)
 }
 
 #[no_mangle]

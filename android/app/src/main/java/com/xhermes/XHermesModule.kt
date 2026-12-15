@@ -39,7 +39,6 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         private const val REQUEST_SCAN_QR = 9484
         private const val MAX_RECENT_LOGS = 300
         private val PKG_REGEX = Regex("^[a-zA-Z0-9._-]+$")
-        private val LOGCAT_LINE_REGEX = Regex("^(\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\d+)\\s+(\\d+)\\s+([VDIWEFA])\\s+([^:]+):\\s?(.*)$")
     }
 
     init {
@@ -326,34 +325,33 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
-    fun importDynamicLibraryFromPath(sourcePath: String, fileName: String, promise: Promise) {
-        try {
-            val src = java.io.File(sourcePath.trim())
-            if (!src.exists() || !src.isFile) {
-                promise.reject("NOT_FOUND", "Kaynak .so dosyası bulunamadı: $sourcePath")
-                return
-            }
-            val safeName = java.io.File(fileName.ifBlank { src.name }).name
-            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
-            if (!libsDir.exists()) libsDir.mkdirs()
-
-            val bytes = src.readBytes()
-            val outFile = java.io.File(libsDir, safeName)
-            outFile.writeBytes(bytes)
-
-            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-            val sha256 = digest.joinToString("") { "%02x".format(it) }
-
-            val res = org.json.JSONObject().apply {
-                put("fileName", safeName)
-                put("sizeBytes", bytes.size)
-                put("sha256", sha256)
-                put("path", outFile.absolutePath)
-            }
-            promise.resolve(res.toString())
-        } catch (e: Exception) {
-            promise.reject("IMPORT_LIB_ERROR", e.message, e)
+    fun forceStopPackage(packageName: String, promise: Promise) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) {
+            promise.reject("INVALID_PACKAGE", "Invalid package name: $pkg")
+            return
         }
+        if (!shizukuManager.isPermissionGranted()) {
+            promise.reject("SHIZUKU_PERMISSION_REQUIRED", "Shizuku / Sui permission is required.")
+            return
+        }
+        Thread {
+            try {
+                val svc = shizukuManager.ensureServiceBound(4000L)
+                if (svc == null) {
+                    promise.reject("SHIZUKU_BIND_FAILED", "Failed to bind Shizuku / Sui service.")
+                    return@Thread
+                }
+                val stopped = try { svc.forceStopPackage(pkg) } catch (_: Throwable) { false }
+                val res = org.json.JSONObject().apply {
+                    put("ok", stopped)
+                    put("packageName", pkg)
+                }
+                promise.resolve(res.toString())
+            } catch (e: Exception) {
+                promise.reject("FORCE_STOP_ERROR", e.message, e)
+            }
+        }.start()
     }
 
     @ReactMethod

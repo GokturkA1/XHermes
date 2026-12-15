@@ -64,14 +64,10 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### ~~11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu~~ *(Tamamlandı — v2.3.0)*
 - ~~Android uygulaması için Weblate uyumlu düz JSON çeviri dosyaları (`src/i18n/locales/en.json`, `tr.json`), Android `values/strings.xml` + `values-tr/strings.xml`, `I18nProvider` (`useI18n`), Ayarlar'da kalıcı Sistem / English / Türkçe dil seçici eklendi ve `App.tsx` modülerleştirildi.~~ *(Tamamlandı — v2.3.0)*
 
-### 12. 🧹 3 Repo Toplu Refaktör & Mimari Temizlik Planı
-- **`XHermes` (Android / React Native / Kotlin / Rust):**
-  - Hâlâ büyük olan dosyaları (`App.tsx`, `XHermesModule.kt`, `ModuleEntry.kt`) sorumluluklarına göre daha küçük hook, servis ve modüllere ayırma.
-  - Tekrarlanan tipleri/sabitleri birleştirme, artık kullanılmayan eski kod yollarını temizleme ve TypeScript/Kotlin uyarılarını sıfırlama.
-- **`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):**
-  - `public/app.js` (~2.400 satır) dosyasını modüler parçalara (`wsClient`, `editor`, `console`, `views/*`, `modal`) bölme; `src/index.ts` içindeki HTTP/WS hub, MCP araç kayıtları ve paketleyiciyi ayrı modüllere ayırıp birim testler ekleme.
-- **`XHermes-VSCode` (VS Code Eklentisi):**
-  - `extension.ts`, XHMP istemcisi, TreeDataProvider'lar, WebView panelleri ve komut işleyicilerini ortak protokol tipleriyle temiz modüllere ayırma.
+### ~~12. 🧹 3 Repo Toplu Refaktör & Mimari Temizlik Planı~~ *(Tamamlandı)*
+- ~~**`XHermes` (Android / React Native / Kotlin / Rust):** Ölü dosya/kodlar temizlendi; Rust/JNI/C++ JSI UB ve Kotlin güvenlik/concurrency hataları (`SettingsProvider` metadata izolasyonu, `apps.forceStop`, `frida.*`) giderildi; `docs/XHMP_PROTOCOL.md`, Jest ve Cargo testleri eklendi.~~
+- ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Backend kanonik `xhermes-remote-server/protocol` tiplemesiyle Hexagonal (Ports & Adapters) mimariye geçirildi; Web Studio React + TypeScript + Vite ile yeniden yazıldı; 27 Zod doğrulamalı MCP aracı, güvenlik/sızıntı düzeltmeleri ve testler eklendi.~~
+- ~~**`XHermes-VSCode` (VS Code Eklentisi):** Komutlar modülerleştirildi, `DeviceSessionStore` sequence guard, CSP/nonce korumalı WebView'lar, tam XHMP v1 paritesi (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, uygulama bazlı `.so` & WebView ayarları) ve birim testleri eklendi.~~
 
 ### 13. 📱 F-Droid / IzzyOnDroid Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.

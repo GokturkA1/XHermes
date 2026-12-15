@@ -21,6 +21,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SettingsProvider : ContentProvider() {
+    companion object {
+        private val FFI_EXTRACT_LOCK = Any()
+    }
+
     data class ReplCommand(val id: String, val code: String, val createdAt: Long)
     data class ReplResult(val ok: Boolean, val value: String, val error: String?)
 
@@ -78,8 +82,9 @@ class SettingsProvider : ContentProvider() {
         }
 
         fun complete(id: String, ok: Boolean, value: String, error: String?) {
+            val latch = latches[id] ?: return
             results[id] = ReplResult(ok = ok, value = value, error = error)
-            latches[id]?.countDown()
+            latch.countDown()
         }
     }
     override fun onCreate(): Boolean = true
@@ -117,12 +122,35 @@ class SettingsProvider : ContentProvider() {
             return cursor
         }
 
-        // Default: return configs
+        // Default: return configs (strip remote auth secrets when queried by untrusted target apps)
         val prefs = context.getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
-        val configsJson = prefs.getString("configs_json", "[]") ?: "[]"
+        val rawConfigsJson = prefs.getString("configs_json", "[]") ?: "[]"
+        val callingUid = Binder.getCallingUid()
+        val isPrivilegedCaller =
+            callingUid == Process.myUid() || callingUid == 0 || callingUid == 2000
+        val configsJson = if (isPrivilegedCaller) rawConfigsJson else sanitizeConfigsForTargetApp(rawConfigsJson)
         val cursor = MatrixCursor(arrayOf("configs_json"))
         cursor.addRow(arrayOf(configsJson))
         return cursor
+    }
+
+    private fun sanitizeConfigsForTargetApp(rawJson: String): String {
+        return try {
+            val arr = org.json.JSONArray(rawJson)
+            val filtered = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("targetPackage") == "__xhermes_metadata__" ||
+                    obj.optString("id") == "__metadata__"
+                ) {
+                    continue
+                }
+                filtered.put(obj)
+            }
+            filtered.toString()
+        } catch (_: Throwable) {
+            rawJson
+        }
     }
 
     override fun getType(uri: Uri): String? = "vnd.android.cursor.dir/vnd.com.xhermes.provider.settings"
@@ -183,16 +211,31 @@ class SettingsProvider : ContentProvider() {
                 }
             }
 
-            // 2. Extract exact ABI lib/<abi>/libxhermes_ffi.so from XHermes APK into cacheDir
+            // 2. Atomically extract exact ABI lib/<abi>/libxhermes_ffi.so from XHermes APK into cacheDir
             val cached = File(context.cacheDir, "xhermes_ffi_$safeAbi.so")
             val apkPath = context.applicationInfo.sourceDir
                 ?: throw FileNotFoundException("APK sourceDir unavailable")
-            java.util.zip.ZipFile(File(apkPath)).use { zip ->
-                val entry = zip.getEntry("lib/$safeAbi/libxhermes_ffi.so")
-                    ?: throw FileNotFoundException("libxhermes_ffi.so not found for ABI $safeAbi")
-                zip.getInputStream(entry).use { input ->
-                    cached.outputStream().use { output ->
-                        input.copyTo(output)
+            val apkFile = File(apkPath)
+            synchronized(FFI_EXTRACT_LOCK) {
+                if (!cached.exists() || cached.lastModified() < apkFile.lastModified()) {
+                    val tmpFile = File.createTempFile("xhermes_ffi_${safeAbi}_", ".tmp", context.cacheDir)
+                    try {
+                        java.util.zip.ZipFile(apkFile).use { zip ->
+                            val entry = zip.getEntry("lib/$safeAbi/libxhermes_ffi.so")
+                                ?: throw FileNotFoundException("libxhermes_ffi.so not found for ABI $safeAbi")
+                            zip.getInputStream(entry).use { input ->
+                                tmpFile.outputStream().use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                        }
+                        if (!tmpFile.renameTo(cached)) {
+                            tmpFile.copyTo(cached, overwrite = true)
+                            tmpFile.delete()
+                        }
+                    } catch (t: Throwable) {
+                        tmpFile.delete()
+                        throw t
                     }
                 }
             }

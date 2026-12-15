@@ -62,14 +62,10 @@ This document tracks completed milestones, upcoming features, and experimental r
 ### ~~11. 🌍 Internationalization (i18n) & Weblate Integration~~ *(Completed — v2.3.0)*
 - ~~Extracted UI strings into Weblate-compatible flat JSON locale files (`src/i18n/locales/en.json`, `tr.json`) + Android `values/strings.xml` & `values-tr/strings.xml`, added `I18nProvider` (`useI18n`) with persisted System / English / Türkçe selector in Settings, and modularized `App.tsx`.~~ *(Completed — v2.3.0)*
 
-### 12. 🧹 Cross-Repo Refactoring & Architecture Cleanup (All 3 Repos)
-- **`XHermes` (Android / React Native / Kotlin / Rust):**
-  - Split remaining large files (`App.tsx`, `XHermesModule.kt`, `ModuleEntry.kt`) into cohesive hooks, domain services, and smaller modules.
-  - Deduplicate shared types/constants, remove dead/legacy fallback paths, and tighten TypeScript & Kotlin lint/warning hygiene.
-- **`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):**
-  - Modularize `public/app.js` (~2,400 lines) into focused ES modules (`wsClient`, `editor`, `console`, `views/*`, `modal`) and split `src/index.ts` (HTTP/WS hub, MCP tool registry, packager) into clean modules with unit tests.
-- **`XHermes-VSCode` (VS Code Extension):**
-  - Split extension entry (`extension.ts`), XHMP client, TreeDataProviders, WebView panels, and command handlers into cleanly separated modules with shared protocol types.
+### ~~12. 🧹 Cross-Repo Refactoring & Architecture Cleanup (All 3 Repos)~~ *(Completed)*
+- ~~**`XHermes` (Android / React Native / Kotlin / Rust):** Removed dead files/code, fixed Rust/JNI/C++ JSI UB & Kotlin security/concurrency issues (`SettingsProvider` secret isolation, `apps.forceStop`, `frida.*`), added `docs/XHMP_PROTOCOL.md`, Jest & Cargo tests.~~
+- ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Refactored backend into Hexagonal (Ports & Adapters) architecture with canonical `xhermes-remote-server/protocol` exports, rebuilt Web Studio in React + TypeScript + Vite, added Zod MCP validation (27 tools), fixed security/leak bugs, and expanded test suites.~~
+- ~~**`XHermes-VSCode` (VS Code Extension):** Modularized commands, `DeviceSessionStore` sequence guard, CSP/nonce-hardened WebViews, full XHMP v1 parity (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, per-app `.so` & WebView config), and unit tests.~~
 
 ### 13. 📱 F-Droid / IzzyOnDroid Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).

@@ -33,6 +33,7 @@ class PrivilegedXhmpRelay(
     private val getUid: () -> Int,
     private val getUptimeMs: () -> Long,
     private val onRestartPackage: (String) -> Pair<Boolean, Boolean>,
+    private val onForceStopPackage: (String) -> Boolean,
     private val onStartLogStream: ((JSONObject) -> Unit) -> Boolean,
     private val onStopLogStream: () -> Unit,
     private val onGetRecentLogsJson: (Int) -> String,
@@ -62,6 +63,8 @@ class PrivilegedXhmpRelay(
     private var snapshot: JSONObject? = null
     @Volatile
     private var lastEndpointKey: String = ""
+    @Volatile
+    private var authFailed: Boolean = false
     @Volatile
     private var ws: WebSocket? = null
     @Volatile
@@ -251,14 +254,20 @@ class PrivilegedXhmpRelay(
         if (rawUrl.isEmpty() || token.isEmpty()) return
 
         cancelReconnect()
+        authFailed = false
         lastEndpointKey = buildEndpointKey(snap)
         setState("connecting", null)
         val wsUrl = normalizeDeviceWsUrl(rawUrl)
-        val req = Request.Builder()
-            .url(wsUrl)
-            .header("ngrok-skip-browser-warning", "true")
-            .header("User-Agent", "XHermes-AIDL-Daemon")
-            .build()
+        val req = try {
+            Request.Builder()
+                .url(wsUrl)
+                .header("ngrok-skip-browser-warning", "true")
+                .header("User-Agent", "XHermes-AIDL-Daemon")
+                .build()
+        } catch (t: Throwable) {
+            setState("error", "Invalid server URL: ${t.message}")
+            return
+        }
 
         ws = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -277,8 +286,10 @@ class PrivilegedXhmpRelay(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (ws === webSocket) {
                     ws = null
-                    setState("disconnected", null)
-                    scheduleReconnect()
+                    if (!authFailed) {
+                        setState("disconnected", null)
+                        scheduleReconnect()
+                    }
                 }
             }
 
@@ -299,12 +310,13 @@ class PrivilegedXhmpRelay(
             put("role", "device")
             put("deviceId", snap.optString("deviceId", "android-daemon"))
             put("deviceName", snap.optString("deviceName", "Android Device"))
-            put("appVersion", snap.optString("appVersion", "2.5.0"))
+            put("appVersion", snap.optString("appVersion", com.xhermes.BuildConfig.VERSION_NAME))
             put("platform", "android")
             put("capabilities", JSONArray(listOf(
                 "scripts.crud", "configs.crud", "libs.crud", "libs.symbols",
-                "bundles.crud", "apps.list", "apps.restart", "logs.subscribe",
-                "repl.eval", "backup.export", "backup.import",
+                "bundles.crud", "apps.list", "apps.restart", "apps.forceStop",
+                "logs.subscribe", "repl.eval", "frida.control", "status.read",
+                "backup.export", "backup.import",
                 "daemon.zero_disconnect", "daemon.headless_rpc"
             )))
             put("auth", JSONObject().apply { put("token", token) })
@@ -363,11 +375,14 @@ class PrivilegedXhmpRelay(
         return try {
             if (paramsStr.length > 200_000) {
                 val tmp = File.createTempFile("xh_rpc_", ".json")
-                tmp.writeText(paramsStr, Charsets.UTF_8)
-                ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    cb.onRpcRequestFd(reqId, method, pfd)
+                try {
+                    tmp.writeText(paramsStr, Charsets.UTF_8)
+                    ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        cb.onRpcRequestFd(reqId, method, pfd)
+                    }
+                } finally {
+                    tmp.delete()
                 }
-                tmp.delete()
             } else {
                 cb.onRpcRequest(reqId, method, paramsStr)
             }
@@ -388,9 +403,11 @@ class PrivilegedXhmpRelay(
         if (respId.startsWith("daemon-hello-") && !msg.has("method")) {
             val errObj = msg.optJSONObject("error")
             if (errObj != null) {
+                authFailed = true
                 setState("error", errObj.optString("message", "Authentication failed"))
                 webSocket.close(1000, "Auth error")
             } else {
+                authFailed = false
                 setState("connected", null)
             }
             return
@@ -424,16 +441,35 @@ class PrivilegedXhmpRelay(
                     })
                     return
                 }
+                "apps.forceStop" -> {
+                    val pkg = params.optString("packageName", "").trim()
+                    val stopped = onForceStopPackage(pkg)
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("ok", stopped)
+                        put("packageName", pkg)
+                        put("usedRoot", getUid() == 0)
+                    })
+                    return
+                }
                 "logs.start" -> {
+                    val filter = params.optString("packageFilter", "").trim().lowercase()
                     val started = onStartLogStream { entry ->
-                        ws?.let { activeWs -> sendNotify(activeWs, "logs.entry", entry) }
+                        if (filter.isEmpty() || entry.toString().lowercase().contains(filter)) {
+                            ws?.let { activeWs -> sendNotify(activeWs, "logs.entry", entry) }
+                        }
                     }
-                    sendResult(webSocket, id, JSONObject().apply { put("ok", started) })
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("ok", started)
+                        put("streaming", started)
+                    })
                     return
                 }
                 "logs.stop" -> {
                     onStopLogStream()
-                    sendResult(webSocket, id, JSONObject().apply { put("ok", true) })
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("ok", true)
+                        put("streaming", false)
+                    })
                     return
                 }
                 "logs.recent" -> {
@@ -501,8 +537,13 @@ class PrivilegedXhmpRelay(
                     }
                     if (method == "apps.list") {
                         val apps = resObj.optJSONArray("apps")
-                        if (apps != null && apps.length() > 0) {
-                            snapshot?.put("installedApps", apps)
+                        val curSnap = snapshot
+                        if (apps != null && apps.length() > 0 && curSnap != null) {
+                            try {
+                                val nextSnap = JSONObject(curSnap.toString())
+                                nextSnap.put("installedApps", apps)
+                                snapshot = nextSnap
+                            } catch (_: Throwable) {}
                         }
                     }
                     sendResult(webSocket, id, resObj)
@@ -526,7 +567,7 @@ class PrivilegedXhmpRelay(
 
     private fun mutationNotifyEvents(method: String): List<String> = when (method) {
         "scripts.upsert", "scripts.delete" -> listOf("scripts.changed")
-        "configs.upsert", "configs.delete", "configs.toggle" -> listOf("configs.changed")
+        "configs.upsert", "configs.delete", "configs.toggle", "frida.configure" -> listOf("configs.changed")
         "libs.upload", "libs.upsert", "libs.delete" -> listOf("libs.changed")
         "bundles.install", "bundles.toggle", "bundles.setOptions", "bundles.delete" -> listOf("bundles.changed")
         "backup.import" -> listOf("scripts.changed", "configs.changed")

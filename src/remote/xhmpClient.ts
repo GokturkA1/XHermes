@@ -30,6 +30,9 @@ export interface XhmpDeviceBridge {
   getInstalledApps: () => Promise<InstalledApp[]>;
   getHookedPackages: () => Promise<string[]>;
   restartApp: (packageName: string) => Promise<{ ok: boolean; packageName: string; usedRoot: boolean; launched: boolean }>;
+  forceStopApp?: (packageName: string) => Promise<{ ok: boolean; packageName: string }>;
+  getFridaStatus?: () => Promise<Record<string, unknown>>;
+  configureFrida?: (packageName: string, config: Record<string, unknown>) => Promise<{ ok: boolean; config?: PackageConfig }>;
   evalInTargetApp: (
     packageName: string,
     code: string,
@@ -93,10 +96,11 @@ export class XhmpDeviceClient {
 
       // Pass ngrok-skip-browser-warning & explicit User-Agent so reverse-proxy tunnels
       // (ngrok free tier, Cloudflare Tunnel, etc.) do not intercept the WebSocket upgrade with HTTP 400/interstitial.
+      const appVer = this.bridge.getModuleStatus().appVersion || '0.0.0';
       const ws = new (WebSocket as any)(wsUrl, undefined, {
         headers: {
           'ngrok-skip-browser-warning': 'true',
-          'User-Agent': 'XHermes-Android/1.3',
+          'User-Agent': `XHermes-Android/${appVer}`,
         },
       }) as WebSocket;
       this.ws = ws;
@@ -120,12 +124,16 @@ export class XhmpDeviceClient {
                 'scripts.crud',
                 'configs.crud',
                 'libs.crud',
+                'libs.symbols',
                 'bundles.crud',
                 'apps.list',
                 'apps.restart',
+                'apps.forceStop',
                 'repl.eval',
-                'logs.stream',
-                'backup.sync',
+                'logs.subscribe',
+                'frida.control',
+                'backup.export',
+                'backup.import',
                 'status.read',
               ],
               auth: { token: settings.token.trim() },
@@ -354,15 +362,40 @@ export class XhmpDeviceClient {
           result = { apps };
           break;
         }
+        case 'session.ping': {
+          result = { pong: true, ts: Date.now(), daemonOwned: false, uiAttached: true };
+          break;
+        }
         case 'apps.hooked': {
           const packages = await this.bridge.getHookedPackages();
-          result = { packages };
+          result = { packages, hooked: packages };
           break;
         }
         case 'apps.restart': {
           const pkg = String(params.packageName || '').trim();
           if (!pkg) throw new Error('Missing packageName for apps.restart');
           result = await this.bridge.restartApp(pkg);
+          break;
+        }
+        case 'apps.forceStop': {
+          const pkg = String(params.packageName || '').trim();
+          if (!pkg) throw new Error('Missing packageName for apps.forceStop');
+          if (!this.bridge.forceStopApp) throw new Error('forceStopApp not available');
+          result = await this.bridge.forceStopApp(pkg);
+          break;
+        }
+        case 'frida.status': {
+          if (!this.bridge.getFridaStatus) throw new Error('frida.status not available');
+          result = await this.bridge.getFridaStatus();
+          break;
+        }
+        case 'frida.configure': {
+          const pkg = String(params.packageName || '').trim();
+          if (!pkg || !params.config || typeof params.config !== 'object') {
+            throw new Error('Missing packageName or config for frida.configure');
+          }
+          if (!this.bridge.configureFrida) throw new Error('frida.configure not available');
+          result = await this.bridge.configureFrida(pkg, params.config as Record<string, unknown>);
           break;
         }
         case 'repl.eval': {

@@ -161,11 +161,14 @@ object NativeFfiBridge {
             serverStarted = true
             XLog.i("NativeFfiBridge: Loopback FFI server listening on 127.0.0.1:$port")
 
+            val workerPool = java.util.concurrent.Executors.newFixedThreadPool(8) { r ->
+                Thread(r, "XHermes-FFI-Worker").apply { isDaemon = true }
+            }
             thread(isDaemon = true, name = "XHermes-FFI-Loopback") {
                 while (!serverSocket.isClosed) {
                     try {
                         val client = serverSocket.accept()
-                        thread(isDaemon = true, name = "XHermes-FFI-Worker") {
+                        workerPool.execute {
                             handleClient(client)
                         }
                     } catch (t: Throwable) {
@@ -174,6 +177,7 @@ object NativeFfiBridge {
                         }
                     }
                 }
+                workerPool.shutdownNow()
             }
         } catch (t: Throwable) {
             XLog.e("NativeFfiBridge: Failed to start loopback server", t)
@@ -313,7 +317,8 @@ object NativeFfiBridge {
                         val symbol = req.optString("symbol", "")
                         val libPath = resolveLibraryPath(libRef)
                         if (libPath == null) {
-                            writeResponse(sock, 200, """{"ok":false,"error":"Library not found: $libRef"}""")
+                            val err = JSONObject().put("ok", false).put("error", "Library not found: $libRef").toString()
+                            writeResponse(sock, 200, err)
                         } else {
                             val exists = nativeHasSymbol(libPath, symbol)
                             writeResponse(sock, 200, """{"ok":true,"value":$exists}""")
@@ -329,7 +334,8 @@ object NativeFfiBridge {
 
                         val libPath = resolveLibraryPath(libRef)
                         if (libPath == null) {
-                            writeResponse(sock, 200, """{"ok":false,"error":"Library not found: $libRef"}""")
+                            val err = JSONObject().put("ok", false).put("error", "Library not found: $libRef").toString()
+                            writeResponse(sock, 200, err)
                             return
                         }
 

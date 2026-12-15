@@ -1,8 +1,14 @@
-use libc::{c_void, dlerror, dlopen, dlsym, RTLD_GLOBAL, RTLD_NOW};
+use libc::c_void;
+#[cfg(unix)]
+use libc::{dlerror, dlopen, dlsym, RTLD_GLOBAL, RTLD_NOW};
+#[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
+#[cfg(unix)]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(unix)]
 fn lib_cache() -> &'static Mutex<HashMap<String, usize>> {
     static CACHE: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -11,6 +17,7 @@ fn lib_cache() -> &'static Mutex<HashMap<String, usize>> {
 /// Opens a shared library with `RTLD_NOW | RTLD_GLOBAL`, caching successful handles
 /// per path to avoid repeated Bionic linker overhead while never holding the mutex
 /// during `dlopen` itself (preventing deadlocks in library constructors).
+#[cfg(unix)]
 pub fn open_lib(path: &str) -> Result<*mut c_void, String> {
     if path.is_empty() {
         return Err("Library path is empty".to_owned());
@@ -59,6 +66,15 @@ pub fn open_lib(path: &str) -> Result<*mut c_void, String> {
     Ok(handle)
 }
 
+#[cfg(not(unix))]
+pub fn open_lib(path: &str) -> Result<*mut c_void, String> {
+    if path.is_empty() {
+        return Err("Library path is empty".to_owned());
+    }
+    Err("dlopen is only supported on Unix/Android targets".to_owned())
+}
+
+#[cfg(unix)]
 pub fn resolve_symbol(handle: *mut c_void, sym_name: &str) -> Result<*mut c_void, String> {
     if sym_name.is_empty() {
         return Err("Symbol name is empty".to_owned());
@@ -88,6 +104,14 @@ pub fn resolve_symbol(handle: *mut c_void, sym_name: &str) -> Result<*mut c_void
     }
 
     Ok(sym)
+}
+
+#[cfg(not(unix))]
+pub fn resolve_symbol(_handle: *mut c_void, sym_name: &str) -> Result<*mut c_void, String> {
+    if sym_name.is_empty() {
+        return Err("Symbol name is empty".to_owned());
+    }
+    Err("dlsym is only supported on Unix/Android targets".to_owned())
 }
 
 pub fn has_symbol(lib_path: &str, sym_name: &str) -> bool {

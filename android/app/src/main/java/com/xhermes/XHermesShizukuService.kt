@@ -131,6 +131,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
             val launched = launchPackage(pkg)
             Pair(stopped, launched)
         },
+        onForceStopPackage = { pkg -> forceStopPackage(pkg) },
         onStartLogStream = { sink ->
             relayLogSink = sink
             val started = startLogcatInternal()
