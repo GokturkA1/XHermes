@@ -241,6 +241,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     // 1. AppState listener for Foreground/Background transitions (Açılış - Kapanış)
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState === 'active') {
+        loadSettings();
         checkModuleActive();
         fetchHookedPackages();
       }

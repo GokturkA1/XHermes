@@ -36,6 +36,7 @@ class PrivilegedXhmpRelay(
     private val onStartLogStream: ((JSONObject) -> Unit) -> Boolean,
     private val onStopLogStream: () -> Unit,
     private val onGetRecentLogsJson: (Int) -> String,
+    private val onHeadlessRpc: (String, JSONObject) -> Pair<JSONObject?, Pair<Int, String>?>,
 ) {
     private data class PendingUiRpc(
         val ws: WebSocket,
@@ -51,6 +52,10 @@ class PrivilegedXhmpRelay(
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "XHermesDaemonXhmp").apply { isDaemon = true }
+    }
+
+    private val headlessExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "XHermesHeadlessRpc").apply { isDaemon = true }
     }
 
     @Volatile
@@ -169,6 +174,7 @@ class PrivilegedXhmpRelay(
         ownerEnabled.set(false)
         disconnectNow("Daemon shutdown")
         scheduler.shutdownNow()
+        headlessExecutor.shutdownNow()
     }
 
     private fun setState(state: String, err: String? = null) {
@@ -298,7 +304,8 @@ class PrivilegedXhmpRelay(
             put("capabilities", JSONArray(listOf(
                 "scripts.crud", "configs.crud", "libs.crud", "libs.symbols",
                 "bundles.crud", "apps.list", "apps.restart", "logs.subscribe",
-                "repl.eval", "backup.export", "backup.import", "daemon.zero_disconnect"
+                "repl.eval", "backup.export", "backup.import",
+                "daemon.zero_disconnect", "daemon.headless_rpc"
             )))
             put("auth", JSONObject().apply { put("token", token) })
         }
@@ -464,12 +471,6 @@ class PrivilegedXhmpRelay(
                     })
                     return
                 }
-                "apps.hooked" -> if (snap.has("hookedPackages")) {
-                    sendResult(webSocket, id, JSONObject().apply {
-                        put("packages", snap.optJSONArray("hookedPackages") ?: JSONArray())
-                    })
-                    return
-                }
                 "apps.list" -> {
                     val cachedApps = snap.optJSONArray("installedApps")
                     if (cachedApps != null && cachedApps.length() > 0) {
@@ -484,42 +485,64 @@ class PrivilegedXhmpRelay(
                 return
             }
 
-            // UI is closed -> serve fallback read/status RPCs seamlessly from the synced snapshot
-            when (method) {
-                "status.read" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("moduleActive", snap.optBoolean("moduleActive", false))
-                    put("frameworkInfo", "AIDL Daemon (UID ${getUid()}, background)")
-                    put("daemonStandby", true)
-                    put("uptimeMs", getUptimeMs())
-                })
-                "scripts.list" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("scripts", snap.optJSONArray("scripts") ?: JSONArray())
-                })
-                "configs.list" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("configs", snap.optJSONArray("configs") ?: JSONArray())
-                })
-                "libs.list" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("libs", snap.optJSONArray("libs") ?: JSONArray())
-                    put("deviceAbi", snap.optString("deviceAbi", "arm64-v8a"))
-                })
-                "bundles.list" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("bundles", snap.optJSONArray("bundles") ?: JSONArray())
-                })
-                "apps.hooked" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("packages", snap.optJSONArray("hookedPackages") ?: JSONArray())
-                })
-                "apps.list" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("apps", snap.optJSONArray("installedApps") ?: JSONArray())
-                })
-                else -> sendError(
-                    webSocket,
-                    id,
-                    -32001,
-                    "XHermes UI is closed (AIDL Daemon background mode). Open XHermes on device for '$method'."
-                )
+            // UI is closed -> execute FULL XHMP v1 RPC headlessly via SettingsProvider.call() on worker thread!
+            headlessExecutor.execute {
+                try {
+                    val (result, err) = onHeadlessRpc(method, params)
+                    if (err != null) {
+                        sendError(webSocket, id, err.first, err.second)
+                        return@execute
+                    }
+                    val resObj = result ?: JSONObject()
+                    if (method == "status.read") {
+                        resObj.put("frameworkInfo", "AIDL Daemon (UID ${getUid()}, headless)")
+                        resObj.put("daemonStandby", true)
+                        resObj.put("uptimeMs", getUptimeMs())
+                    }
+                    if (method == "apps.list") {
+                        val apps = resObj.optJSONArray("apps")
+                        if (apps != null && apps.length() > 0) {
+                            snapshot?.put("installedApps", apps)
+                        }
+                    }
+                    sendResult(webSocket, id, resObj)
+
+                    // If a write RPC mutated state, refresh daemon snapshot & notify remote clients
+                    val notifyEvents = mutationNotifyEvents(method)
+                    if (notifyEvents.isNotEmpty()) {
+                        refreshSnapshotFromProvider()
+                        for (ev in notifyEvents) {
+                            sendNotify(webSocket, ev, JSONObject())
+                        }
+                    }
+                } catch (t: Throwable) {
+                    sendError(webSocket, id, -32603, t.message ?: "Headless RPC error")
+                }
             }
         } catch (t: Throwable) {
             sendError(webSocket, id, -32603, t.message ?: "Daemon RPC error")
         }
+    }
+
+    private fun mutationNotifyEvents(method: String): List<String> = when (method) {
+        "scripts.upsert", "scripts.delete" -> listOf("scripts.changed")
+        "configs.upsert", "configs.delete", "configs.toggle" -> listOf("configs.changed")
+        "libs.upload", "libs.upsert", "libs.delete" -> listOf("libs.changed")
+        "bundles.install", "bundles.toggle", "bundles.setOptions", "bundles.delete" -> listOf("bundles.changed")
+        "backup.import" -> listOf("scripts.changed", "configs.changed")
+        else -> emptyList()
+    }
+
+    private fun refreshSnapshotFromProvider() {
+        try {
+            val (fresh, err) = onHeadlessRpc("__snapshot__", JSONObject())
+            if (err == null && fresh != null) {
+                val cachedApps = snapshot?.optJSONArray("installedApps")
+                if (cachedApps != null && !fresh.has("installedApps")) {
+                    fresh.put("installedApps", cachedApps)
+                }
+                snapshot = fresh
+            }
+        } catch (_: Throwable) {}
     }
 }

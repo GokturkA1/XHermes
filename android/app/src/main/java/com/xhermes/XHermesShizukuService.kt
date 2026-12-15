@@ -1,7 +1,10 @@
 package com.xhermes
 
 import android.content.Context
+import android.net.Uri
+import android.os.Bundle
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.Keep
@@ -10,6 +13,7 @@ import com.xhermes.bridge.PrivilegedXhmpRelay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
@@ -25,9 +29,74 @@ import kotlin.system.exitProcess
  */
 @Keep
 class XHermesShizukuService() : IXHermesShizukuService.Stub() {
-    @Suppress("UNUSED_PARAMETER")
+    @Volatile
+    private var serviceContext: Context? = null
+
     @Keep
-    constructor(context: Context) : this()
+    constructor(context: Context) : this() {
+        this.serviceContext = context
+    }
+
+    private fun resolveContext(): Context? {
+        serviceContext?.let { return it }
+        return try {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val currentAt = atClass.getMethod("currentActivityThread").invoke(null)
+            val sysCtx = atClass.getMethod("getSystemContext").invoke(currentAt) as? Context
+            if (sysCtx != null) serviceContext = sysCtx
+            sysCtx
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun callSettingsProviderRpc(method: String, params: JSONObject): Pair<JSONObject?, Pair<Int, String>?> {
+        val ctx = resolveContext()
+            ?: return Pair(null, Pair(-32001, "Daemon context unavailable for headless RPC '$method'"))
+        var reqPfd: ParcelFileDescriptor? = null
+        return try {
+            val extras = Bundle()
+            val paramsStr = params.toString()
+            if (paramsStr.length > 120_000) {
+                val tmp = File.createTempFile("xh_hreq_", ".json")
+                tmp.writeText(paramsStr, Charsets.UTF_8)
+                reqPfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+                tmp.delete()
+                extras.putParcelable("params_fd", reqPfd)
+            } else {
+                extras.putString("params_json", paramsStr)
+            }
+
+            val reply = ctx.contentResolver.call(
+                Uri.parse("content://com.xhermes.provider"),
+                "xhermes_rpc",
+                method,
+                extras,
+            ) ?: return Pair(null, Pair(-32603, "Empty response from SettingsProvider for '$method'"))
+
+            val errCode = reply.getInt("error_code", 0)
+            val errMsg = reply.getString("error_message")
+            if (errCode != 0 || !errMsg.isNullOrEmpty()) {
+                return Pair(null, Pair(if (errCode != 0) errCode else -32603, errMsg ?: "Headless RPC error"))
+            }
+
+            val resPfd = reply.getParcelable<ParcelFileDescriptor>("result_fd")
+            val resJsonStr = if (resPfd != null) {
+                ParcelFileDescriptor.AutoCloseInputStream(resPfd).use { input ->
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                }
+            } else {
+                reply.getString("result_json") ?: "{}"
+            }
+            val resObj = if (resJsonStr.isBlank()) JSONObject() else JSONObject(resJsonStr)
+            Pair(resObj, null)
+        } catch (t: Throwable) {
+            Pair(null, Pair(-32603, "Headless RPC '$method' failed: ${t.message}"))
+        } finally {
+            try { reqPfd?.close() } catch (_: Throwable) {}
+        }
+    }
 
     private val startedAtMs = SystemClock.elapsedRealtime()
     private val logRunning = AtomicBoolean(false)
@@ -88,6 +157,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
             if (activeCallback == null) stopLogcat()
         },
         onGetRecentLogsJson = { limit -> getRecentLogsJson(limit) },
+        onHeadlessRpc = { method, params -> callSettingsProviderRpc(method, params) },
     )
 
     companion object {

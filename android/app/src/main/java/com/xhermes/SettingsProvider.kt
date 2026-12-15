@@ -6,7 +6,12 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import com.xhermes.bridge.HeadlessRpcHandler
+import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.ArrayDeque
@@ -210,6 +215,61 @@ class SettingsProvider : ContentProvider() {
             throw FileNotFoundException("Library not found: $relPath")
         }
         return ParcelFileDescriptor.open(libFile, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method != "xhermes_rpc") return super.call(method, arg, extras)
+        val callingUid = Binder.getCallingUid()
+        if (callingUid != Process.myUid() && callingUid != 0 && callingUid != 2000) {
+            throw SecurityException("Unauthorized headless RPC caller UID=$callingUid")
+        }
+        val ctx = context ?: return Bundle().apply {
+            putInt("error_code", -32603)
+            putString("error_message", "SettingsProvider context unavailable")
+        }
+        val rpcMethod = (arg ?: "").trim()
+        val reply = Bundle()
+        try {
+            val paramsStr = readParamsFromExtras(extras)
+            val paramsObj = if (paramsStr.isBlank()) JSONObject() else JSONObject(paramsStr)
+            val resultObj = HeadlessRpcHandler.handle(ctx, rpcMethod, paramsObj)
+            val resultStr = resultObj.toString()
+            if (resultStr.length > 120_000) {
+                val tmp = File.createTempFile("xh_hres_", ".json", ctx.cacheDir)
+                tmp.writeText(resultStr, Charsets.UTF_8)
+                val pfd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+                // Unlink immediately on Linux/Android: open FD stays readable, zero temp file leaks
+                tmp.delete()
+                reply.putParcelable("result_fd", pfd)
+            } else {
+                reply.putString("result_json", resultStr)
+            }
+        } catch (e: UnsupportedOperationException) {
+            reply.putInt("error_code", -32601)
+            reply.putString("error_message", e.message ?: "Method not found: $rpcMethod")
+        } catch (e: IllegalArgumentException) {
+            reply.putInt("error_code", -32602)
+            reply.putString("error_message", e.message ?: "Invalid params")
+        } catch (e: SecurityException) {
+            reply.putInt("error_code", -32003)
+            reply.putString("error_message", e.message ?: "Permission denied")
+        } catch (t: Throwable) {
+            reply.putInt("error_code", -32603)
+            reply.putString("error_message", t.message ?: "Headless RPC error")
+        }
+        return reply
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readParamsFromExtras(extras: Bundle?): String {
+        if (extras == null) return "{}"
+        val pfd = extras.getParcelable<ParcelFileDescriptor>("params_fd")
+        if (pfd != null) {
+            return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                input.bufferedReader(Charsets.UTF_8).readText()
+            }
+        }
+        return extras.getString("params_json") ?: "{}"
     }
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
