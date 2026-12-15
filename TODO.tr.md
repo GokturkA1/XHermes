@@ -64,7 +64,16 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ### ~~11. 🌍 Çoklu Dil Desteği (i18n) & Weblate Entegrasyonu~~ *(Tamamlandı — v2.3.0)*
 - ~~Android uygulaması için Weblate uyumlu düz JSON çeviri dosyaları (`src/i18n/locales/en.json`, `tr.json`), Android `values/strings.xml` + `values-tr/strings.xml`, `I18nProvider` (`useI18n`), Ayarlar'da kalıcı Sistem / English / Türkçe dil seçici eklendi ve `App.tsx` modülerleştirildi.~~ *(Tamamlandı — v2.3.0)*
 
-### 12. 📱 F-Droid / IzzyOnDroid Dağıtımı
+### 12. 🧹 3 Repo Toplu Refaktör & Mimari Temizlik Planı
+- **`XHermes` (Android / React Native / Kotlin / Rust):**
+  - Hâlâ büyük olan dosyaları (`App.tsx`, `XHermesModule.kt`, `ModuleEntry.kt`) sorumluluklarına göre daha küçük hook, servis ve modüllere ayırma.
+  - Tekrarlanan tipleri/sabitleri birleştirme, artık kullanılmayan eski kod yollarını temizleme ve TypeScript/Kotlin uyarılarını sıfırlama.
+- **`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):**
+  - `public/app.js` (~2.400 satır) dosyasını modüler parçalara (`wsClient`, `editor`, `console`, `views/*`, `modal`) bölme; `src/index.ts` içindeki HTTP/WS hub, MCP araç kayıtları ve paketleyiciyi ayrı modüllere ayırıp birim testler ekleme.
+- **`XHermes-VSCode` (VS Code Eklentisi):**
+  - `extension.ts`, XHMP istemcisi, TreeDataProvider'lar, WebView panelleri ve komut işleyicilerini ortak protokol tipleriyle temiz modüllere ayırma.
+
+### 13. 📱 F-Droid / IzzyOnDroid Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.
 - Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`com.xhermes.yml`) ekleme.
 
@@ -84,7 +93,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ## ⚡ EKSTREM DÜZEY DENEYSEL MODÜLLER
 
-### 13. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
+### 14. 🛠️ Harici `libhermestooling.so` Enjeksiyonu / Metro Debugger Kilidini Açma
 - **Metro Debugger Unlocking**:
   - Release derlenmiş (production) React Native uygulamalarında kapatılmış olan C++ Hermes Debugger / Inspector yeteneklerini açma.
   - `libhermestooling.so` veya özel derlenmiş Hermes runtime kütüphanesini hedef sürece yerleştirerek Chrome DevTools / Flipper / Metro hattını production uygulamada aktif hale getirme denemeleri.

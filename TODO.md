@@ -62,7 +62,16 @@ This document tracks completed milestones, upcoming features, and experimental r
 ### ~~11. 🌍 Internationalization (i18n) & Weblate Integration~~ *(Completed — v2.3.0)*
 - ~~Extracted UI strings into Weblate-compatible flat JSON locale files (`src/i18n/locales/en.json`, `tr.json`) + Android `values/strings.xml` & `values-tr/strings.xml`, added `I18nProvider` (`useI18n`) with persisted System / English / Türkçe selector in Settings, and modularized `App.tsx`.~~ *(Completed — v2.3.0)*
 
-### 12. 📱 F-Droid / IzzyOnDroid Distribution
+### 12. 🧹 Cross-Repo Refactoring & Architecture Cleanup (All 3 Repos)
+- **`XHermes` (Android / React Native / Kotlin / Rust):**
+  - Split remaining large files (`App.tsx`, `XHermesModule.kt`, `ModuleEntry.kt`) into cohesive hooks, domain services, and smaller modules.
+  - Deduplicate shared types/constants, remove dead/legacy fallback paths, and tighten TypeScript & Kotlin lint/warning hygiene.
+- **`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):**
+  - Modularize `public/app.js` (~2,400 lines) into focused ES modules (`wsClient`, `editor`, `console`, `views/*`, `modal`) and split `src/index.ts` (HTTP/WS hub, MCP tool registry, packager) into clean modules with unit tests.
+- **`XHermes-VSCode` (VS Code Extension):**
+  - Split extension entry (`extension.ts`), XHMP client, TreeDataProviders, WebView panels, and command handlers into cleanly separated modules with shared protocol types.
+
+### 13. 📱 F-Droid / IzzyOnDroid Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
 - Ensure Reproducible Builds compliance and submit metadata (`com.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
 
@@ -81,6 +90,6 @@ This document tracks completed milestones, upcoming features, and experimental r
 
 ## ⚡ EXPERIMENTAL / EXTREME RESEARCH
 
-### 13. 🛠️ External `libhermestooling.so` Injection / Production Metro Debugger Unlock
+### 14. 🛠️ External `libhermestooling.so` Injection / Production Metro Debugger Unlock
 - **Metro Debugger Unlocking**:
   - Experiment with unlocking disabled C++ Hermes Debugger / Inspector capabilities in release-built (production) React Native apps by injecting `libhermestooling.so` or a custom-built Hermes runtime for Chrome DevTools / Flipper / Metro attachment.
