@@ -85,6 +85,12 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Run TypeScript typecheck, i18n check & Jest unit tests
+        run: |
+          npm run typecheck
+          npm run check:i18n
+          npm test
+
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
