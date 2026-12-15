@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -44,10 +46,27 @@ class XHermesDaemonService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var receiverRegistered = false
+
+    private val notifActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_STOP -> {
+                    stopSelf()
+                }
+                ACTION_REPOST -> {
+                    if (isRunning) {
+                        postForegroundNotification(alsoNotify = true)
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        registerNotifReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -56,33 +75,66 @@ class XHermesDaemonService : Service() {
             return START_NOT_STICKY
         }
 
-        val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
-        }
-
-        // Also notify explicitly on repost so Android 14+ restores dismissed FGS notifications immediately
-        if (intent?.action == ACTION_REPOST) {
-            try {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, notif)
-            } catch (_: Throwable) {}
-        }
-
-        acquireWakeLock()
         isRunning = true
+        postForegroundNotification(alsoNotify = intent?.action == ACTION_REPOST)
+        acquireWakeLock()
         return START_STICKY
     }
 
     override fun onDestroy() {
         isRunning = false
+        unregisterNotifReceiver()
         releaseWakeLock()
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {}
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun registerNotifReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_STOP)
+            addAction(ACTION_REPOST)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(notifActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(notifActionReceiver, filter)
+            }
+            receiverRegistered = true
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterNotifReceiver() {
+        if (!receiverRegistered) return
+        try {
+            unregisterReceiver(notifActionReceiver)
+        } catch (_: Throwable) {}
+        receiverRegistered = false
+    }
+
+    private fun postForegroundNotification(alsoNotify: Boolean) {
+        val notif = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        } catch (_: Throwable) {}
+
+        if (alsoNotify) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, notif)
+            } catch (_: Throwable) {}
+        }
+    }
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -114,20 +166,16 @@ class XHermesDaemonService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = Intent(this, XHermesDaemonService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPending = PendingIntent.getService(
+        val stopIntent = Intent(ACTION_STOP).setPackage(packageName)
+        val stopPending = PendingIntent.getBroadcast(
             this,
             1,
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val repostIntent = Intent(this, XHermesDaemonService::class.java).apply {
-            action = ACTION_REPOST
-        }
-        val repostPending = PendingIntent.getService(
+        val repostIntent = Intent(ACTION_REPOST).setPackage(packageName)
+        val repostPending = PendingIntent.getBroadcast(
             this,
             2,
             repostIntent,
@@ -141,6 +189,7 @@ class XHermesDaemonService : Service() {
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
