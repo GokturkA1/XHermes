@@ -622,6 +622,16 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
+    @ReactMethod
+    fun syncRemoteSnapshotToDaemon(snapshotJson: String, promise: Promise) {
+        try {
+            shizukuManager.syncRemoteSnapshot(snapshotJson)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_SNAPSHOT_ERROR", e.message, e)
+        }
+    }
+
     private fun buildDaemonStatusJson(): org.json.JSONObject {
         val privAlive = shizukuManager.isServiceAlive()
         val fgAlive = XHermesDaemonService.isRunning

@@ -48,12 +48,26 @@ class ShizukuManager(
             .tag("xhermes_shizuku_daemon")
     }
 
+    private val uiAliveToken = android.os.Binder()
+    @Volatile
+    private var lastRemoteSnapshotJson: String? = null
+
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            userService = if (service != null && service.pingBinder()) {
+            val svc = if (service != null && service.pingBinder()) {
                 IXHermesShizukuService.Stub.asInterface(service)
             } else {
                 null
+            }
+            userService = svc
+            if (svc != null) {
+                warmExecutor.execute {
+                    try {
+                        svc.attachUiClient(uiAliveToken)
+                        lastRemoteSnapshotJson?.let { svc.updateRemoteSnapshot(it) }
+                        svc.applyBackgroundExemptions(context.packageName)
+                    } catch (_: Throwable) {}
+                }
             }
             pendingBindLatch?.countDown()
             emitState()
@@ -226,9 +240,28 @@ class ShizukuManager(
         return if (isServiceAlive()) userService else null
     }
 
+    fun syncRemoteSnapshot(snapshotJson: String) {
+        lastRemoteSnapshotJson = snapshotJson
+        warmExecutor.execute {
+            try {
+                val svc = userService
+                if (svc != null && svc.asBinder().pingBinder()) {
+                    svc.updateRemoteSnapshot(snapshotJson)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     fun startPrivilegedDaemon(): Boolean {
         val svc = ensureServiceBound(3500L) ?: return false
         keepDaemonAliveOnDestroy = true
+        warmExecutor.execute {
+            try {
+                svc.attachUiClient(uiAliveToken)
+                lastRemoteSnapshotJson?.let { svc.updateRemoteSnapshot(it) }
+                svc.applyBackgroundExemptions(context.packageName)
+            } catch (_: Throwable) {}
+        }
         emitState()
         return try {
             svc.ping()

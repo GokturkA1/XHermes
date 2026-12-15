@@ -1,10 +1,12 @@
 package com.xhermes
 
 import android.content.Context
+import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.Keep
 import com.xhermes.bridge.LogcatParser
+import com.xhermes.bridge.PrivilegedXhmpRelay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -17,7 +19,9 @@ import kotlin.system.exitProcess
 /**
  * Persistent Privileged Shizuku / Sui / Nightzuku UserService (`daemon = true`).
  * Runs in shell (UID 2000) or root (UID 0), survives XHermes UI closure,
- * bypasses Android Doze / FGS 6h timeout limits, and maintains an in-memory logcat ring buffer.
+ * applies Doze/AppOps background exemptions, maintains a live logcat ring buffer,
+ * and seamlessly takes over the XHMP WebSocket connection via [PrivilegedXhmpRelay]
+ * the instant XHermes UI is closed/killed.
  */
 @Keep
 class XHermesShizukuService() : IXHermesShizukuService.Stub() {
@@ -32,9 +36,39 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     private var logThread: Thread? = null
     @Volatile
     private var activeCallback: IShizukuLogCallback? = null
+    @Volatile
+    private var relayLogSink: ((JSONObject) -> Unit)? = null
 
     private val recentLogsLock = Any()
     private val recentLogs = ArrayDeque<JSONObject>(320)
+
+    @Volatile
+    private var currentUiToken: IBinder? = null
+    private val uiDeathRecipient = IBinder.DeathRecipient {
+        currentUiToken = null
+        // UI process closed/killed -> immediately take over Remote Server WebSocket from AIDL daemon!
+        xhmpRelay.startStandby()
+    }
+
+    private val xhmpRelay: PrivilegedXhmpRelay = PrivilegedXhmpRelay(
+        getUid = { Process.myUid() },
+        getUptimeMs = { SystemClock.elapsedRealtime() - startedAtMs },
+        onRestartPackage = { pkg ->
+            val stopped = forceStopPackage(pkg)
+            try { Thread.sleep(250) } catch (_: InterruptedException) {}
+            val launched = launchPackage(pkg)
+            Pair(stopped, launched)
+        },
+        onStartLogStream = { sink ->
+            relayLogSink = sink
+            startLogcatInternal()
+        },
+        onStopLogStream = {
+            relayLogSink = null
+            if (activeCallback == null) stopLogcat()
+        },
+        onGetRecentLogsJson = { limit -> getRecentLogsJson(limit) },
+    )
 
     companion object {
         private val PKG_REGEX = Regex("^[a-zA-Z0-9._-]+$")
@@ -42,6 +76,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     }
 
     override fun destroy() {
+        xhmpRelay.shutdown()
         stopLogcat()
         exitProcess(0)
     }
@@ -53,6 +88,47 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     override fun getUptimeMs(): Long = SystemClock.elapsedRealtime() - startedAtMs
 
     override fun isLogcatRunning(): Boolean = logRunning.get()
+
+    override fun attachUiClient(uiToken: IBinder?) {
+        val prev = currentUiToken
+        if (prev != null && prev !== uiToken) {
+            try { prev.unlinkToDeath(uiDeathRecipient, 0) } catch (_: Throwable) {}
+        }
+        currentUiToken = uiToken
+        // UI is alive -> step down standby WebSocket so full JS XhmpDeviceClient owns the connection
+        xhmpRelay.stopStandby()
+        if (uiToken != null) {
+            try {
+                uiToken.linkToDeath(uiDeathRecipient, 0)
+            } catch (_: Throwable) {
+                // Already dead!
+                currentUiToken = null
+                xhmpRelay.startStandby()
+            }
+        }
+    }
+
+    override fun updateRemoteSnapshot(snapshotJson: String?) {
+        xhmpRelay.updateSnapshot(snapshotJson)
+    }
+
+    override fun applyBackgroundExemptions(packageName: String?) {
+        val pkg = (packageName ?: "").trim()
+        if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) return
+        val cmds = listOf(
+            arrayOf("dumpsys", "deviceidle", "whitelist", "+$pkg"),
+            arrayOf("cmd", "appops", "set", pkg, "RUN_IN_BACKGROUND", "allow"),
+            arrayOf("cmd", "appops", "set", pkg, "RUN_ANY_IN_BACKGROUND", "allow"),
+            arrayOf("am", "set-inactive", pkg, "false"),
+        )
+        for (cmd in cmds) {
+            try {
+                val p = Runtime.getRuntime().exec(cmd)
+                p.waitFor(2, TimeUnit.SECONDS)
+                p.destroy()
+            } catch (_: Throwable) {}
+        }
+    }
 
     override fun getRecentLogsJson(limit: Int): String {
         val cap = if (limit <= 0) 200 else minOf(limit, MAX_RECENT_LOGS)
@@ -110,8 +186,12 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     }
 
     override fun startLogcat(callback: IShizukuLogCallback?): Boolean {
+        if (callback == null) return false
         activeCallback = callback
-        // If logcat is already running in daemon mode, simply attach the new callback without restarting process!
+        return startLogcatInternal()
+    }
+
+    private fun startLogcatInternal(): Boolean {
         if (logRunning.get() && logProc != null) {
             return true
         }
@@ -147,13 +227,15 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                                 recentLogs.removeFirst()
                             }
                         }
+                        try {
+                            relayLogSink?.invoke(parsed)
+                        } catch (_: Throwable) {}
                     }
                     val cb = activeCallback
                     if (cb != null) {
                         try {
                             cb.onLogLine(line)
                         } catch (_: Throwable) {
-                            // UI process detached/died; keep collecting logs into daemon ring buffer!
                             activeCallback = null
                         }
                     }
@@ -163,12 +245,8 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                     activeCallback?.onLogLine("00-00 00:00:00.000 0 0 E XHermes: Logcat error: ${e.message}")
                 } catch (_: Throwable) {}
             } finally {
-                try {
-                    proc?.destroy()
-                } catch (_: Throwable) {}
-                if (logProc === proc) {
-                    logProc = null
-                }
+                try { proc?.destroy() } catch (_: Throwable) {}
+                if (logProc === proc) logProc = null
                 logRunning.set(false)
             }
         }
@@ -182,13 +260,10 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     override fun stopLogcat() {
         logRunning.set(false)
         activeCallback = null
-        try {
-            logProc?.destroy()
-        } catch (_: Throwable) {}
+        relayLogSink = null
+        try { logProc?.destroy() } catch (_: Throwable) {}
         logProc = null
-        try {
-            logThread?.interrupt()
-        } catch (_: Throwable) {}
+        try { logThread?.interrupt() } catch (_: Throwable) {}
         logThread = null
     }
 }

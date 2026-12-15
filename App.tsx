@@ -448,6 +448,41 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs]);
 
   useEffect(() => {
+    if (!XHermesModule?.syncRemoteSnapshotToDaemon) return;
+    const timer = setTimeout(() => {
+      try {
+        const snapshot = {
+          enabled: remoteSettings.enabled,
+          serverUrl: remoteSettings.serverUrl,
+          token: remoteSettings.token,
+          deviceId: remoteSettings.deviceId,
+          deviceName: remoteSettings.deviceName,
+          appVersion: appVersion.versionName,
+          deviceAbi,
+          moduleActive: isActive,
+          scripts,
+          configs,
+          libs: dynamicLibraries,
+          bundles,
+          hookedPackages,
+        };
+        XHermesModule.syncRemoteSnapshotToDaemon(JSON.stringify(snapshot)).catch(() => {});
+      } catch {}
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [
+    remoteSettings,
+    appVersion.versionName,
+    deviceAbi,
+    isActive,
+    scripts,
+    configs,
+    dynamicLibraries,
+    bundles,
+    hookedPackages,
+  ]);
+
+  useEffect(() => {
     if (!remoteSettings.enabled || !remoteSettings.serverUrl.trim() || !remoteSettings.token.trim()) {
       xhmpClientRef.current?.disconnect();
       return;

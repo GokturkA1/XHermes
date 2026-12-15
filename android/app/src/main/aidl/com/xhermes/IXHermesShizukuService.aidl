@@ -1,5 +1,6 @@
 package com.xhermes;
 
+import android.os.IBinder;
 import com.xhermes.IShizukuLogCallback;
 
 interface IXHermesShizukuService {
@@ -14,4 +15,7 @@ interface IXHermesShizukuService {
     boolean isLogcatRunning() = 8;
     String getRecentLogsJson(int limit) = 9;
     void clearRecentLogs() = 10;
+    void attachUiClient(IBinder uiToken) = 11;
+    void updateRemoteSnapshot(String snapshotJson) = 12;
+    void applyBackgroundExemptions(String packageName) = 13;
 }
