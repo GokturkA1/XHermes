@@ -1,6 +1,7 @@
 package com.xhermes;
 
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import com.xhermes.IShizukuLogCallback;
 
 interface IXHermesShizukuService {
@@ -18,4 +19,5 @@ interface IXHermesShizukuService {
     void attachUiClient(IBinder uiToken) = 11;
     void updateRemoteSnapshot(String snapshotJson) = 12;
     void applyBackgroundExemptions(String packageName) = 13;
+    void updateRemoteSnapshotFd(in ParcelFileDescriptor pfd) = 14;
 }

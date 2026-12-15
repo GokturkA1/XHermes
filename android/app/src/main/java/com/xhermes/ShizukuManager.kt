@@ -64,7 +64,7 @@ class ShizukuManager(
                 warmExecutor.execute {
                     try {
                         svc.attachUiClient(uiAliveToken)
-                        lastRemoteSnapshotJson?.let { svc.updateRemoteSnapshot(it) }
+                        pushSnapshotFdToService(svc)
                         svc.applyBackgroundExemptions(context.packageName)
                     } catch (_: Throwable) {}
                 }
@@ -240,13 +240,36 @@ class ShizukuManager(
         return if (isServiceAlive()) userService else null
     }
 
+    private fun getSnapshotFile(): java.io.File {
+        return java.io.File(context.filesDir, "xhermes_daemon_snapshot.json")
+    }
+
+    private fun pushSnapshotFdToService(svc: IXHermesShizukuService) {
+        val file = getSnapshotFile()
+        if (!file.exists() || file.length() == 0L) return
+        try {
+            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                svc.updateRemoteSnapshotFd(pfd)
+            }
+        } catch (_: Throwable) {}
+    }
+
     fun syncRemoteSnapshot(snapshotJson: String) {
+        // Deduplicate so periodic 5s status polls never spam Binder transactions
+        if (snapshotJson == lastRemoteSnapshotJson) return
         lastRemoteSnapshotJson = snapshotJson
         warmExecutor.execute {
             try {
+                val file = getSnapshotFile()
+                val tmp = java.io.File(context.filesDir, "xhermes_daemon_snapshot.json.tmp")
+                tmp.writeText(snapshotJson, Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
                 val svc = userService
                 if (svc != null && svc.asBinder().pingBinder()) {
-                    svc.updateRemoteSnapshot(snapshotJson)
+                    pushSnapshotFdToService(svc)
                 }
             } catch (_: Throwable) {}
         }
@@ -258,7 +281,7 @@ class ShizukuManager(
         warmExecutor.execute {
             try {
                 svc.attachUiClient(uiAliveToken)
-                lastRemoteSnapshotJson?.let { svc.updateRemoteSnapshot(it) }
+                pushSnapshotFdToService(svc)
                 svc.applyBackgroundExemptions(context.packageName)
             } catch (_: Throwable) {}
         }

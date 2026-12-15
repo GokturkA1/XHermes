@@ -112,6 +112,18 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         xhmpRelay.updateSnapshot(snapshotJson)
     }
 
+    override fun updateRemoteSnapshotFd(pfd: android.os.ParcelFileDescriptor?) {
+        if (pfd == null) return
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                val json = input.bufferedReader(Charsets.UTF_8).readText()
+                xhmpRelay.updateSnapshot(json)
+            }
+        } catch (_: Throwable) {
+            try { pfd.close() } catch (_: Throwable) {}
+        }
+    }
+
     override fun applyBackgroundExemptions(packageName: String?) {
         val pkg = (packageName ?: "").trim()
         if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) return
