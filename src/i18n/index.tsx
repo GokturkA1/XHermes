@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo } from 'react';
 import { NativeModules, Platform } from 'react-native';
 import en from './locales/en.json';
 import tr from './locales/tr.json';
@@ -72,6 +72,13 @@ export const I18nProvider: React.FC<{
   children: React.ReactNode;
 }> = ({ languageMode, onChangeLanguageMode, children }) => {
   const locale = useMemo(() => resolveLocale(languageMode), [languageMode]);
+
+  useEffect(() => {
+    try {
+      NativeModules?.XHermesModule?.setAppLanguage?.(languageMode);
+    } catch {}
+  }, [languageMode]);
+
   const t = useCallback(
     (key: string, params?: Record<string, string | number>) => translate(locale, key, params),
     [locale],

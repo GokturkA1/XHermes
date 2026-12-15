@@ -10,10 +10,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 
 /**
  * Foreground Service keeping the XHermes process, WebSocket remote connection,
@@ -25,6 +27,7 @@ class XHermesDaemonService : Service() {
         const val NOTIFICATION_ID = 9410
         const val ACTION_STOP = "com.xhermes.ACTION_STOP_DAEMON"
         const val ACTION_REPOST = "com.xhermes.ACTION_REPOST_DAEMON_NOTIFICATION"
+        const val ACTION_REFRESH_LOCALE = "com.xhermes.ACTION_REFRESH_DAEMON_LOCALE"
 
         @Volatile
         var isRunning: Boolean = false
@@ -37,6 +40,16 @@ class XHermesDaemonService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun refreshLocale(context: Context) {
+            if (!isRunning) return
+            try {
+                val intent = Intent(context, XHermesDaemonService::class.java).apply {
+                    action = ACTION_REFRESH_LOCALE
+                }
+                context.startService(intent)
+            } catch (_: Throwable) {}
         }
 
         fun stop(context: Context) {
@@ -75,7 +88,16 @@ class XHermesDaemonService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_REFRESH_LOCALE) {
+            ensureChannel()
+            if (isRunning) {
+                postForegroundNotification(alsoNotify = true)
+            }
+            return START_STICKY
+        }
+
         isRunning = true
+        ensureChannel()
         postForegroundNotification(alsoNotify = intent?.action == ACTION_REPOST)
         acquireWakeLock()
         return START_STICKY
@@ -136,26 +158,53 @@ class XHermesDaemonService : Service() {
         }
     }
 
+    private fun resolveLocalizedContext(): Context {
+        val prefs = getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
+        var lang = prefs.getString("app_language", null)?.trim()?.lowercase() ?: ""
+        if (lang.isEmpty()) {
+            // Fallback to persisted uiPrefs.language inside configs_json metadata
+            try {
+                val raw = prefs.getString("configs_json", null)
+                if (!raw.isNullOrBlank()) {
+                    val arr = org.json.JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (obj.optString("targetPackage") == "__xhermes_metadata__") {
+                            val meta = org.json.JSONObject(obj.optString("webViewUrl", "{}"))
+                            lang = meta.optJSONObject("uiPrefs")?.optString("language", "")?.trim()?.lowercase() ?: ""
+                            break
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        if (lang != "en" && lang != "tr") {
+            return this
+        }
+        val config = Configuration(resources.configuration)
+        config.setLocale(Locale(lang))
+        return createConfigurationContext(config)
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val localized = resolveLocalizedContext()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val existing = nm.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
-                val ch = NotificationChannel(
-                    CHANNEL_ID,
-                    getString(R.string.daemon_channel_name),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = getString(R.string.daemon_channel_desc)
-                    setShowBadge(false)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                }
-                nm.createNotificationChannel(ch)
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                localized.getString(R.string.daemon_channel_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = localized.getString(R.string.daemon_channel_desc)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
+            nm.createNotificationChannel(ch)
         }
     }
 
     private fun buildNotification(): Notification {
+        val localized = resolveLocalizedContext()
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -183,8 +232,8 @@ class XHermesDaemonService : Service() {
         )
 
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.daemon_notif_title))
-            .setContentText(getString(R.string.daemon_notif_text))
+            .setContentTitle(localized.getString(R.string.daemon_notif_title))
+            .setContentText(localized.getString(R.string.daemon_notif_text))
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .setAutoCancel(false)
@@ -195,7 +244,7 @@ class XHermesDaemonService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
             .setDeleteIntent(repostPending)
-            .addAction(0, getString(R.string.daemon_notif_stop), stopPending)
+            .addAction(0, localized.getString(R.string.daemon_notif_stop), stopPending)
             .build()
 
         notif.flags = notif.flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR

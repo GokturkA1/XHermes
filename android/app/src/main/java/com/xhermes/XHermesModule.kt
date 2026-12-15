@@ -325,6 +325,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun setAppLanguage(language: String) {
+        try {
+            val normalized = language.trim().lowercase()
+            val prefs = reactApplicationContext.getSharedPreferences(
+                "com.xhermes_preferences",
+                Context.MODE_PRIVATE
+            )
+            prefs.edit().putString("app_language", normalized).apply()
+            if (XHermesDaemonService.isRunning) {
+                XHermesDaemonService.refreshLocale(reactApplicationContext)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    @ReactMethod
     fun forceStopPackage(packageName: String, promise: Promise) {
         val pkg = packageName.trim()
         if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) {
