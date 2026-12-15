@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.Keep
+import com.xhermes.bridge.ExternalProviderClient
 import com.xhermes.bridge.LogcatParser
 import com.xhermes.bridge.PrivilegedXhmpRelay
 import org.json.JSONArray
@@ -52,8 +53,6 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
 
     @Suppress("DEPRECATION")
     private fun callSettingsProviderRpc(method: String, params: JSONObject): Pair<JSONObject?, Pair<Int, String>?> {
-        val ctx = resolveContext()
-            ?: return Pair(null, Pair(-32001, "Daemon context unavailable for headless RPC '$method'"))
         var reqPfd: ParcelFileDescriptor? = null
         return try {
             val extras = Bundle()
@@ -68,11 +67,12 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                 extras.putString("params_json", paramsStr)
             }
 
-            val reply = ctx.contentResolver.call(
-                Uri.parse("content://com.xhermes.provider"),
-                "xhermes_rpc",
-                method,
-                extras,
+            val reply = ExternalProviderClient.call(
+                authority = "com.xhermes.provider",
+                method = "xhermes_rpc",
+                arg = method,
+                extras = extras,
+                userId = 0,
             ) ?: return Pair(null, Pair(-32603, "Empty response from SettingsProvider for '$method'"))
 
             val errCode = reply.getInt("error_code", 0)
@@ -91,6 +91,9 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
             }
             val resObj = if (resJsonStr.isBlank()) JSONObject() else JSONObject(resJsonStr)
             Pair(resObj, null)
+        } catch (t: java.lang.reflect.InvocationTargetException) {
+            val cause = t.targetException ?: t
+            Pair(null, Pair(-32603, "Headless RPC '$method' failed: ${cause.message}"))
         } catch (t: Throwable) {
             Pair(null, Pair(-32603, "Headless RPC '$method' failed: ${t.message}"))
         } finally {
