@@ -3,6 +3,7 @@ package com.xhermes;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import com.xhermes.IShizukuLogCallback;
+import com.xhermes.IShizukuRemoteCallback;
 
 interface IXHermesShizukuService {
     void destroy() = 16777114;
@@ -20,4 +21,9 @@ interface IXHermesShizukuService {
     void updateRemoteSnapshot(String snapshotJson) = 12;
     void applyBackgroundExemptions(String packageName) = 13;
     void updateRemoteSnapshotFd(in ParcelFileDescriptor pfd) = 14;
+    void registerRemoteCallback(IShizukuRemoteCallback callback) = 15;
+    void sendRpcResponse(String reqId, String resultJson, int errorCode, String errorMessage) = 16;
+    void sendRemoteNotification(String method, String paramsJson) = 17;
+    void setDaemonRemoteEnabled(boolean enabled) = 18;
+    String getRemoteConnectionState() = 19;
 }

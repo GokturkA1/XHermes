@@ -46,8 +46,8 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     private var currentUiToken: IBinder? = null
     private val uiDeathRecipient = IBinder.DeathRecipient {
         currentUiToken = null
-        // UI process closed/killed -> immediately take over Remote Server WebSocket from AIDL daemon!
-        xhmpRelay.startStandby()
+        // UI process closed/killed -> detach UI RPC callback; WebSocket stays 100% open with 0ms disconnect!
+        xhmpRelay.setRemoteCallback(null)
     }
 
     private val xhmpRelay: PrivilegedXhmpRelay = PrivilegedXhmpRelay(
@@ -95,17 +95,36 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
             try { prev.unlinkToDeath(uiDeathRecipient, 0) } catch (_: Throwable) {}
         }
         currentUiToken = uiToken
-        // UI is alive -> step down standby WebSocket so full JS XhmpDeviceClient owns the connection
-        xhmpRelay.stopStandby()
         if (uiToken != null) {
             try {
                 uiToken.linkToDeath(uiDeathRecipient, 0)
             } catch (_: Throwable) {
-                // Already dead!
                 currentUiToken = null
-                xhmpRelay.startStandby()
+                xhmpRelay.setRemoteCallback(null)
             }
         }
+    }
+
+    override fun registerRemoteCallback(callback: IShizukuRemoteCallback?) {
+        xhmpRelay.setRemoteCallback(callback)
+    }
+
+    override fun sendRpcResponse(reqId: String?, resultJson: String?, errorCode: Int, errorMessage: String?) {
+        if (reqId.isNullOrEmpty()) return
+        xhmpRelay.sendUiRpcResponse(reqId, resultJson, errorCode, errorMessage)
+    }
+
+    override fun sendRemoteNotification(method: String?, paramsJson: String?) {
+        if (method.isNullOrEmpty()) return
+        xhmpRelay.sendNotification(method, paramsJson)
+    }
+
+    override fun setDaemonRemoteEnabled(enabled: Boolean) {
+        xhmpRelay.setOwnerEnabled(enabled)
+    }
+
+    override fun getRemoteConnectionState(): String {
+        return xhmpRelay.getConnectionStateJson()
     }
 
     override fun updateRemoteSnapshot(snapshotJson: String?) {

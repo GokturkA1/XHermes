@@ -1,5 +1,7 @@
 package com.xhermes.bridge
 
+import android.os.ParcelFileDescriptor
+import com.xhermes.IShizukuRemoteCallback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -7,6 +9,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -14,15 +18,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Lightweight native Kotlin XHMP v1 WebSocket standby client running inside the privileged
+ * Single-Owner native Kotlin XHMP v1 WebSocket client running permanently inside the privileged
  * Shizuku / Sui / Nightzuku AIDL daemon (`com.xhermes:shizuku_daemon`).
  *
- * Lifecycle:
- * - While XHermes UI is alive, UI's JS XhmpDeviceClient owns the WebSocket connection.
- * - The instant XHermes UI is swiped away / killed (`Binder.DeathRecipient.binderDied`),
- *   this relay takes over the XHMP WebSocket connection so Remote Server & VS Code stay online,
- *   streaming live logcat, restarting packages, and serving the latest synced state.
- * - The instant XHermes UI reopens (`attachUiClient`), this relay cleanly steps down so JS resumes.
+ * Zero-disconnect lifecycle:
+ * - While AIDL Daemon mode is active, this client is the SOLE owner of the WebSocket connection.
+ * - Closing or reopening XHermes UI NEVER closes the WebSocket (0ms disconnect!).
+ * - When XHermes UI is attached (`remoteCallback != null`), write/REPL/full RPCs are forwarded
+ *   over AIDL (using ParcelFileDescriptor for large payloads > 200KB to bypass 1MB Binder limit).
+ * - When XHermes UI is closed (`remoteCallback == null`), read/list/status/logcat/restart RPCs
+ *   continue seamlessly from the daemon process!
  */
 class PrivilegedXhmpRelay(
     private val getUid: () -> Int,
@@ -32,6 +37,12 @@ class PrivilegedXhmpRelay(
     private val onStopLogStream: () -> Unit,
     private val onGetRecentLogsJson: (Int) -> String,
 ) {
+    private data class PendingUiRpc(
+        val ws: WebSocket,
+        val jsonRpcId: Any,
+        val timeoutTask: ScheduledFuture<*>,
+    )
+
     private val httpClient = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -45,59 +56,143 @@ class PrivilegedXhmpRelay(
     @Volatile
     private var snapshot: JSONObject? = null
     @Volatile
+    private var lastEndpointKey: String = ""
+    @Volatile
     private var ws: WebSocket? = null
-    private val active = AtomicBoolean(false)
+    @Volatile
+    private var remoteCallback: IShizukuRemoteCallback? = null
+    @Volatile
+    private var connectionState: String = "disconnected"
+    @Volatile
+    private var lastError: String? = null
+
+    private val ownerEnabled = AtomicBoolean(false)
     private val seq = AtomicInteger(1)
+    private val pendingUiRpcs = ConcurrentHashMap<String, PendingUiRpc>()
     @Volatile
     private var reconnectTask: ScheduledFuture<*>? = null
+
+    fun setRemoteCallback(cb: IShizukuRemoteCallback?) {
+        remoteCallback = cb
+        if (cb != null) {
+            try {
+                cb.onConnectionStateChanged(connectionState, lastError)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun getConnectionStateJson(): String {
+        return JSONObject().apply {
+            put("state", connectionState)
+            put("error", lastError ?: JSONObject.NULL)
+            put("ownerEnabled", ownerEnabled.get())
+        }.toString()
+    }
+
+    fun setOwnerEnabled(enabled: Boolean) {
+        val prev = ownerEnabled.getAndSet(enabled)
+        if (enabled) {
+            if (!prev || ws == null) {
+                connectIfReady()
+            }
+        } else {
+            disconnectNow("Daemon remote disabled")
+        }
+    }
 
     fun updateSnapshot(json: String?) {
         if (json.isNullOrBlank()) return
         try {
-            snapshot = JSONObject(json)
+            val parsed = JSONObject(json)
+            snapshot = parsed
+            if (!ownerEnabled.get()) return
+
+            val remoteEnabled = parsed.optBoolean("enabled", false)
+            val url = parsed.optString("serverUrl", "").trim()
+            val token = parsed.optString("token", "").trim()
+            val deviceId = parsed.optString("deviceId", "").trim()
+            val deviceName = parsed.optString("deviceName", "").trim()
+            val nextKey = "$remoteEnabled|$url|$token|$deviceId|$deviceName"
+
+            if (!remoteEnabled || url.isEmpty() || token.isEmpty()) {
+                lastEndpointKey = ""
+                disconnectNow("Remote disabled in settings")
+            } else if (nextKey != lastEndpointKey || ws == null) {
+                lastEndpointKey = nextKey
+                disconnectNow("Settings changed", keepOwnerFlag = true)
+                connectIfReady()
+            }
         } catch (_: Throwable) {}
     }
 
-    fun startStandby() {
-        val snap = snapshot ?: return
-        if (!snap.optBoolean("enabled", false)) return
-        val url = snap.optString("serverUrl", "").trim()
-        val token = snap.optString("token", "").trim()
-        if (url.isEmpty() || token.isEmpty()) return
-
-        if (active.compareAndSet(false, true)) {
-            connectNow()
+    fun sendUiRpcResponse(reqId: String, resultJson: String?, errorCode: Int, errorMessage: String?) {
+        val pending = pendingUiRpcs.remove(reqId) ?: return
+        try { pending.timeoutTask.cancel(false) } catch (_: Throwable) {}
+        if (errorCode != 0 || !errorMessage.isNullOrEmpty()) {
+            sendError(pending.ws, pending.jsonRpcId, if (errorCode != 0) errorCode else -32000, errorMessage ?: "RPC error")
+        } else {
+            val resObj = try {
+                if (resultJson.isNullOrBlank()) JSONObject() else JSONObject(resultJson)
+            } catch (_: Throwable) {
+                JSONObject().apply { put("value", resultJson ?: "") }
+            }
+            sendResult(pending.ws, pending.jsonRpcId, resObj)
         }
     }
 
-    fun stopStandby() {
-        active.set(false)
-        cancelReconnect()
-        val existing = ws
-        ws = null
-        try {
-            existing?.close(1000, "UI reattached")
-        } catch (_: Throwable) {}
+    fun sendNotification(method: String, paramsJson: String?) {
+        val activeWs = ws ?: return
+        val params = try {
+            if (paramsJson.isNullOrBlank()) JSONObject() else JSONObject(paramsJson)
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        sendNotify(activeWs, method, params)
     }
 
     fun shutdown() {
-        stopStandby()
+        ownerEnabled.set(false)
+        disconnectNow("Daemon shutdown")
         scheduler.shutdownNow()
     }
 
-    private fun cancelReconnect() {
+    private fun setState(state: String, err: String? = null) {
+        connectionState = state
+        lastError = err
         try {
-            reconnectTask?.cancel(false)
+            remoteCallback?.onConnectionStateChanged(state, err)
         } catch (_: Throwable) {}
+    }
+
+    private fun cancelReconnect() {
+        try { reconnectTask?.cancel(false) } catch (_: Throwable) {}
         reconnectTask = null
     }
 
     private fun scheduleReconnect() {
-        if (!active.get()) return
+        if (!ownerEnabled.get()) return
+        val snap = snapshot ?: return
+        if (!snap.optBoolean("enabled", false)) return
         cancelReconnect()
         reconnectTask = scheduler.schedule({
-            if (active.get()) connectNow()
+            if (ownerEnabled.get()) connectIfReady()
         }, 3, TimeUnit.SECONDS)
+    }
+
+    private fun disconnectNow(reason: String, keepOwnerFlag: Boolean = false) {
+        if (!keepOwnerFlag) {
+            cancelReconnect()
+        }
+        val existing = ws
+        ws = null
+        try { existing?.close(1000, reason) } catch (_: Throwable) {}
+        for ((id, p) in pendingUiRpcs) {
+            pendingUiRpcs.remove(id)
+            try { p.timeoutTask.cancel(false) } catch (_: Throwable) {}
+        }
+        if (!keepOwnerFlag) {
+            setState("disconnected", null)
+        }
     }
 
     private fun normalizeDeviceWsUrl(raw: String): String {
@@ -126,12 +221,16 @@ class PrivilegedXhmpRelay(
         return url
     }
 
-    private fun connectNow() {
+    private fun connectIfReady() {
+        if (!ownerEnabled.get()) return
         val snap = snapshot ?: return
+        if (!snap.optBoolean("enabled", false)) return
         val rawUrl = snap.optString("serverUrl", "").trim()
         val token = snap.optString("token", "").trim()
         if (rawUrl.isEmpty() || token.isEmpty()) return
 
+        cancelReconnect()
+        setState("connecting", null)
         val wsUrl = normalizeDeviceWsUrl(rawUrl)
         val req = Request.Builder()
             .url(wsUrl)
@@ -141,42 +240,49 @@ class PrivilegedXhmpRelay(
 
         ws = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!active.get()) {
-                    webSocket.close(1000, "Inactive")
+                if (!ownerEnabled.get() || ws !== webSocket) {
+                    webSocket.close(1000, "Superseded")
                     return
                 }
                 sendHello(webSocket, snap, token)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!active.get()) return
+                if (!ownerEnabled.get() || ws !== webSocket) return
                 handleMessage(webSocket, text)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (ws === webSocket) ws = null
-                scheduleReconnect()
+                if (ws === webSocket) {
+                    ws = null
+                    setState("disconnected", null)
+                    scheduleReconnect()
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (ws === webSocket) ws = null
-                scheduleReconnect()
+                if (ws === webSocket) {
+                    ws = null
+                    setState("error", t.message ?: "WebSocket connection failed")
+                    scheduleReconnect()
+                }
             }
         })
     }
 
     private fun sendHello(webSocket: WebSocket, snap: JSONObject, token: String) {
-        val id = "daemon-${seq.getAndIncrement()}"
+        val id = "daemon-hello-${seq.getAndIncrement()}"
         val params = JSONObject().apply {
             put("protocolVersion", "1.0")
             put("role", "device")
             put("deviceId", snap.optString("deviceId", "android-daemon"))
             put("deviceName", snap.optString("deviceName", "Android Device"))
-            put("appVersion", snap.optString("appVersion", "2.4.1"))
+            put("appVersion", snap.optString("appVersion", "2.5.0"))
             put("platform", "android")
             put("capabilities", JSONArray(listOf(
-                "scripts.crud", "configs.crud", "libs.crud", "bundles.crud",
-                "apps.restart", "logs.subscribe", "daemon.standby"
+                "scripts.crud", "configs.crud", "libs.crud", "libs.symbols",
+                "bundles.crud", "apps.list", "apps.restart", "logs.subscribe",
+                "repl.eval", "backup.export", "backup.import", "daemon.zero_disconnect"
             )))
             put("auth", JSONObject().apply { put("token", token) })
         }
@@ -195,7 +301,7 @@ class PrivilegedXhmpRelay(
             put("id", id)
             put("result", result)
         }
-        webSocket.send(frame.toString())
+        try { webSocket.send(frame.toString()) } catch (_: Throwable) {}
     }
 
     private fun sendError(webSocket: WebSocket, id: Any, code: Int, message: String) {
@@ -207,23 +313,66 @@ class PrivilegedXhmpRelay(
                 put("message", message)
             })
         }
-        webSocket.send(frame.toString())
+        try { webSocket.send(frame.toString()) } catch (_: Throwable) {}
     }
 
-    private fun sendNotify(method: String, params: JSONObject) {
-        val activeWs = ws ?: return
+    private fun sendNotify(webSocket: WebSocket, method: String, params: JSONObject) {
         val frame = JSONObject().apply {
             put("jsonrpc", "2.0")
             put("method", method)
             put("params", params)
         }
-        try {
-            activeWs.send(frame.toString())
-        } catch (_: Throwable) {}
+        try { webSocket.send(frame.toString()) } catch (_: Throwable) {}
+    }
+
+    private fun forwardToUi(webSocket: WebSocket, jsonRpcId: Any, method: String, params: JSONObject): Boolean {
+        val cb = remoteCallback ?: return false
+        val reqId = "rpc-${seq.getAndIncrement()}"
+        val timeoutTask = scheduler.schedule({
+            val expired = pendingUiRpcs.remove(reqId)
+            if (expired != null) {
+                sendError(expired.ws, expired.jsonRpcId, -32002, "UI RPC timeout: $method")
+            }
+        }, 45, TimeUnit.SECONDS)
+
+        pendingUiRpcs[reqId] = PendingUiRpc(webSocket, jsonRpcId, timeoutTask)
+        val paramsStr = params.toString()
+        return try {
+            if (paramsStr.length > 200_000) {
+                val tmp = File.createTempFile("xh_rpc_", ".json")
+                tmp.writeText(paramsStr, Charsets.UTF_8)
+                ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    cb.onRpcRequestFd(reqId, method, pfd)
+                }
+                tmp.delete()
+            } else {
+                cb.onRpcRequest(reqId, method, paramsStr)
+            }
+            true
+        } catch (_: Throwable) {
+            val removed = pendingUiRpcs.remove(reqId)
+            try { removed?.timeoutTask?.cancel(false) } catch (_: Throwable) {}
+            remoteCallback = null
+            false
+        }
     }
 
     private fun handleMessage(webSocket: WebSocket, raw: String) {
         val msg = try { JSONObject(raw) } catch (_: Throwable) { return }
+
+        // Handle response to our own session.hello
+        val respId = msg.optString("id", "")
+        if (respId.startsWith("daemon-hello-") && !msg.has("method")) {
+            val errObj = msg.optJSONObject("error")
+            if (errObj != null) {
+                setState("error", errObj.optString("message", "Authentication failed"))
+                webSocket.close(1000, "Auth error")
+            } else {
+                setState("connected", null)
+            }
+            return
+        }
+
         val method = msg.optString("method", "")
         if (method.isEmpty()) return
         val id = msg.opt("id") ?: return
@@ -231,14 +380,57 @@ class PrivilegedXhmpRelay(
         val snap = snapshot ?: JSONObject()
 
         try {
+            // Fast daemon-native RPCs (always handled directly in UID 0 / 2000!)
             when (method) {
-                "session.ping" -> sendResult(webSocket, id, JSONObject().apply {
-                    put("pong", true)
-                    put("daemonStandby", true)
-                })
+                "session.ping" -> {
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("pong", true)
+                        put("daemonOwned", true)
+                        put("uiAttached", remoteCallback != null)
+                    })
+                    return
+                }
+                "apps.restart" -> {
+                    val pkg = params.optString("packageName", "").trim()
+                    val (stopped, launched) = onRestartPackage(pkg)
+                    sendResult(webSocket, id, JSONObject().apply {
+                        put("ok", stopped || launched)
+                        put("packageName", pkg)
+                        put("usedRoot", getUid() == 0)
+                        put("launched", launched)
+                    })
+                    return
+                }
+                "logs.start" -> {
+                    val started = onStartLogStream { entry ->
+                        ws?.let { activeWs -> sendNotify(activeWs, "logs.entry", entry) }
+                    }
+                    sendResult(webSocket, id, JSONObject().apply { put("ok", started) })
+                    return
+                }
+                "logs.stop" -> {
+                    onStopLogStream()
+                    sendResult(webSocket, id, JSONObject().apply { put("ok", true) })
+                    return
+                }
+                "logs.recent" -> {
+                    val limit = params.optInt("limit", 100)
+                    val arr = try { JSONArray(onGetRecentLogsJson(limit)) } catch (_: Throwable) { JSONArray() }
+                    sendResult(webSocket, id, JSONObject().apply { put("logs", arr) })
+                    return
+                }
+            }
+
+            // If XHermes UI is attached, forward full RPCs to UI for live execution & state sync
+            if (remoteCallback != null && forwardToUi(webSocket, id, method, params)) {
+                return
+            }
+
+            // UI is closed -> serve read/list/status RPCs seamlessly from the synced snapshot
+            when (method) {
                 "status.read" -> sendResult(webSocket, id, JSONObject().apply {
                     put("moduleActive", snap.optBoolean("moduleActive", false))
-                    put("frameworkInfo", "AIDL Daemon (UID ${getUid()}, standby)")
+                    put("frameworkInfo", "AIDL Daemon (UID ${getUid()}, background)")
                     put("daemonStandby", true)
                     put("uptimeMs", getUptimeMs())
                 })
@@ -258,36 +450,11 @@ class PrivilegedXhmpRelay(
                 "apps.hooked" -> sendResult(webSocket, id, JSONObject().apply {
                     put("packages", snap.optJSONArray("hookedPackages") ?: JSONArray())
                 })
-                "apps.restart" -> {
-                    val pkg = params.optString("packageName", "").trim()
-                    val (stopped, launched) = onRestartPackage(pkg)
-                    sendResult(webSocket, id, JSONObject().apply {
-                        put("ok", stopped || launched)
-                        put("packageName", pkg)
-                        put("usedRoot", getUid() == 0)
-                        put("launched", launched)
-                    })
-                }
-                "logs.start" -> {
-                    val started = onStartLogStream { entry ->
-                        sendNotify("logs.entry", entry)
-                    }
-                    sendResult(webSocket, id, JSONObject().apply { put("ok", started) })
-                }
-                "logs.stop" -> {
-                    onStopLogStream()
-                    sendResult(webSocket, id, JSONObject().apply { put("ok", true) })
-                }
-                "logs.recent" -> {
-                    val limit = params.optInt("limit", 100)
-                    val arr = try { JSONArray(onGetRecentLogsJson(limit)) } catch (_: Throwable) { JSONArray() }
-                    sendResult(webSocket, id, JSONObject().apply { put("logs", arr) })
-                }
                 else -> sendError(
                     webSocket,
                     id,
                     -32001,
-                    "XHermes UI is closed (AIDL Daemon Standby). Open XHermes on device for write/REPL RPC '$method'."
+                    "XHermes UI is closed (AIDL Daemon background mode). Open XHermes on device for '$method'."
                 )
             }
         } catch (t: Throwable) {

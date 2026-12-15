@@ -430,6 +430,32 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         }
       } catch {}
     });
+    const daemonRemoteStateSub = emitter.addListener('XHermesDaemonRemoteState', (ev: any) => {
+      if (!ev) return;
+      if (daemonBackendRef.current === 'privileged') {
+        const st = ev.state as RemoteConnectionState;
+        if (st === 'connected' || st === 'connecting' || st === 'disconnected' || st === 'error') {
+          setRemoteState(st);
+          setRemoteError(ev.error || null);
+        }
+      }
+    });
+    const daemonRpcSub = emitter.addListener('XHermesDaemonRpcRequest', async (ev: any) => {
+      if (!ev?.reqId || !ev?.method) return;
+      try {
+        const params = ev.paramsJson ? JSON.parse(ev.paramsJson) : {};
+        const client = xhmpClientRef.current;
+        if (!client) {
+          await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, -32001, 'XHMP client not ready');
+          return;
+        }
+        const res = await client.dispatchRpc(ev.method, params);
+        await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, JSON.stringify(res ?? {}), 0, null);
+      } catch (err: any) {
+        const code = typeof err?.code === 'number' ? err.code : -32603;
+        await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, code, err?.message || 'RPC execution failed');
+      }
+    });
     refreshShizukuStatus();
     refreshDaemonStatus();
     hydrateRecentLogs();
@@ -443,6 +469,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     return () => {
       logSub.remove();
       shizukuSub.remove();
+      daemonRemoteStateSub.remove();
+      daemonRpcSub.remove();
       appStateSub.remove();
     };
   }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs]);
@@ -482,17 +510,59 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     hookedPackages,
   ]);
 
+  const daemonBackendRef = useRef<'privileged' | 'foreground' | 'stopped'>('stopped');
+  daemonBackendRef.current = daemonBackend;
+
   useEffect(() => {
-    if (!remoteSettings.enabled || !remoteSettings.serverUrl.trim() || !remoteSettings.token.trim()) {
+    const daemonOwnsRemote = daemonRunning && daemonBackend === 'privileged';
+    const hasValidRemote = Boolean(
+      remoteSettings.enabled && remoteSettings.serverUrl.trim() && remoteSettings.token.trim(),
+    );
+
+    if (daemonOwnsRemote) {
+      // Single-owner mode: AIDL daemon owns the WebSocket (0ms disconnect on UI close/open!)
+      xhmpClientRef.current?.disconnect();
+      xhmpClientRef.current?.setDaemonNotifySink((method, params) => {
+        XHermesModule?.sendDaemonNotification?.(method, JSON.stringify(params || {})).catch(() => {});
+      });
+      XHermesModule?.setDaemonRemoteEnabled?.(hasValidRemote).catch(() => {});
+      if (hasValidRemote) {
+        XHermesModule?.getDaemonRemoteState?.()
+          .then((raw: string) => {
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed?.state) setRemoteState(parsed.state);
+              setRemoteError(parsed?.error || null);
+            } catch {}
+          })
+          .catch(() => {});
+      } else {
+        setRemoteState('disconnected');
+        setRemoteError(null);
+      }
+      return;
+    }
+
+    // Foreground / non-AIDL mode: JS XhmpDeviceClient owns the WebSocket
+    xhmpClientRef.current?.setDaemonNotifySink(null);
+    XHermesModule?.setDaemonRemoteEnabled?.(false).catch(() => {});
+
+    if (!hasValidRemote) {
       xhmpClientRef.current?.disconnect();
       return;
     }
-    // Debounce connection attempts while user is typing URL/token
     const timer = setTimeout(() => {
       xhmpClientRef.current?.connect(remoteSettings);
     }, 800);
     return () => clearTimeout(timer);
-  }, [remoteSettings.enabled, remoteSettings.serverUrl, remoteSettings.token, remoteSettings.deviceName]);
+  }, [
+    daemonRunning,
+    daemonBackend,
+    remoteSettings.enabled,
+    remoteSettings.serverUrl,
+    remoteSettings.token,
+    remoteSettings.deviceName,
+  ]);
 
   const handleResetHookStatus = async (silent = false) => {
     try {
@@ -1138,7 +1208,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     setRemoteSettings(next);
     remoteSettingsRef.current = next;
     saveStateToNative(configsRef.current, scriptsRef.current, next, true);
-    xhmpClientRef.current?.connect(next);
+    if (daemonBackendRef.current === 'privileged') {
+      XHermesModule?.setDaemonRemoteEnabled?.(true).catch(() => {});
+    } else {
+      xhmpClientRef.current?.connect(next);
+    }
     showNotice(
       t('notice.pairedTitle'),
       `${parsed.token ? t('notice.pairedTokenAdded') : ''}${t('notice.pairedConnecting')}`,
@@ -1565,7 +1639,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                 const next = { ...remoteSettingsRef.current, enabled: true };
                 setRemoteSettings(next);
                 saveStateToNative(configsRef.current, scriptsRef.current, next, true);
-                xhmpClientRef.current?.connect(next);
+                if (daemonBackendRef.current === 'privileged') {
+                  XHermesModule?.setDaemonRemoteEnabled?.(true).catch(() => {});
+                } else {
+                  xhmpClientRef.current?.connect(next);
+                }
               }}
               onScanQrPair={handleScanQrPair}
               languageMode={languageMode}

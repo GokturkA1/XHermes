@@ -51,6 +51,10 @@ class ShizukuManager(
     private val uiAliveToken = android.os.Binder()
     @Volatile
     private var lastRemoteSnapshotJson: String? = null
+    @Volatile
+    private var remoteCallback: IShizukuRemoteCallback? = null
+    @Volatile
+    private var desiredDaemonRemoteEnabled: Boolean = false
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -64,7 +68,11 @@ class ShizukuManager(
                 warmExecutor.execute {
                     try {
                         svc.attachUiClient(uiAliveToken)
+                        remoteCallback?.let { svc.registerRemoteCallback(it) }
                         pushSnapshotFdToService(svc)
+                        if (desiredDaemonRemoteEnabled) {
+                            svc.setDaemonRemoteEnabled(true)
+                        }
                         svc.applyBackgroundExemptions(context.packageName)
                     } catch (_: Throwable) {}
                 }
@@ -252,6 +260,66 @@ class ShizukuManager(
                 svc.updateRemoteSnapshotFd(pfd)
             }
         } catch (_: Throwable) {}
+    }
+
+    fun setRemoteCallback(cb: IShizukuRemoteCallback?) {
+        remoteCallback = cb
+        warmExecutor.execute {
+            try {
+                val svc = userService
+                if (svc != null && svc.asBinder().pingBinder()) {
+                    svc.registerRemoteCallback(cb)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun setDaemonRemoteEnabled(enabled: Boolean) {
+        desiredDaemonRemoteEnabled = enabled
+        warmExecutor.execute {
+            try {
+                val svc = if (enabled) ensureServiceBound(3000L) else userService
+                if (svc != null && svc.asBinder().pingBinder()) {
+                    pushSnapshotFdToService(svc)
+                    svc.setDaemonRemoteEnabled(enabled)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun sendDaemonRpcResponse(reqId: String, resultJson: String?, errorCode: Int, errorMessage: String?) {
+        warmExecutor.execute {
+            try {
+                val svc = userService
+                if (svc != null && svc.asBinder().pingBinder()) {
+                    svc.sendRpcResponse(reqId, resultJson, errorCode, errorMessage)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun sendDaemonNotification(method: String, paramsJson: String?) {
+        warmExecutor.execute {
+            try {
+                val svc = userService
+                if (svc != null && svc.asBinder().pingBinder()) {
+                    svc.sendRemoteNotification(method, paramsJson)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun getDaemonRemoteStateJson(): String {
+        return try {
+            val svc = userService
+            if (svc != null && svc.asBinder().pingBinder()) {
+                svc.remoteConnectionState ?: """{"state":"disconnected"}"""
+            } else {
+                """{"state":"disconnected"}"""
+            }
+        } catch (_: Throwable) {
+            """{"state":"disconnected"}"""
+        }
     }
 
     fun syncRemoteSnapshot(snapshotJson: String) {

@@ -625,10 +625,109 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun syncRemoteSnapshotToDaemon(snapshotJson: String, promise: Promise) {
         try {
+            ensureDaemonRemoteCallbackRegistered()
             shizukuManager.syncRemoteSnapshot(snapshotJson)
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("DAEMON_SNAPSHOT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setDaemonRemoteEnabled(enabled: Boolean, promise: Promise) {
+        try {
+            ensureDaemonRemoteCallbackRegistered()
+            shizukuManager.setDaemonRemoteEnabled(enabled)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_REMOTE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun sendDaemonRpcResponse(reqId: String, resultJson: String?, errorCode: Int, errorMessage: String?, promise: Promise) {
+        try {
+            shizukuManager.sendDaemonRpcResponse(reqId, resultJson, errorCode, errorMessage)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_RPC_RESP_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun sendDaemonNotification(method: String, paramsJson: String?, promise: Promise) {
+        try {
+            shizukuManager.sendDaemonNotification(method, paramsJson)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("DAEMON_NOTIFY_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getDaemonRemoteState(promise: Promise) {
+        try {
+            ensureDaemonRemoteCallbackRegistered()
+            promise.resolve(shizukuManager.getDaemonRemoteStateJson())
+        } catch (e: Exception) {
+            promise.resolve("""{"state":"disconnected"}""")
+        }
+    }
+
+    @Volatile
+    private var daemonRemoteCallbackRegistered = false
+
+    private fun ensureDaemonRemoteCallbackRegistered() {
+        if (daemonRemoteCallbackRegistered) return
+        daemonRemoteCallbackRegistered = true
+        shizukuManager.setRemoteCallback(object : IShizukuRemoteCallback.Stub() {
+            override fun onConnectionStateChanged(state: String?, errorMessage: String?) {
+                try {
+                    if (!reactApplicationContext.hasActiveReactInstance()) return
+                    val map = Arguments.createMap().apply {
+                        putString("state", state ?: "disconnected")
+                        if (errorMessage != null) putString("error", errorMessage) else putNull("error")
+                    }
+                    reactApplicationContext
+                        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                        .emit("XHermesDaemonRemoteState", map)
+                } catch (_: Throwable) {}
+            }
+
+            override fun onRpcRequest(reqId: String?, method: String?, paramsJson: String?) {
+                emitDaemonRpcToJs(reqId ?: return, method ?: return, paramsJson ?: "{}")
+            }
+
+            override fun onRpcRequestFd(reqId: String?, method: String?, paramsFd: android.os.ParcelFileDescriptor?) {
+                if (reqId == null || method == null || paramsFd == null) return
+                try {
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(paramsFd).use { input ->
+                        val paramsJson = input.bufferedReader(Charsets.UTF_8).readText()
+                        emitDaemonRpcToJs(reqId, method, paramsJson)
+                    }
+                } catch (e: Throwable) {
+                    shizukuManager.sendDaemonRpcResponse(reqId, null, -32603, e.message ?: "Failed to read FD params")
+                }
+            }
+        })
+    }
+
+    private fun emitDaemonRpcToJs(reqId: String, method: String, paramsJson: String) {
+        try {
+            if (!reactApplicationContext.hasActiveReactInstance()) {
+                shizukuManager.sendDaemonRpcResponse(reqId, null, -32001, "React Native UI not active")
+                return
+            }
+            val map = Arguments.createMap().apply {
+                putString("reqId", reqId)
+                putString("method", method)
+                putString("paramsJson", paramsJson)
+            }
+            reactApplicationContext
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("XHermesDaemonRpcRequest", map)
+        } catch (e: Throwable) {
+            shizukuManager.sendDaemonRpcResponse(reqId, null, -32603, e.message ?: "UI emit error")
         }
     }
 

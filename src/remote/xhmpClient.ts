@@ -178,7 +178,19 @@ export class XhmpDeviceClient {
     this.setState('disconnected', null);
   }
 
+  private daemonNotifySink: ((method: string, params: Record<string, unknown>) => void) | null = null;
+
+  public setDaemonNotifySink(sink: ((method: string, params: Record<string, unknown>) => void) | null): void {
+    this.daemonNotifySink = sink;
+  }
+
   public notify(method: string, params: Record<string, unknown> = {}): void {
+    if (this.daemonNotifySink) {
+      try {
+        this.daemonNotifySink(method, params);
+      } catch {}
+      return;
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.state === 'connected') {
       try {
         this.ws.send(JSON.stringify({ jsonrpc: '2.0', method, params }));
@@ -213,8 +225,20 @@ export class XhmpDeviceClient {
     const params = msg.params || {};
 
     try {
-      let result: unknown;
-      switch (msg.method) {
+      const result = await this.dispatchRpc(msg.method, params);
+      if (id !== null) {
+        this.sendResult(id, result);
+      }
+    } catch (e: any) {
+      if (id !== null) {
+        this.sendError(id, typeof e?.code === 'number' ? e.code : -32603, e?.message || 'Internal device error');
+      }
+    }
+  }
+
+  public async dispatchRpc(method: string, params: Record<string, any> = {}): Promise<unknown> {
+    let result: unknown;
+    switch (method) {
         case 'scripts.list':
           result = { scripts: this.bridge.getScripts() };
           break;
@@ -381,19 +405,13 @@ export class XhmpDeviceClient {
         case 'status.read':
           result = this.bridge.getModuleStatus();
           break;
-        default:
-          this.sendError(id, -32601, `Method not found: ${msg.method}`);
-          return;
+        default: {
+          const err: any = new Error(`Method not found: ${method}`);
+          err.code = -32601;
+          throw err;
+        }
       }
-
-      if (id !== null) {
-        this.sendResult(id, result);
-      }
-    } catch (e: any) {
-      if (id !== null) {
-        this.sendError(id, -32603, e?.message || 'Internal device error');
-      }
-    }
+      return result;
   }
 
   private sendResult(id: string | number, result: unknown): void {
