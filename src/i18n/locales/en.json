@@ -323,5 +323,13 @@
   "notice.invalidPackageMsg": "Please enter a valid package name.",
   "notice.duplicatePackageMsg": "This package is already added.",
   "notice.emptyScriptNameMsg": "Script name cannot be empty.",
-  "notice.defaultScriptLockedMsg": "Default templates cannot be deleted."
+  "notice.defaultScriptLockedMsg": "Default templates cannot be deleted.",
+
+  "settings.daemonModeLabel": "Background Mode",
+  "settings.daemonModeAuto": "Auto (Shizuku/Sui)",
+  "settings.daemonModePrivileged": "Shizuku / Sui AIDL",
+  "settings.daemonModeForeground": "Foreground Service",
+  "settings.daemonBackendPrivileged": "AIDL Daemon",
+  "settings.daemonBackendForeground": "Foreground",
+  "settings.daemonModeHint": "Auto uses the privileged Shizuku/Sui/Nightzuku AIDL daemon (no notification, survives app close) when permitted, and falls back to Foreground Service otherwise."
 }

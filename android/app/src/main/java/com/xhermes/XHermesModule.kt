@@ -185,87 +185,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun getInstalledApps(promise: Promise) {
         try {
-            val pm = reactApplicationContext.packageManager
-            val apps = pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-            val appList = org.json.JSONArray()
-
-            for (app in apps) {
-                val isSystem = (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-                val label = pm.getApplicationLabel(app).toString()
-                val pkgName = app.packageName
-                val isReactNative = isReactNativeApp(app)
-
-                val item = org.json.JSONObject().apply {
-                    put("label", label)
-                    put("packageName", pkgName)
-                    put("isSystem", isSystem)
-                    put("isReactNative", isReactNative)
-                }
-                appList.put(item)
-            }
-            promise.resolve(appList.toString())
+            promise.resolve(com.xhermes.bridge.InstalledAppsHelper.listInstalledAppsJson(reactApplicationContext))
         } catch (e: Exception) {
             promise.reject("GET_APPS_ERROR", e.message, e)
         }
-    }
-
-    /**
-     * React Native detection compliant with LibChecker-Rules-Bundle (Absinthe/LibChecker-Rules-Bundle)
-     */
-    private fun isReactNativeApp(app: android.content.pm.ApplicationInfo): Boolean {
-        // 1. Check native library directory against LibChecker RN library rules
-        val nativeLibDir = app.nativeLibraryDir
-        if (nativeLibDir != null) {
-            val libDir = java.io.File(nativeLibDir)
-            if (libDir.exists() && libDir.isDirectory) {
-                val files = libDir.list()
-                if (files != null) {
-                    for (file in files) {
-                        val fn = file.lowercase()
-                        if (isLibCheckerRnNativeLib(fn)) {
-                            return true
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Check APK Zip entries against LibChecker RN asset rules (index.android.bundle, etc.)
-        val apkPath = app.sourceDir
-        if (apkPath != null) {
-            try {
-                java.util.zip.ZipFile(java.io.File(apkPath)).use { zip ->
-                    val entries = zip.entries()
-                    while (entries.hasMoreElements()) {
-                        val entryName = entries.nextElement().name.lowercase()
-                        // LibChecker Asset bundle rules
-                        if (entryName == "assets/index.android.bundle" ||
-                            entryName == "assets/index.bundle" ||
-                            entryName == "assets/index.mobile.bundle" ||
-                            entryName.contains("libreactnative") ||
-                            entryName.contains("libhermes")) {
-                            return true
-                        }
-                    }
-                }
-            } catch (_: Throwable) {}
-        }
-
-        return false
-    }
-
-    private fun isLibCheckerRnNativeLib(fileName: String): Boolean {
-        // Official LibChecker native library rule tokens for React Native framework
-        val rnTokens = arrayOf(
-            "libreactnative", "libreact_native", "libreactnativejni", "libreactnativeblob",
-            "libreactnativeorig", "libhermes", "libhermes-executor", "libhermes_executor",
-            "libjsc", "libjscexecutor", "libyoga", "libjsi", "libfabricjni",
-            "libturbomodulejsijni", "libreactnativeutils", "libreactnativejsi", "libfolly_json"
-        )
-        for (token in rnTokens) {
-            if (fileName.contains(token)) return true
-        }
-        return false
     }
 
     @ReactMethod
@@ -638,27 +561,86 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun startDaemonService(promise: Promise) {
-        try {
-            XHermesDaemonService.start(reactApplicationContext)
-            promise.resolve(true)
-        } catch (e: Exception) {
-            promise.reject("DAEMON_START_ERROR", e.message, e)
-        }
+        startDaemonServiceWithMode("auto", promise)
+    }
+
+    @ReactMethod
+    fun startDaemonServiceWithMode(mode: String?, promise: Promise) {
+        val normMode = (mode ?: "auto").trim().lowercase()
+        Thread {
+            try {
+                val usePrivileged = when (normMode) {
+                    "privileged" -> true
+                    "foreground" -> false
+                    else -> shizukuManager.isPermissionGranted()
+                }
+                if (usePrivileged) {
+                    val ok = shizukuManager.startPrivilegedDaemon()
+                    if (ok) {
+                        // Stop redundant Foreground Service notification when privileged AIDL daemon is active
+                        try { XHermesDaemonService.stop(reactApplicationContext) } catch (_: Throwable) {}
+                        promise.resolve(buildDaemonStatusJson().toString())
+                        return@Thread
+                    } else if (normMode == "privileged") {
+                        promise.reject("PRIVILEGED_DAEMON_FAILED", "Shizuku / Sui / Nightzuku AIDL daemon could not be started.")
+                        return@Thread
+                    }
+                }
+                shizukuManager.keepDaemonAliveOnDestroy = false
+                XHermesDaemonService.start(reactApplicationContext)
+                promise.resolve(buildDaemonStatusJson().toString())
+            } catch (e: Exception) {
+                promise.reject("DAEMON_START_ERROR", e.message, e)
+            }
+        }.start()
     }
 
     @ReactMethod
     fun stopDaemonService(promise: Promise) {
-        try {
-            XHermesDaemonService.stop(reactApplicationContext)
-            promise.resolve(true)
-        } catch (e: Exception) {
-            promise.reject("DAEMON_STOP_ERROR", e.message, e)
-        }
+        Thread {
+            try {
+                XHermesDaemonService.stop(reactApplicationContext)
+                shizukuManager.stopPrivilegedDaemon()
+                promise.resolve(true)
+            } catch (e: Exception) {
+                promise.reject("DAEMON_STOP_ERROR", e.message, e)
+            }
+        }.start()
     }
 
     @ReactMethod
     fun isDaemonRunning(promise: Promise) {
-        promise.resolve(XHermesDaemonService.isRunning)
+        promise.resolve(XHermesDaemonService.isRunning || shizukuManager.isServiceAlive())
+    }
+
+    @ReactMethod
+    fun getDaemonStatus(promise: Promise) {
+        try {
+            promise.resolve(buildDaemonStatusJson().toString())
+        } catch (e: Exception) {
+            promise.reject("DAEMON_STATUS_ERROR", e.message, e)
+        }
+    }
+
+    private fun buildDaemonStatusJson(): org.json.JSONObject {
+        val privAlive = shizukuManager.isServiceAlive()
+        val fgAlive = XHermesDaemonService.isRunning
+        val activeBackend = when {
+            privAlive && shizukuManager.keepDaemonAliveOnDestroy -> "privileged"
+            fgAlive -> "foreground"
+            privAlive -> "privileged"
+            else -> "stopped"
+        }
+        val shizukuStatus = shizukuManager.getStatusJson()
+        return org.json.JSONObject().apply {
+            put("running", privAlive || fgAlive)
+            put("activeBackend", activeBackend)
+            put("privilegedAlive", privAlive)
+            put("foregroundAlive", fgAlive)
+            put("uid", shizukuStatus.optInt("uid", -1))
+            put("isSui", shizukuStatus.optBoolean("isSui", false))
+            put("uptimeMs", shizukuStatus.optLong("daemonUptimeMs", 0L))
+        }
     }
 
     @ReactMethod
@@ -866,6 +848,18 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     arr.put(list[i])
                 }
             }
+            // If local UI buffer is empty, hydrate directly from persistent privileged AIDL daemon ring-buffer
+            if (arr.length() == 0 && shizukuManager.isServiceAlive()) {
+                val daemonJson = try {
+                    shizukuManager.ensureServiceBound(500L)?.getRecentLogsJson(safeLimit)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (!daemonJson.isNullOrBlank()) {
+                    promise.resolve(daemonJson)
+                    return
+                }
+            }
             promise.resolve(arr.toString())
         } catch (e: Exception) {
             promise.resolve("[]")
@@ -877,11 +871,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         synchronized(logBufferLock) {
             recentLogs.clear()
         }
+        try {
+            if (shizukuManager.isServiceAlive()) {
+                shizukuManager.ensureServiceBound(300L)?.clearRecentLogs()
+            }
+        } catch (_: Throwable) {}
         promise.resolve(true)
     }
 
     override fun invalidate() {
-        stopLogStreamInternal()
+        // Keep persistent privileged daemon logcat alive if daemon mode is enabled!
+        if (!shizukuManager.keepDaemonAliveOnDestroy) {
+            stopLogStreamInternal()
+        } else {
+            logStreamRunning.set(false)
+        }
         try {
             shizukuManager.destroy()
         } catch (_: Throwable) {}
@@ -904,53 +908,8 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         } catch (_: Throwable) {}
     }
 
-    private fun parseLogcatLine(line: String): org.json.JSONObject? {
-        val m = LOGCAT_LINE_REGEX.matchEntire(line)
-        val ts: String
-        val pid: Int
-        val lvlChar: String
-        val tag: String
-        val msg: String
-        if (m != null) {
-            ts = m.groupValues[1]
-            pid = m.groupValues[2].toIntOrNull() ?: 0
-            lvlChar = m.groupValues[4]
-            tag = m.groupValues[5].trim()
-            msg = m.groupValues[6]
-        } else {
-            ts = ""
-            pid = 0
-            lvlChar = "I"
-            tag = "XHermes"
-            msg = line
-        }
-
-        val level = when (lvlChar) {
-            "E", "F", "A" -> "error"
-            "W" -> "warn"
-            "D", "V" -> "debug"
-            else -> "info"
-        }
-        val tagLower = tag.lowercase()
-        val msgLower = msg.lowercase()
-        val category = when {
-            tagLower.contains("ffi") || msgLower.contains("[xhermesffi]") -> "ffi"
-            tagLower.contains("reactnativejs") -> "js"
-            msgLower.contains("frida") -> "frida"
-            tagLower.contains("xhermes") -> "xhermes"
-            else -> "system"
-        }
-
-        return org.json.JSONObject().apply {
-            put("timestamp", ts)
-            put("ts", System.currentTimeMillis())
-            put("pid", pid)
-            put("level", level)
-            put("tag", tag)
-            put("category", category)
-            put("message", msg)
-        }
-    }
+    private fun parseLogcatLine(line: String): org.json.JSONObject? =
+        com.xhermes.bridge.LogcatParser.parseLine(line)
 
     private fun emitLogEntry(entry: org.json.JSONObject) {
         try {
@@ -974,124 +933,15 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun downloadFridaGadget(version: String, abi: String, customUrl: String?, promise: Promise) {
         Thread {
             try {
-                val cleanVer = version.trim().removePrefix("v")
-                if (!cleanVer.matches(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+([a-zA-Z0-9._-]*)?$"))) {
-                    promise.reject("INVALID_VERSION", "Geçersiz Frida sürümü: $version")
-                    return@Thread
-                }
-                val normAbi = abi.trim().lowercase().ifEmpty { "arm64-v8a" }
-                val fridaArch = when (normAbi) {
-                    "arm64-v8a", "arm64" -> "android-arm64"
-                    "armeabi-v7a", "arm" -> "android-arm"
-                    "x86_64" -> "android-x86_64"
-                    "x86" -> "android-x86"
-                    else -> {
-                        promise.reject("UNSUPPORTED_ABI", "Desteklenmeyen ABI: $normAbi")
-                        return@Thread
-                    }
-                }
-
-                val targetUrl = customUrl?.trim().takeUnless { it.isNullOrEmpty() }
-                    ?: "https://github.com/frida/frida/releases/download/$cleanVer/frida-gadget-$cleanVer-$fridaArch.so.xz"
-
-                val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
-                if (!libsDir.exists()) libsDir.mkdirs()
-
-                val fileName = "frida-gadget-$cleanVer-$normAbi.so"
-                val outFile = java.io.File(libsDir, fileName)
-                val tmpFile = java.io.File(libsDir, "$fileName.tmp")
-
-                // Follow redirects manually (HTTP -> HTTPS or GitHub -> CDN)
-                var currentUrl = targetUrl
-                var conn: java.net.HttpURLConnection? = null
-                var redirects = 0
-                while (redirects < 8) {
-                    val c = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
-                        instanceFollowRedirects = false
-                        connectTimeout = 20000
-                        readTimeout = 60000
-                        setRequestProperty("User-Agent", "XHermes-Android")
-                        setRequestProperty("Accept", "application/octet-stream")
-                    }
-                    val code = c.responseCode
-                    if (code in 300..399) {
-                        val loc = c.getHeaderField("Location")
-                        c.disconnect()
-                        if (loc.isNullOrBlank()) throw Exception("Redirect konumu boş (HTTP $code)")
-                        currentUrl = java.net.URL(java.net.URL(currentUrl), loc).toString()
-                        redirects++
-                        continue
-                    }
-                    if (code != 200) {
-                        c.disconnect()
-                        throw Exception("Frida Gadget indirilemedi (HTTP $code): $targetUrl")
-                    }
-                    conn = c
-                    break
-                }
-                val activeConn = conn ?: throw Exception("Çok fazla yönlendirme (redirect)")
-
-                val digest = java.security.MessageDigest.getInstance("SHA-256")
-                var totalBytes = 0L
-                val magic = ByteArray(4)
-                var magicRead = 0
-
-                try {
-                    activeConn.inputStream.use { rawIn ->
-                        val decompressedIn: java.io.InputStream = if (targetUrl.endsWith(".xz", ignoreCase = true)) {
-                            org.tukaani.xz.XZInputStream(java.io.BufferedInputStream(rawIn, 32768))
-                        } else {
-                            java.io.BufferedInputStream(rawIn, 32768)
-                        }
-                        decompressedIn.use { xzIn ->
-                            tmpFile.outputStream().use { out ->
-                                val buf = ByteArray(32768)
-                                while (true) {
-                                    val n = xzIn.read(buf)
-                                    if (n <= 0) break
-                                    if (magicRead < 4) {
-                                        val take = minOf(4 - magicRead, n)
-                                        System.arraycopy(buf, 0, magic, magicRead, take)
-                                        magicRead += take
-                                    }
-                                    digest.update(buf, 0, n)
-                                    out.write(buf, 0, n)
-                                    totalBytes += n
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    activeConn.disconnect()
-                }
-
-                if (magicRead < 4 || magic[0] != 0x7F.toByte() || magic[1] != 'E'.code.toByte() ||
-                    magic[2] != 'L'.code.toByte() || magic[3] != 'F'.code.toByte()
-                ) {
-                    tmpFile.delete()
-                    throw Exception("İndirilen dosya geçerli bir ELF (.so) ikilisi değil.")
-                }
-
-                if (outFile.exists()) outFile.delete()
-                if (!tmpFile.renameTo(outFile)) {
-                    tmpFile.copyTo(outFile, overwrite = true)
-                    tmpFile.delete()
-                }
-                outFile.setReadable(true, true)
-
-                val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                val res = org.json.JSONObject().apply {
-                    put("name", "Frida Gadget v$cleanVer ($normAbi)")
-                    put("fileName", fileName)
-                    put("version", cleanVer)
-                    put("abi", normAbi)
-                    put("sizeBytes", totalBytes)
-                    put("sha256", sha256)
-                    put("path", outFile.absolutePath)
-                }
+                val res = com.xhermes.bridge.FridaGadgetDownloader.download(
+                    reactApplicationContext,
+                    version,
+                    abi,
+                    customUrl
+                )
                 promise.resolve(res.toString())
             } catch (e: Exception) {
-                promise.reject("FRIDA_DOWNLOAD_ERROR", e.message ?: "Frida Gadget indirilemedi", e)
+                promise.reject("FRIDA_DOWNLOAD_ERROR", e.message ?: "Failed to download Frida Gadget", e)
             }
         }.start()
     }

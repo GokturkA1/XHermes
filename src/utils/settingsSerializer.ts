@@ -13,6 +13,7 @@ export interface UiPreferencesPayload {
   navLayout: NavLayoutMode;
   language?: string;
   daemonEnabled?: boolean;
+  daemonMode?: 'auto' | 'privileged' | 'foreground';
 }
 
 export function reconstructLegacyConfigs(parsedConfigs: any[]): {

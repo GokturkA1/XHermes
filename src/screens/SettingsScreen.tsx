@@ -27,7 +27,10 @@ interface SettingsScreenProps {
   navLayout: NavLayoutMode;
   onChangeNavLayout: (layout: NavLayoutMode) => void;
   daemonRunning: boolean;
+  daemonMode: 'auto' | 'privileged' | 'foreground';
+  daemonBackend: 'privileged' | 'foreground' | 'stopped';
   onToggleDaemon: (enable: boolean) => void;
+  onChangeDaemonMode: (mode: 'auto' | 'privileged' | 'foreground') => void;
   onExportBackup: () => void;
   onImportBackup: () => void;
   appVersion: AppVersionInfo;
@@ -55,7 +58,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   navLayout,
   onChangeNavLayout,
   daemonRunning,
+  daemonMode,
+  daemonBackend,
   onToggleDaemon,
+  onChangeDaemonMode,
   onExportBackup,
   onImportBackup,
   appVersion,
@@ -235,7 +241,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <Text style={s.cardTitle}>{t('settings.daemonTitle')}</Text>
           <View style={[s.metaChip, { backgroundColor: daemonRunning ? C.successContainer : C.surfaceHigh }]}>
             <Text style={[s.metaChipText, { color: daemonRunning ? C.success : C.outline }]}>
-              {daemonRunning ? t('status.running') : t('status.stopped')}
+              {!daemonRunning
+                ? t('status.stopped')
+                : daemonBackend === 'privileged'
+                  ? t('settings.daemonBackendPrivileged')
+                  : t('settings.daemonBackendForeground')}
             </Text>
           </View>
         </View>
@@ -246,6 +256,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           value={daemonRunning}
           onToggle={onToggleDaemon}
         />
+        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.daemonModeLabel')}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+          <Pill
+            label={t('settings.daemonModeAuto')}
+            selected={daemonMode === 'auto'}
+            onPress={() => onChangeDaemonMode('auto')}
+          />
+          <Pill
+            label={t('settings.daemonModePrivileged')}
+            selected={daemonMode === 'privileged'}
+            onPress={() => onChangeDaemonMode('privileged')}
+          />
+          <Pill
+            label={t('settings.daemonModeForeground')}
+            selected={daemonMode === 'foreground'}
+            onPress={() => onChangeDaemonMode('foreground')}
+          />
+        </View>
+        <Text style={[s.hintText, { marginTop: 6 }]}>{t('settings.daemonModeHint')}</Text>
       </View>
 
       {/* Backup & Restore */}

@@ -13,8 +13,11 @@
     <queries>
         <!-- Allow target apps to resolve XHermes SettingsProvider -->
         <provider android:authorities="com.xhermes.provider" />
-        <!-- Allow Shizuku Manager visibility on Android 11+ -->
+        <!-- Allow Shizuku / Nightzuku / compatible managers visibility on Android 11+ -->
         <package android:name="moe.shizuku.privileged.api" />
+        <intent>
+            <action android:name="rikka.shizuku.intent.action.REQUEST_BINDER" />
+        </intent>
     </queries>
 
     <application

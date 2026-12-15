@@ -69,7 +69,10 @@ export default function App() {
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
   const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
+  const [daemonMode, setDaemonMode] = useState<'auto' | 'privileged' | 'foreground'>('auto');
+  const [daemonBackend, setDaemonBackend] = useState<'privileged' | 'foreground' | 'stopped'>('stopped');
   const daemonPrefRef = useRef<boolean>(true);
+  const daemonModeRef = useRef<'auto' | 'privileged' | 'foreground'>('auto');
   const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
   const returnBundleDetailRef = useRef<InstalledBundle | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
@@ -308,9 +311,15 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   const refreshDaemonStatus = useCallback(async () => {
     try {
-      if (XHermesModule?.isDaemonRunning) {
+      if (XHermesModule?.getDaemonStatus) {
+        const raw = await XHermesModule.getDaemonStatus();
+        const parsed = JSON.parse(raw);
+        setDaemonRunning(Boolean(parsed.running));
+        setDaemonBackend(parsed.activeBackend || (parsed.running ? 'foreground' : 'stopped'));
+      } else if (XHermesModule?.isDaemonRunning) {
         const running = await XHermesModule.isDaemonRunning();
         setDaemonRunning(Boolean(running));
+        setDaemonBackend(running ? 'foreground' : 'stopped');
       }
     } catch {}
   }, []);
@@ -327,21 +336,31 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     } catch {}
   }, []);
 
-  const handleToggleDaemon = async (enable: boolean, silent = false) => {
+  const handleToggleDaemon = async (enable: boolean, silent = false, modeOverride?: 'auto' | 'privileged' | 'foreground') => {
+    const mode = modeOverride || daemonModeRef.current;
     try {
       daemonPrefRef.current = enable;
       if (enable) {
-        if (Platform.OS === 'android' && Platform.Version >= 33) {
+        if (mode === 'foreground' && Platform.OS === 'android' && Platform.Version >= 33) {
           try {
             await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
           } catch {}
         }
-        await XHermesModule?.startDaemonService?.();
-        setDaemonRunning(true);
+        if (XHermesModule?.startDaemonServiceWithMode) {
+          const raw = await XHermesModule.startDaemonServiceWithMode(mode);
+          const parsed = JSON.parse(raw);
+          setDaemonRunning(Boolean(parsed.running));
+          setDaemonBackend(parsed.activeBackend || 'foreground');
+        } else {
+          await XHermesModule?.startDaemonService?.();
+          setDaemonRunning(true);
+          setDaemonBackend('foreground');
+        }
         if (!silent) showToast(t('toast.daemonStarted'));
       } else {
         await XHermesModule?.stopDaemonService?.();
         setDaemonRunning(false);
+        setDaemonBackend('stopped');
         if (!silent) showToast(t('toast.daemonStopped'));
       }
       if (!silent) {
@@ -351,6 +370,15 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       if (!silent) {
         showNotice(t('common.error'), e?.message || t('notice.daemonError'), 'danger');
       }
+    }
+  };
+
+  const handleChangeDaemonMode = async (nextMode: 'auto' | 'privileged' | 'foreground') => {
+    setDaemonMode(nextMode);
+    daemonModeRef.current = nextMode;
+    saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, bundlesRef.current);
+    if (daemonPrefRef.current) {
+      await handleToggleDaemon(true, false, nextMode);
     }
   };
 
@@ -374,9 +402,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   useEffect(() => {
     if (!XHermesModule) return;
-    refreshShizukuStatus();
-    refreshDaemonStatus();
-    hydrateRecentLogs();
+    // Register native event listeners FIRST before querying initial state to avoid 0ms startup race condition
     const emitter = new NativeEventEmitter(XHermesModule);
     const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
@@ -390,8 +416,23 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       try {
         const parsed = JSON.parse(raw);
         setShizukuStatus(parsed);
+        // Auto-upgrade to Privileged AIDL Daemon when permission becomes ready in 'auto' mode
+        if (parsed.granted && daemonPrefRef.current && daemonModeRef.current === 'auto') {
+          XHermesModule?.startDaemonServiceWithMode?.('auto')
+            .then((stRaw: string) => {
+              try {
+                const st = JSON.parse(stRaw);
+                setDaemonRunning(Boolean(st.running));
+                setDaemonBackend(st.activeBackend || 'privileged');
+              } catch {}
+            })
+            .catch(() => {});
+        }
       } catch {}
     });
+    refreshShizukuStatus();
+    refreshDaemonStatus();
+    hydrateRecentLogs();
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         refreshShizukuStatus();
@@ -770,6 +811,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     if (typeof extra.uiPrefs.daemonEnabled === 'boolean') {
                       daemonPrefRef.current = extra.uiPrefs.daemonEnabled;
                     }
+                    if (
+                      extra.uiPrefs.daemonMode === 'auto' ||
+                      extra.uiPrefs.daemonMode === 'privileged' ||
+                      extra.uiPrefs.daemonMode === 'foreground'
+                    ) {
+                      setDaemonMode(extra.uiPrefs.daemonMode);
+                      daemonModeRef.current = extra.uiPrefs.daemonMode;
+                    }
                   }
                 } else {
                   setRemoteSettings(prev => ({ ...prev, ...extra }));
@@ -862,6 +911,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             navLayout: navLayoutRef.current,
             language: languageModeRef.current,
             daemonEnabled: daemonPrefRef.current,
+            daemonMode: daemonModeRef.current,
           },
         });
         await XHermesModule.saveConfigs(JSON.stringify(payload));
@@ -1490,7 +1540,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               navLayout={navLayout}
               onChangeNavLayout={updateNavLayout}
               daemonRunning={daemonRunning}
+              daemonMode={daemonMode}
+              daemonBackend={daemonBackend}
               onToggleDaemon={handleToggleDaemon}
+              onChangeDaemonMode={handleChangeDaemonMode}
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
               appVersion={appVersion}

@@ -9,10 +9,12 @@ import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Manages Shizuku / Sui binder lifecycle, permission requests, and UserService binding.
+ * Manages Shizuku / Sui / Nightzuku binder lifecycle, instant startup detection,
+ * permission requests, and persistent AIDL UserService (`daemon = true`) binding.
  */
 class ShizukuManager(
     private val context: Context,
@@ -28,17 +30,22 @@ class ShizukuManager(
     private var userService: IXHermesShizukuService? = null
     @Volatile
     private var pendingBindLatch: CountDownLatch? = null
+    @Volatile
+    var keepDaemonAliveOnDestroy: Boolean = true
     private val bindLock = Any()
+    private val warmExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "XHermesShizukuWarm").apply { isDaemon = true }
+    }
 
     private val userServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(context.packageName, XHermesShizukuService::class.java.name)
         )
-            .daemon(false)
-            .processNameSuffix("shizuku_service")
+            .daemon(true)
+            .processNameSuffix("shizuku_daemon")
             .debuggable(BuildConfig.DEBUG)
             .version(BuildConfig.VERSION_CODE)
-            .tag("xhermes_shizuku_svc")
+            .tag("xhermes_shizuku_daemon")
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -61,6 +68,7 @@ class ShizukuManager(
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         binderAlive = true
         emitState()
+        prewarmIfGrantedAsync()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
@@ -69,9 +77,12 @@ class ShizukuManager(
         emitState()
     }
 
-    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == REQUEST_CODE_SHIZUKU) {
             emitState()
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                prewarmIfGrantedAsync()
+            }
         }
     }
 
@@ -85,7 +96,20 @@ class ShizukuManager(
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
+            if (binderAlive) {
+                prewarmIfGrantedAsync()
+            }
         } catch (_: Throwable) {}
+    }
+
+    private fun prewarmIfGrantedAsync() {
+        warmExecutor.execute {
+            try {
+                if (isPermissionGranted() && !isServiceAlive()) {
+                    ensureServiceBound(2500L)
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     fun isAvailable(): Boolean {
@@ -94,6 +118,16 @@ class ShizukuManager(
             binderAlive = alive
             alive
         } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isServiceAlive(): Boolean {
+        val svc = userService ?: return false
+        return try {
+            svc.asBinder().pingBinder() && svc.ping()
+        } catch (_: Throwable) {
+            userService = null
             false
         }
     }
@@ -118,6 +152,7 @@ class ShizukuManager(
                 false
             } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
                 emitState()
+                prewarmIfGrantedAsync()
                 true
             } else {
                 Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
@@ -139,10 +174,11 @@ class ShizukuManager(
         } else {
             false
         }
-        val serviceBound = try {
-            userService?.asBinder()?.pingBinder() == true
-        } catch (_: Throwable) {
-            false
+        val serviceBound = isServiceAlive()
+        val uptimeMs = if (serviceBound) {
+            try { userService?.uptimeMs ?: 0L } catch (_: Throwable) { 0L }
+        } else {
+            0L
         }
 
         val mode = when {
@@ -162,29 +198,18 @@ class ShizukuManager(
             put("uid", uid)
             put("isSui", isSui)
             put("serviceBound", serviceBound)
+            put("daemonUptimeMs", uptimeMs)
             put("mode", mode)
         }
     }
 
-    fun ensureServiceBound(timeoutMs: Long = 4000L): IXHermesShizukuService? {
+    fun ensureServiceBound(timeoutMs: Long = 3000L): IXHermesShizukuService? {
         if (!isPermissionGranted()) return null
-        val existing = userService
-        if (existing != null) {
-            try {
-                if (existing.asBinder().pingBinder()) return existing
-            } catch (_: Throwable) {}
-            userService = null
-        }
+        if (isServiceAlive()) return userService
 
         val latch: CountDownLatch
         synchronized(bindLock) {
-            val recheck = userService
-            if (recheck != null) {
-                try {
-                    if (recheck.asBinder().pingBinder()) return recheck
-                } catch (_: Throwable) {}
-                userService = null
-            }
+            if (isServiceAlive()) return userService
             latch = CountDownLatch(1)
             pendingBindLatch = latch
             try {
@@ -198,10 +223,22 @@ class ShizukuManager(
         try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {}
-        return userService
+        return if (isServiceAlive()) userService else null
     }
 
-    fun unbindService() {
+    fun startPrivilegedDaemon(): Boolean {
+        val svc = ensureServiceBound(3500L) ?: return false
+        keepDaemonAliveOnDestroy = true
+        emitState()
+        return try {
+            svc.ping()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun stopPrivilegedDaemon() {
+        keepDaemonAliveOnDestroy = false
         try {
             userService?.stopLogcat()
         } catch (_: Throwable) {}
@@ -210,16 +247,34 @@ class ShizukuManager(
                 Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
             }
         } catch (_: Throwable) {}
+        try {
+            userService?.destroy()
+        } catch (_: Throwable) {}
+        userService = null
+        emitState()
+    }
+
+    fun unbindService(remove: Boolean = false) {
+        if (remove) {
+            try { userService?.stopLogcat() } catch (_: Throwable) {}
+        }
+        try {
+            if (isAvailable()) {
+                Shizuku.unbindUserService(userServiceArgs, serviceConnection, remove)
+            }
+        } catch (_: Throwable) {}
         userService = null
     }
 
     fun destroy() {
-        unbindService()
+        // Detach without killing the persistent privileged daemon if keepDaemonAliveOnDestroy is true
+        unbindService(remove = !keepDaemonAliveOnDestroy)
         try {
             Shizuku.removeBinderReceivedListener(binderReceivedListener)
             Shizuku.removeBinderDeadListener(binderDeadListener)
             Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         } catch (_: Throwable) {}
+        warmExecutor.shutdownNow()
     }
 
     private fun emitState() {

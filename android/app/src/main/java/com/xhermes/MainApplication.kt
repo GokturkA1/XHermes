@@ -6,6 +6,7 @@ import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
+import rikka.sui.Sui
 
 class MainApplication : Application(), ReactApplication {
 
@@ -22,6 +23,10 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // Initialize Sui / Shizuku binder eagerly at process start (0ms delay before React Native boots)
+    try {
+      Sui.init(packageName)
+    } catch (_: Throwable) {}
     loadReactNative(this)
   }
 }

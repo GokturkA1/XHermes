@@ -323,5 +323,13 @@
   "notice.invalidPackageMsg": "Lütfen geçerli bir paket adı girin.",
   "notice.duplicatePackageMsg": "Bu paket zaten eklenmiş.",
   "notice.emptyScriptNameMsg": "Script adı boş olamaz.",
-  "notice.defaultScriptLockedMsg": "Varsayılan şablonlar silinemez."
+  "notice.defaultScriptLockedMsg": "Varsayılan şablonlar silinemez.",
+
+  "settings.daemonModeLabel": "Arkaplan Modu",
+  "settings.daemonModeAuto": "Otomatik (Shizuku/Sui)",
+  "settings.daemonModePrivileged": "Shizuku / Sui AIDL",
+  "settings.daemonModeForeground": "Ön Plan Servisi",
+  "settings.daemonBackendPrivileged": "AIDL Daemon",
+  "settings.daemonBackendForeground": "Ön Plan",
+  "settings.daemonModeHint": "Otomatik mod, Shizuku/Sui/Nightzuku izni varsa bildirimsiz ve uygulama kapansa bile yaşayan AIDL daemon'ı kullanır; yoksa Ön Plan Servisine geçer."
 }
