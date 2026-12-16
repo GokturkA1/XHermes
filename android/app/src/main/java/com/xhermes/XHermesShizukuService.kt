@@ -287,7 +287,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
         return try {
             val pb = ProcessBuilder(*cmd).redirectErrorStream(true)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                pb.redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
             }
             proc = pb.start()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
