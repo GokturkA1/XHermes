@@ -16,6 +16,12 @@ export interface UiPreferencesPayload {
   daemonMode?: 'auto' | 'privileged' | 'foreground';
 }
 
+function sanitizeCommentHeader(raw: string): string {
+  return String(raw || '')
+    .replace(/\*\//g, '* /')
+    .replace(/[\r\n]+/g, ' ');
+}
+
 export function reconstructLegacyConfigs(parsedConfigs: any[]): {
   scripts: SavedScript[];
   configs: PackageConfig[];
@@ -23,7 +29,7 @@ export function reconstructLegacyConfigs(parsedConfigs: any[]): {
   const scripts: SavedScript[] = [...DEFAULT_SCRIPTS];
   const configs: PackageConfig[] = [];
   parsedConfigs.forEach((c: any) => {
-    if (c.targetPackage === '__xhermes_metadata__') return;
+    if (!c || c.targetPackage === '__xhermes_metadata__') return;
     const preId = `script-pre-${c.id}`;
     const postId = `script-post-${c.id}`;
     scripts.push({ id: preId, name: `${c.targetPackage} Pre`, code: c.preScript || '', type: 'pre' });
@@ -61,14 +67,26 @@ export function buildNativeConfigsPayload(params: {
   const { configs, scripts, remote, libraries, bundles, uiPrefs } = params;
 
   const targetPackages = new Set<string>();
-  configs.forEach(c => targetPackages.add(c.targetPackage.trim().toLowerCase()));
-  bundles.filter(b => b.enabled).forEach(b => targetPackages.add(b.targetPackage.trim().toLowerCase()));
+  configs.forEach(c => {
+    if (typeof c?.targetPackage === 'string') {
+      const p = c.targetPackage.trim().toLowerCase();
+      if (p && p !== '__xhermes_metadata__') targetPackages.add(p);
+    }
+  });
+  bundles
+    .filter(b => b.enabled && typeof b?.targetPackage === 'string')
+    .forEach(b => {
+      const p = b.targetPackage.trim().toLowerCase();
+      if (p && p !== '__xhermes_metadata__') targetPackages.add(p);
+    });
 
   const resolvedConfigs: any[] = [];
   for (const pkgLower of targetPackages) {
-    const manual = configs.find(c => c.targetPackage.trim().toLowerCase() === pkgLower);
+    const manual = configs.find(
+      c => typeof c?.targetPackage === 'string' && c.targetPackage.trim().toLowerCase() === pkgLower,
+    );
     const matchingBundles = bundles.filter(
-      b => b.enabled && b.targetPackage.trim().toLowerCase() === pkgLower,
+      b => b.enabled && typeof b?.targetPackage === 'string' && b.targetPackage.trim().toLowerCase() === pkgLower,
     );
 
     const canonicalPkg = manual?.targetPackage || matchingBundles[0]?.targetPackage || pkgLower;
@@ -79,7 +97,8 @@ export function buildNativeConfigsPayload(params: {
     const preParts: string[] = [];
     for (const b of matchingBundles) {
       if (b.preScript && b.preScript.trim().length > 0) {
-        preParts.push(`/* [XHermes Bundle Pre: ${b.name} v${b.version}] */\n${b.preScript}`);
+        const hdr = sanitizeCommentHeader(`${b.name} v${b.version}`);
+        preParts.push(`/* [XHermes Bundle Pre: ${hdr}] */\n${b.preScript}`);
       }
     }
     if (manual && manual.enabled && manual.preScriptEnabled) {
@@ -95,7 +114,8 @@ export function buildNativeConfigsPayload(params: {
     }
     for (const b of matchingBundles) {
       if (b.postScript && b.postScript.trim().length > 0) {
-        postParts.push(`/* [XHermes Bundle Post: ${b.name} v${b.version}] */\n${b.postScript}`);
+        const hdr = sanitizeCommentHeader(`${b.name} v${b.version}`);
+        postParts.push(`/* [XHermes Bundle Post: ${hdr}] */\n${b.postScript}`);
       }
     }
 
@@ -128,8 +148,9 @@ export function buildNativeConfigsPayload(params: {
     const hollowProcess =
       (manualEnabled && Boolean(manual?.hollowProcess)) ||
       matchingBundles.some(b => Boolean(b.settings?.hollowProcess));
+    // Only use manual webViewUrl when manual injectWebView is actually enabled (never hijack an active bundle's URL)
     const webViewUrl =
-      (manualEnabled && manual?.webViewUrl?.trim()) ||
+      (manualEnabled && manual?.injectWebView && manual?.webViewUrl?.trim()) ||
       matchingBundles.find(b => b.settings?.webViewUrl?.trim())?.settings?.webViewUrl ||
       '';
 
@@ -143,16 +164,21 @@ export function buildNativeConfigsPayload(params: {
     // Resolve Frida Gadget Ready Mode config
     let resolvedFridaGadget: any = null;
     if (manualEnabled && manual?.fridaGadget?.enabled) {
-      const fg = manual.fridaGadget;
-      const fgLib =
-        libraries.find(l => l.id === fg.libraryId) ||
-        libraries.find(
-          l =>
-            l.name.toLowerCase().includes('frida') ||
-            l.fileName.toLowerCase().includes('frida') ||
-            l.name.toLowerCase().includes('gadget'),
-        );
+      const fg = manual.fridaGadget as any;
+      const explicitId = typeof fg.libraryId === 'string' ? fg.libraryId.trim() : '';
+      const fgLib = explicitId
+        ? libraries.find(l => l.enabled && l.id === explicitId)
+        : libraries.find(
+            l =>
+              l.enabled &&
+              (l.name.toLowerCase().includes('frida') ||
+                l.fileName.toLowerCase().includes('frida') ||
+                l.name.toLowerCase().includes('gadget')),
+          );
       if (fgLib) {
+        const rawPort = Number(fg.port);
+        const validPort = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 27042;
+        const addr = String(fg.address || fg.host || '127.0.0.1').trim() || '127.0.0.1';
         resolvedFridaGadget = {
           enabled: true,
           libraryId: fgLib.id,
@@ -161,8 +187,8 @@ export function buildNativeConfigsPayload(params: {
           abi: fgLib.abi || 'any',
           sourcePath: fgLib.sourcePath || '',
           mode: fg.mode || 'listen',
-          address: (fg.address || '127.0.0.1').trim() || '127.0.0.1',
-          port: Number(fg.port) > 0 && Number(fg.port) <= 65535 ? Number(fg.port) : 27042,
+          address: addr,
+          port: validPort,
           scriptCode: fg.scriptCode || '',
           loadStage: fg.loadStage || 'early',
         };

@@ -4,27 +4,40 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.Promise
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.File
 import java.util.ArrayDeque
+import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+    private val promiseLock = Any()
     private var pendingPickPromise: Promise? = null
     private var pendingPickCustomName: String = ""
     private var pendingBundlePromise: Promise? = null
     private var pendingBackupPickPromise: Promise? = null
     private var pendingQrPromise: Promise? = null
 
+    private val logStreamLock = Any()
     private val logStreamRunning = AtomicBoolean(false)
+    private val logStreamGen = AtomicInteger(0)
     private val logBufferLock = Any()
     private val recentLogs = ArrayDeque<org.json.JSONObject>(320)
+
+    private val daemonRemoteCallbackRegistered = AtomicBoolean(false)
+    private val ioExecutor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "XHermesModuleIO").apply { isDaemon = true }
+    }
 
     private val shizukuManager: ShizukuManager by lazy {
         ShizukuManager(reactApplicationContext) { statusJson ->
@@ -38,111 +51,171 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         private const val REQUEST_PICK_BACKUP = 9483
         private const val REQUEST_SCAN_QR = 9484
         private const val MAX_RECENT_LOGS = 300
+        private const val MAX_LIB_BYTES = 128 * 1024 * 1024
         private val PKG_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     }
 
-    init {
-        ensureDaemonRemoteCallbackRegistered()
-        reactContext.addActivityEventListener(object : BaseActivityEventListener() {
-            override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
-                if (requestCode == REQUEST_SCAN_QR) {
-                    val promise = pendingQrPromise ?: return
+    private val activityEventListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode == REQUEST_SCAN_QR) {
+                val promise = synchronized(promiseLock) {
+                    val p = pendingQrPromise
                     pendingQrPromise = null
-                    if (resultCode != Activity.RESULT_OK || data == null) {
-                        promise.reject("QR_CANCELLED", "QR tarama iptal edildi.")
-                        return
-                    }
-                    val contents = data.getStringExtra(com.google.zxing.client.android.Intents.Scan.RESULT)
-                    if (contents.isNullOrBlank()) {
-                        promise.reject("QR_EMPTY", "QR kod içeriği okunamadı.")
-                    } else {
-                        promise.resolve(contents)
-                    }
+                    p
+                } ?: return
+                if (resultCode != Activity.RESULT_OK || data == null) {
+                    promise.reject("QR_CANCELLED", "QR scan cancelled.")
                     return
                 }
+                val contents = data.getStringExtra(com.google.zxing.client.android.Intents.Scan.RESULT)
+                if (contents.isNullOrBlank()) {
+                    promise.reject("QR_EMPTY", "QR code content could not be read.")
+                } else {
+                    promise.resolve(contents)
+                }
+                return
+            }
 
-                if (requestCode == REQUEST_PICK_BACKUP) {
-                    val promise = pendingBackupPickPromise ?: return
+            if (requestCode == REQUEST_PICK_BACKUP) {
+                val promise = synchronized(promiseLock) {
+                    val p = pendingBackupPickPromise
                     pendingBackupPickPromise = null
-                    if (resultCode != Activity.RESULT_OK || data?.data == null) {
-                        promise.reject("PICK_CANCELLED", "Yedek seçimi iptal edildi.")
-                        return
-                    }
-                    try {
-                        val uri: Uri = data.data!!
-                        val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: throw Exception("Seçilen yedek dosyası okunamadı.")
-                        promise.resolve(String(bytes, Charsets.UTF_8))
-                    } catch (e: Exception) {
-                        promise.reject("BACKUP_PICK_ERROR", e.message, e)
-                    }
+                    p
+                } ?: return
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    promise.reject("PICK_CANCELLED", "Backup selection cancelled.")
                     return
                 }
+                val uri: Uri = data.data!!
+                runIo(promise, "BACKUP_PICK_ERROR") {
+                    val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw Exception("Failed to read selected backup file.")
+                    promise.resolve(String(bytes, Charsets.UTF_8))
+                }
+                return
+            }
 
-                if (requestCode == REQUEST_PICK_BUNDLE) {
-                    val promise = pendingBundlePromise ?: return
+            if (requestCode == REQUEST_PICK_BUNDLE) {
+                val promise = synchronized(promiseLock) {
+                    val p = pendingBundlePromise
                     pendingBundlePromise = null
-                    if (resultCode != Activity.RESULT_OK || data?.data == null) {
-                        promise.reject("PICK_CANCELLED", "Paket seçimi iptal edildi.")
-                        return
-                    }
+                    p
+                } ?: return
+                if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                    promise.reject("PICK_CANCELLED", "Bundle selection cancelled.")
+                    return
+                }
+                val uri: Uri = data.data!!
+                runIo(promise, "BUNDLE_INSTALL_ERROR") {
                     try {
-                        val uri: Uri = data.data!!
                         val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: throw BundleValidationException("Seçilen paket dosyası okunamadı.")
+                            ?: throw BundleValidationException("Failed to read selected bundle file.")
                         val installed = BundlePackageManager.installFromBytes(reactApplicationContext, bytes)
                         promise.resolve(installed.toString())
                     } catch (e: BundleValidationException) {
                         promise.reject("INVALID_BUNDLE", e.message, e)
-                    } catch (e: Exception) {
-                        promise.reject("BUNDLE_INSTALL_ERROR", e.message, e)
                     }
-                    return
                 }
+                return
+            }
 
-                if (requestCode != REQUEST_PICK_SO) return
-                val promise = pendingPickPromise ?: return
-                val customName = pendingPickCustomName
+            if (requestCode != REQUEST_PICK_SO) return
+            val (promise, customName) = synchronized(promiseLock) {
+                val p = pendingPickPromise
+                val name = pendingPickCustomName
                 pendingPickPromise = null
                 pendingPickCustomName = ""
+                Pair(p, name)
+            }
+            if (promise == null) return
 
-                if (resultCode != Activity.RESULT_OK || data?.data == null) {
-                    promise.reject("PICK_CANCELLED", "Dosya seçimi iptal edildi.")
-                    return
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                promise.reject("PICK_CANCELLED", "File selection cancelled.")
+                return
+            }
+
+            val uri: Uri = data.data!!
+            runIo(promise, "PICK_ERROR") {
+                val resolvedFileName = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.so"
+                val safeFileName = File(resolvedFileName).name.let {
+                    if (it.endsWith(".so", ignoreCase = true)) it else "$it.so"
+                }
+                if (safeFileName.isEmpty() || safeFileName == "." || safeFileName == ".." || safeFileName.contains("..")) {
+                    throw IllegalArgumentException("Invalid library filename: $resolvedFileName")
+                }
+                val libsDir = File(reactApplicationContext.filesDir, "xhermes_libs")
+                if (!libsDir.exists()) libsDir.mkdirs()
+
+                val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw Exception("Failed to read selected file.")
+                if (bytes.size > MAX_LIB_BYTES) {
+                    throw IllegalArgumentException("Library file exceeds maximum size (128 MB).")
+                }
+                if (!isElfHeader(bytes)) {
+                    throw IllegalArgumentException("Selected file is not a valid ELF (.so) binary.")
                 }
 
+                val outFile = File(libsDir, safeFileName)
+                writeBytesAtomically(outFile, bytes)
+
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                val sha256 = digest.joinToString("") { "%02x".format(it) }
+
+                val displayName = customName.trim().ifEmpty { safeFileName }
+                val res = org.json.JSONObject().apply {
+                    put("name", displayName)
+                    put("fileName", safeFileName)
+                    put("sizeBytes", bytes.size)
+                    put("sha256", sha256)
+                    put("path", outFile.absolutePath)
+                }
+                promise.resolve(res.toString())
+            }
+        }
+    }
+
+    init {
+        ensureDaemonRemoteCallbackRegistered()
+        reactContext.addActivityEventListener(activityEventListener)
+    }
+
+    private fun runIo(promise: Promise, errorCode: String, block: () -> Unit) {
+        try {
+            ioExecutor.execute {
                 try {
-                    val uri: Uri = data.data!!
-                    val resolvedFileName = queryDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.so"
-                    val safeFileName = java.io.File(resolvedFileName).name.let {
-                        if (it.endsWith(".so", ignoreCase = true)) it else "$it.so"
-                    }
-                    val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
-                    if (!libsDir.exists()) libsDir.mkdirs()
-
-                    val bytes = reactApplicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: throw Exception("Seçilen dosya okunamadı.")
-
-                    val outFile = java.io.File(libsDir, safeFileName)
-                    outFile.writeBytes(bytes)
-
-                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-                    val sha256 = digest.joinToString("") { "%02x".format(it) }
-
-                    val displayName = customName.trim().ifEmpty { safeFileName }
-                    val res = org.json.JSONObject().apply {
-                        put("name", displayName)
-                        put("fileName", safeFileName)
-                        put("sizeBytes", bytes.size)
-                        put("sha256", sha256)
-                        put("path", outFile.absolutePath)
-                    }
-                    promise.resolve(res.toString())
+                    block()
                 } catch (e: Exception) {
-                    promise.reject("PICK_ERROR", e.message, e)
+                    promise.reject(errorCode, e.message ?: errorCode, e)
+                } catch (t: Throwable) {
+                    promise.reject(errorCode, t.message ?: errorCode)
                 }
             }
-        })
+        } catch (t: Throwable) {
+            promise.reject(errorCode, t.message ?: "Executor unavailable")
+        }
+    }
+
+    private fun isElfHeader(bytes: ByteArray): Boolean =
+        bytes.size >= 4 &&
+            bytes[0] == 0x7F.toByte() &&
+            bytes[1] == 'E'.code.toByte() &&
+            bytes[2] == 'L'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
+
+    private fun writeBytesAtomically(outFile: File, bytes: ByteArray) {
+        val parent = outFile.parentFile ?: throw IllegalArgumentException("Invalid target directory")
+        if (!parent.exists()) parent.mkdirs()
+        val tmp = File.createTempFile("xh_lib_", ".tmp", parent)
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(outFile)) {
+                tmp.copyTo(outFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -163,8 +236,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun saveConfigs(configsJson: String, promise: Promise) {
         try {
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
-            prefs.edit().putString("configs_json", configsJson).commit()
+            synchronized(SettingsProvider.CONFIGS_LOCK) {
+                val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
+                prefs.edit().putString("configs_json", configsJson).commit()
+            }
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("SAVE_ERROR", e.message, e)
@@ -174,8 +249,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun getConfigs(promise: Promise) {
         try {
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
-            val configsJson = prefs.getString("configs_json", "[]") ?: "[]"
+            val configsJson = synchronized(SettingsProvider.CONFIGS_LOCK) {
+                val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
+                prefs.getString("configs_json", "[]") ?: "[]"
+            }
             promise.resolve(configsJson)
         } catch (e: Exception) {
             promise.reject("GET_ERROR", e.message, e)
@@ -184,37 +261,30 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun getInstalledApps(promise: Promise) {
-        Thread({
-            try {
-                promise.resolve(com.xhermes.bridge.InstalledAppsHelper.listInstalledAppsJson(reactApplicationContext))
-            } catch (e: Exception) {
-                promise.reject("GET_APPS_ERROR", e.message, e)
-            }
-        }, "XHermesInstalledApps").start()
+        runIo(promise, "GET_APPS_ERROR") {
+            promise.resolve(com.xhermes.bridge.InstalledAppsHelper.listInstalledAppsJson(reactApplicationContext))
+        }
     }
 
     @ReactMethod
     fun isModuleActive(promise: Promise) {
         try {
-            // 1. Primary: Vector / libxposed / Xposed self-scope hook verification
             if (ModuleStatus.isSelfHooked()) {
                 promise.resolve(true)
                 return
             }
-
-            // 2. Fallback: System level detection (LSPosed, Zygisk, LSPlant, LSPosed Manager)
             if (isLSPosedEnvironmentDetected()) {
                 promise.resolve(true)
                 return
             }
-
-            // 3. Fallback: Persistent activation flag from ContentProvider / LSPatch registration
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("module_active", false)) {
+            val hookedActive = synchronized(SettingsProvider.HOOKED_LOCK) {
+                reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+                    .getBoolean("module_active", false)
+            }
+            if (hookedActive) {
                 promise.resolve(true)
                 return
             }
-
             val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
             promise.resolve(lsPatchPrefs.getBoolean("module_active", false))
         } catch (e: Exception) {
@@ -240,9 +310,12 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 promise.resolve(result.toString())
                 return
             }
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+            val hookedActive = synchronized(SettingsProvider.HOOKED_LOCK) {
+                reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+                    .getBoolean("module_active", false)
+            }
             val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
-            if (prefs.getBoolean("module_active", false) || lsPatchPrefs.getBoolean("module_active", false)) {
+            if (hookedActive || lsPatchPrefs.getBoolean("module_active", false)) {
                 result.put("active", true)
                 result.put("method", "fallback-ipc")
                 result.put("frameworkInfo", "IPC / LSPatch (Fallback)")
@@ -303,18 +376,27 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun saveDynamicLibrary(fileName: String, base64Data: String, promise: Promise) {
-        try {
-            val safeName = java.io.File(fileName).name
-            if (safeName.isEmpty() || safeName.contains("..")) {
+        runIo(promise, "SAVE_LIB_ERROR") {
+            val safeName = File(fileName).name
+            if (safeName.isEmpty() || safeName == "." || safeName == ".." || safeName.contains("..")) {
                 promise.reject("INVALID_NAME", "Invalid library filename")
-                return
+                return@runIo
             }
-            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
+            val libsDir = File(reactApplicationContext.filesDir, "xhermes_libs")
             if (!libsDir.exists()) libsDir.mkdirs()
 
             val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
-            val outFile = java.io.File(libsDir, safeName)
-            outFile.writeBytes(bytes)
+            if (bytes.size > MAX_LIB_BYTES) {
+                promise.reject("INVALID_LIB", "Library binary exceeds maximum size (128 MB)")
+                return@runIo
+            }
+            if (!isElfHeader(bytes)) {
+                promise.reject("INVALID_LIB", "File is not a valid ELF (.so) binary")
+                return@runIo
+            }
+
+            val outFile = File(libsDir, safeName)
+            writeBytesAtomically(outFile, bytes)
 
             val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
             val sha256 = digest.joinToString("") { "%02x".format(it) }
@@ -326,15 +408,13 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 put("path", outFile.absolutePath)
             }
             promise.resolve(res.toString())
-        } catch (e: Exception) {
-            promise.reject("SAVE_LIB_ERROR", e.message, e)
         }
     }
 
     @ReactMethod
     fun setAppLanguage(language: String) {
         try {
-            val normalized = language.trim().lowercase()
+            val normalized = language.trim().lowercase(Locale.ROOT)
             val prefs = reactApplicationContext.getSharedPreferences(
                 "com.xhermes_preferences",
                 Context.MODE_PRIVATE
@@ -357,64 +437,65 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
             promise.reject("SHIZUKU_PERMISSION_REQUIRED", "Shizuku / Sui permission is required.")
             return
         }
-        Thread {
-            try {
-                val svc = shizukuManager.ensureServiceBound(4000L)
-                if (svc == null) {
-                    promise.reject("SHIZUKU_BIND_FAILED", "Failed to bind Shizuku / Sui service.")
-                    return@Thread
-                }
-                val stopped = try { svc.forceStopPackage(pkg) } catch (_: Throwable) { false }
-                val res = org.json.JSONObject().apply {
-                    put("ok", stopped)
-                    put("packageName", pkg)
-                }
-                promise.resolve(res.toString())
-            } catch (e: Exception) {
-                promise.reject("FORCE_STOP_ERROR", e.message, e)
+        runIo(promise, "FORCE_STOP_ERROR") {
+            val svc = shizukuManager.ensureServiceBound(4000L)
+            if (svc == null) {
+                promise.reject("SHIZUKU_BIND_FAILED", "Failed to bind Shizuku / Sui service.")
+                return@runIo
             }
-        }.start()
+            val stopped = try { svc.forceStopPackage(pkg) } catch (_: Throwable) { false }
+            val res = org.json.JSONObject().apply {
+                put("ok", stopped)
+                put("packageName", pkg)
+            }
+            promise.resolve(res.toString())
+        }
     }
 
     @ReactMethod
     fun pickAndImportDynamicLibrary(customName: String, promise: Promise) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Aktif pencere bulunamadı.")
+            promise.reject("NO_ACTIVITY", "Active screen unavailable.")
             return
         }
-        if (pendingPickPromise != null) {
-            promise.reject("PICK_IN_PROGRESS", "Zaten bir dosya seçimi açık.")
-            return
-        }
-        try {
+        synchronized(promiseLock) {
+            if (pendingPickPromise != null) {
+                promise.reject("PICK_IN_PROGRESS", "A file picker is already open.")
+                return
+            }
             pendingPickPromise = promise
             pendingPickCustomName = customName
+        }
+        try {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
             }
             activity.startActivityForResult(intent, REQUEST_PICK_SO)
         } catch (e: Exception) {
-            pendingPickPromise = null
-            pendingPickCustomName = ""
+            synchronized(promiseLock) {
+                pendingPickPromise = null
+                pendingPickCustomName = ""
+            }
             promise.reject("PICK_LAUNCH_ERROR", e.message, e)
         }
     }
 
     @ReactMethod
     fun listLibrarySymbols(fileName: String, promise: Promise) {
-        try {
+        runIo(promise, "SYMBOL_PARSE_ERROR") {
             val relPath = fileName.replace('\\', '/').trimStart('/')
-            if (relPath.isEmpty() || relPath.contains("..")) {
-                promise.reject("INVALID_PATH", "Geçersiz kütüphane yolu: $fileName")
-                return
+            val segments = relPath.split("/")
+            if (relPath.isEmpty() || segments.any { it.isEmpty() || it == "." || it == ".." }) {
+                promise.reject("INVALID_PATH", "Invalid library path: $fileName")
+                return@runIo
             }
-            val libsRoot = java.io.File(reactApplicationContext.filesDir, "xhermes_libs").canonicalFile
-            val libFile = java.io.File(libsRoot, relPath).canonicalFile
-            if (!libFile.path.startsWith(libsRoot.path + java.io.File.separator) || !libFile.exists()) {
-                promise.reject("NOT_FOUND", "Kütüphane dosyası bulunamadı: $relPath")
-                return
+            val libsRoot = File(reactApplicationContext.filesDir, "xhermes_libs").canonicalFile
+            val libFile = File(libsRoot, relPath).canonicalFile
+            if (!libFile.path.startsWith(libsRoot.path + File.separator) || !libFile.exists() || !libFile.isFile) {
+                promise.reject("NOT_FOUND", "Library file not found: $relPath")
+                return@runIo
             }
             val parsed = ElfSymbolParser.parseExportedSymbols(libFile)
             val res = org.json.JSONObject().apply {
@@ -424,8 +505,6 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 put("total", parsed.functions.size + parsed.objects.size + parsed.other.size)
             }
             promise.resolve(res.toString())
-        } catch (e: Exception) {
-            promise.reject("SYMBOL_PARSE_ERROR", e.message, e)
         }
     }
 
@@ -433,36 +512,38 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun pickAndInstallBundle(promise: Promise) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Aktif pencere bulunamadı.")
+            promise.reject("NO_ACTIVITY", "Active screen unavailable.")
             return
         }
-        if (pendingBundlePromise != null) {
-            promise.reject("PICK_IN_PROGRESS", "Zaten bir paket seçimi açık.")
-            return
+        synchronized(promiseLock) {
+            if (pendingBundlePromise != null) {
+                promise.reject("PICK_IN_PROGRESS", "A bundle picker is already open.")
+                return
+            }
+            pendingBundlePromise = promise
         }
         try {
-            pendingBundlePromise = promise
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
             }
             activity.startActivityForResult(intent, REQUEST_PICK_BUNDLE)
         } catch (e: Exception) {
-            pendingBundlePromise = null
+            synchronized(promiseLock) { pendingBundlePromise = null }
             promise.reject("PICK_LAUNCH_ERROR", e.message, e)
         }
     }
 
     @ReactMethod
     fun installBundleFromBase64(base64Data: String, promise: Promise) {
-        try {
-            val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
-            val installed = BundlePackageManager.installFromBytes(reactApplicationContext, bytes)
-            promise.resolve(installed.toString())
-        } catch (e: BundleValidationException) {
-            promise.reject("INVALID_BUNDLE", e.message, e)
-        } catch (e: Exception) {
-            promise.reject("BUNDLE_INSTALL_ERROR", e.message, e)
+        runIo(promise, "BUNDLE_INSTALL_ERROR") {
+            try {
+                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                val installed = BundlePackageManager.installFromBytes(reactApplicationContext, bytes)
+                promise.resolve(installed.toString())
+            } catch (e: BundleValidationException) {
+                promise.reject("INVALID_BUNDLE", e.message, e)
+            }
         }
     }
 
@@ -479,10 +560,17 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun deleteDynamicLibraryFile(fileName: String, promise: Promise) {
         try {
-            val safeName = java.io.File(fileName).name
-            val libsDir = java.io.File(reactApplicationContext.filesDir, "xhermes_libs")
-            val target = java.io.File(libsDir, safeName)
-            if (target.exists()) target.delete()
+            val relPath = fileName.replace('\\', '/').trimStart('/')
+            val segments = relPath.split("/")
+            if (relPath.isEmpty() || segments.any { it.isEmpty() || it == "." || it == ".." }) {
+                promise.resolve(false)
+                return
+            }
+            val libsRoot = File(reactApplicationContext.filesDir, "xhermes_libs").canonicalFile
+            val target = File(libsRoot, relPath).canonicalFile
+            if (target.path.startsWith(libsRoot.path + File.separator) && target.exists() && target.isFile) {
+                target.delete()
+            }
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("DELETE_LIB_ERROR", e.message, e)
@@ -492,15 +580,16 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun getHookedPackages(promise: Promise) {
         try {
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-            val packagesSet = prefs.getStringSet("hooked_packages", emptySet()) ?: emptySet()
-            val now = System.currentTimeMillis()
             val result = org.json.JSONArray()
-            for (pkg in packagesSet) {
-                val ts = prefs.getLong("ts_$pkg", 0L)
-                // Only return packages active in the last 24 hours
-                if (now - ts < 24 * 60 * 60 * 1000L) {
-                    result.put(pkg)
+            synchronized(SettingsProvider.HOOKED_LOCK) {
+                val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+                val packagesSet = prefs.getStringSet("hooked_packages", emptySet())?.toSet() ?: emptySet()
+                val now = System.currentTimeMillis()
+                for (pkg in packagesSet) {
+                    val ts = prefs.getLong("ts_$pkg", 0L)
+                    if (ts > 0L && now - ts < 24 * 60 * 60 * 1000L) {
+                        result.put(pkg)
+                    }
                 }
             }
             promise.resolve(result.toString())
@@ -512,20 +601,21 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun clearHookedStatus(promise: Promise) {
         try {
-            val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-            val wasActive = prefs.getBoolean("module_active", false)
-            val isEnvActive = isLSPosedEnvironmentDetected() || wasActive
+            synchronized(SettingsProvider.HOOKED_LOCK) {
+                val prefs = reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+                val wasActive = prefs.getBoolean("module_active", false)
+                val isEnvActive = isLSPosedEnvironmentDetected() || wasActive
 
-            // Remove hooked_packages set and individual timestamps, but preserve module_active state
-            val editor = prefs.edit()
-            editor.remove("hooked_packages")
-            for (key in prefs.all.keys) {
-                if (key.startsWith("ts_")) {
-                    editor.remove(key)
+                val editor = prefs.edit()
+                editor.remove("hooked_packages")
+                for (key in prefs.all.keys) {
+                    if (key.startsWith("ts_")) {
+                        editor.remove(key)
+                    }
                 }
+                editor.putBoolean("module_active", isEnvActive)
+                editor.commit()
             }
-            editor.putBoolean("module_active", isEnvActive)
-            editor.commit()
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("CLEAR_ERROR", e.message, e)
@@ -534,7 +624,6 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     private fun isLSPosedEnvironmentDetected(): Boolean {
         try {
-            // 1. Check common system properties set by LSPosed / Magisk / Zygisk / EdXposed
             val keys = arrayOf(
                 "ro.lsposed.version", "persist.sys.lsposed.version", "lsp.version",
                 "ro.zygisk.version", "persist.sys.zygisk.version",
@@ -544,22 +633,20 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 if (!getSystemProperty(k).isNullOrEmpty()) return true
             }
 
-            // 2. Check /proc/self/maps for loaded hook framework libraries
-            val mapsFile = java.io.File("/proc/self/maps")
-            if (mapsFile.exists()) {
-                val lines = mapsFile.readLines()
-                for (line in lines) {
-                    val l = line.lowercase()
-                    if (l.contains("liblsplant") || l.contains("liblspd") ||
-                        l.contains("libzygisk") || l.contains("libriru") ||
-                        l.contains("lsposed") || l.contains("edxposed") ||
-                        l.contains("sandhook") || l.contains("pine")) {
-                        return true
+            val mapsFile = File("/proc/self/maps")
+            if (mapsFile.exists() && mapsFile.canRead()) {
+                val found = mapsFile.useLines { seq ->
+                    seq.any { line ->
+                        val l = line.lowercase(Locale.ROOT)
+                        l.contains("liblsplant") || l.contains("liblspd") ||
+                            l.contains("libzygisk") || l.contains("libriru") ||
+                            l.contains("lsposed") || l.contains("edxposed") ||
+                            l.contains("sandhook") || l.contains("libpine.so")
                     }
                 }
+                if (found) return true
             }
 
-            // 3. Check LSPosed manager app presence
             val pm = reactApplicationContext.packageManager
             val lspPkgs = arrayOf("org.lsposed.manager", "org.meowcat.edxposed.manager", "de.robv.android.xposed.installer")
             for (p in lspPkgs) {
@@ -589,60 +676,49 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun startDaemonServiceWithMode(mode: String?, promise: Promise) {
-        val normMode = (mode ?: "auto").trim().lowercase()
+        val normMode = (mode ?: "auto").trim().lowercase(Locale.ROOT)
         ensureDaemonRemoteCallbackRegistered()
-        Thread {
-            try {
-                val usePrivileged = when (normMode) {
-                    "privileged" -> true
-                    "foreground" -> false
-                    else -> shizukuManager.isPermissionGranted()
-                }
-                if (usePrivileged) {
-                    val ok = shizukuManager.startPrivilegedDaemon()
-                    if (ok) {
-                        // Stop redundant Foreground Service notification when privileged AIDL daemon is active
-                        try { XHermesDaemonService.stop(reactApplicationContext) } catch (_: Throwable) {}
-                        promise.resolve(buildDaemonStatusJson().toString())
-                        return@Thread
-                    } else if (normMode == "privileged") {
-                        promise.reject("PRIVILEGED_DAEMON_FAILED", "Shizuku / Sui / Nightzuku AIDL daemon could not be started.")
-                        return@Thread
-                    }
-                }
-                shizukuManager.keepDaemonAliveOnDestroy = false
-                XHermesDaemonService.start(reactApplicationContext)
-                promise.resolve(buildDaemonStatusJson().toString())
-            } catch (e: Exception) {
-                promise.reject("DAEMON_START_ERROR", e.message, e)
+        runIo(promise, "DAEMON_START_ERROR") {
+            val usePrivileged = when (normMode) {
+                "privileged" -> true
+                "foreground" -> false
+                else -> shizukuManager.isPermissionGranted()
             }
-        }.start()
+            if (usePrivileged) {
+                val ok = shizukuManager.startPrivilegedDaemon()
+                if (ok) {
+                    try { XHermesDaemonService.stop(reactApplicationContext) } catch (_: Throwable) {}
+                    promise.resolve(buildDaemonStatusJson().toString())
+                    return@runIo
+                } else if (normMode == "privileged") {
+                    promise.reject("PRIVILEGED_DAEMON_FAILED", "Shizuku / Sui / Nightzuku AIDL daemon could not be started.")
+                    return@runIo
+                }
+            }
+            shizukuManager.keepDaemonAliveOnDestroy = false
+            XHermesDaemonService.start(reactApplicationContext)
+            promise.resolve(buildDaemonStatusJson().toString())
+        }
     }
 
     @ReactMethod
     fun stopDaemonService(promise: Promise) {
-        Thread {
-            try {
-                XHermesDaemonService.stop(reactApplicationContext)
-                shizukuManager.stopPrivilegedDaemon()
-                promise.resolve(true)
-            } catch (e: Exception) {
-                promise.reject("DAEMON_STOP_ERROR", e.message, e)
-            }
-        }.start()
+        runIo(promise, "DAEMON_STOP_ERROR") {
+            XHermesDaemonService.stop(reactApplicationContext)
+            shizukuManager.stopPrivilegedDaemon()
+            promise.resolve(true)
+        }
     }
 
     @ReactMethod
     fun isDaemonRunning(promise: Promise) {
-        promise.resolve(XHermesDaemonService.isRunning || shizukuManager.isServiceAlive())
+        promise.resolve(XHermesDaemonService.isRunning || XHermesDaemonService.isStarting || shizukuManager.isServiceAlive())
     }
 
     @ReactMethod
     fun getDaemonStatus(promise: Promise) {
-        try {
+        runIo(promise, "DAEMON_STATUS_ERROR") {
             promise.resolve(buildDaemonStatusJson().toString())
-        } catch (e: Exception) {
-            promise.reject("DAEMON_STATUS_ERROR", e.message, e)
         }
     }
 
@@ -698,12 +774,8 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
-    @Volatile
-    private var daemonRemoteCallbackRegistered = false
-
     private fun ensureDaemonRemoteCallbackRegistered() {
-        if (daemonRemoteCallbackRegistered) return
-        daemonRemoteCallbackRegistered = true
+        if (!daemonRemoteCallbackRegistered.compareAndSet(false, true)) return
         shizukuManager.setRemoteCallback(object : IShizukuRemoteCallback.Stub() {
             override fun onConnectionStateChanged(state: String?, errorMessage: String?) {
                 try {
@@ -722,14 +794,22 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 emitDaemonRpcToJs(reqId ?: return, method ?: return, paramsJson ?: "{}")
             }
 
-            override fun onRpcRequestFd(reqId: String?, method: String?, paramsFd: android.os.ParcelFileDescriptor?) {
-                if (reqId == null || method == null || paramsFd == null) return
+            override fun onRpcRequestFd(reqId: String?, method: String?, paramsFd: ParcelFileDescriptor?) {
+                if (reqId == null || method == null) {
+                    try { paramsFd?.close() } catch (_: Throwable) {}
+                    return
+                }
+                if (paramsFd == null) {
+                    shizukuManager.sendDaemonRpcResponse(reqId, null, -32602, "Missing params file descriptor")
+                    return
+                }
                 try {
-                    android.os.ParcelFileDescriptor.AutoCloseInputStream(paramsFd).use { input ->
+                    ParcelFileDescriptor.AutoCloseInputStream(paramsFd).use { input ->
                         val paramsJson = input.bufferedReader(Charsets.UTF_8).readText()
                         emitDaemonRpcToJs(reqId, method, paramsJson)
                     }
                 } catch (e: Throwable) {
+                    try { paramsFd.close() } catch (_: Throwable) {}
                     shizukuManager.sendDaemonRpcResponse(reqId, null, -32603, e.message ?: "Failed to read FD params")
                 }
             }
@@ -757,7 +837,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     private fun buildDaemonStatusJson(): org.json.JSONObject {
         val privAlive = shizukuManager.isServiceAlive()
-        val fgAlive = XHermesDaemonService.isRunning
+        val fgAlive = XHermesDaemonService.isRunning || XHermesDaemonService.isStarting
         val activeBackend = when {
             privAlive && shizukuManager.keepDaemonAliveOnDestroy -> "privileged"
             fgAlive -> "foreground"
@@ -778,10 +858,8 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun getShizukuStatus(promise: Promise) {
-        try {
+        runIo(promise, "SHIZUKU_STATUS_ERROR") {
             promise.resolve(shizukuManager.getStatusJson().toString())
-        } catch (e: Exception) {
-            promise.reject("SHIZUKU_STATUS_ERROR", e.message, e)
         }
     }
 
@@ -789,7 +867,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun requestShizukuPermission(promise: Promise) {
         try {
             if (!shizukuManager.isAvailable()) {
-                promise.reject("SHIZUKU_UNAVAILABLE", "Shizuku veya Sui servisi çalışmıyor.")
+                promise.reject("SHIZUKU_UNAVAILABLE", "Shizuku or Sui service is not running.")
                 return
             }
             val requested = shizukuManager.requestPermission()
@@ -803,89 +881,89 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun restartPackage(packageName: String, promise: Promise) {
         val pkg = packageName.trim()
         if (pkg.isEmpty() || !PKG_REGEX.matches(pkg)) {
-            promise.reject("INVALID_PACKAGE", "Geçersiz paket adı: $pkg")
+            promise.reject("INVALID_PACKAGE", "Invalid package name: $pkg")
             return
         }
         if (!shizukuManager.isPermissionGranted()) {
             promise.reject(
                 "SHIZUKU_PERMISSION_REQUIRED",
-                "Hedef uygulamayı yeniden başlatmak için Shizuku / Sui izni gerekli."
+                "Shizuku / Sui permission is required to restart target apps."
             )
             return
         }
 
-        Thread {
-            try {
-                val svc = shizukuManager.ensureServiceBound(4000L)
-                if (svc == null) {
-                    promise.reject("SHIZUKU_BIND_FAILED", "Shizuku / Sui servisine bağlanılamadı.")
-                    return@Thread
-                }
+        runIo(promise, "RESTART_ERROR") {
+            val svc = shizukuManager.ensureServiceBound(4000L)
+            if (svc == null) {
+                promise.reject("SHIZUKU_BIND_FAILED", "Failed to bind Shizuku / Sui service.")
+                return@runIo
+            }
 
-                val stopped = try {
-                    svc.forceStopPackage(pkg)
+            val stopped = try {
+                svc.forceStopPackage(pkg)
+            } catch (_: Throwable) {
+                false
+            }
+
+            try {
+                Thread.sleep(300)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+
+            var launched = false
+            try {
+                val launchIntent = reactApplicationContext.packageManager.getLaunchIntentForPackage(pkg)
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    reactApplicationContext.startActivity(launchIntent)
+                    launched = true
+                }
+            } catch (_: Throwable) {}
+
+            if (!launched) {
+                launched = try {
+                    svc.launchPackage(pkg)
                 } catch (_: Throwable) {
                     false
                 }
-
-                try {
-                    Thread.sleep(300)
-                } catch (_: InterruptedException) {}
-
-                var launched = false
-                try {
-                    val launchIntent = reactApplicationContext.packageManager.getLaunchIntentForPackage(pkg)
-                    if (launchIntent != null) {
-                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        reactApplicationContext.startActivity(launchIntent)
-                        launched = true
-                    }
-                } catch (_: Throwable) {}
-
-                if (!launched) {
-                    launched = try {
-                        svc.launchPackage(pkg)
-                    } catch (_: Throwable) {
-                        false
-                    }
-                }
-
-                val svcUid = try { svc.uid } catch (_: Throwable) { -1 }
-                val res = org.json.JSONObject().apply {
-                    put("ok", stopped || launched)
-                    put("packageName", pkg)
-                    put("viaShizuku", true)
-                    put("usedRoot", svcUid == 0)
-                    put("uid", svcUid)
-                    put("launched", launched)
-                }
-                promise.resolve(res.toString())
-            } catch (e: Exception) {
-                promise.reject("RESTART_ERROR", e.message, e)
             }
-        }.start()
+
+            val svcUid = try { svc.uid } catch (_: Throwable) { -1 }
+            val res = org.json.JSONObject().apply {
+                put("ok", stopped || launched)
+                put("packageName", pkg)
+                put("viaShizuku", true)
+                put("usedRoot", svcUid == 0)
+                put("uid", svcUid)
+                put("launched", launched)
+            }
+            promise.resolve(res.toString())
+        }
     }
 
     @ReactMethod
     fun pickBackupJson(promise: Promise) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Aktif ekran bulunamadı.")
+            promise.reject("NO_ACTIVITY", "Active screen unavailable.")
             return
         }
-        if (pendingBackupPickPromise != null) {
-            pendingBackupPickPromise?.reject("PICK_REPLACED", "Yeni dosya seçimi başlatıldı.")
-            pendingBackupPickPromise = null
+        synchronized(promiseLock) {
+            if (pendingBackupPickPromise != null) {
+                promise.reject("PICK_IN_PROGRESS", "A backup picker is already open.")
+                return
+            }
+            pendingBackupPickPromise = promise
         }
         try {
-            pendingBackupPickPromise = promise
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
             }
             activity.startActivityForResult(intent, REQUEST_PICK_BACKUP)
         } catch (e: Exception) {
-            pendingBackupPickPromise = null
+            synchronized(promiseLock) { pendingBackupPickPromise = null }
             promise.reject("PICK_LAUNCH_ERROR", e.message, e)
         }
     }
@@ -895,72 +973,89 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         if (!shizukuManager.isPermissionGranted()) {
             promise.reject(
                 "SHIZUKU_PERMISSION_REQUIRED",
-                "Canlı log akışı için Shizuku / Sui izni gerekli."
+                "Shizuku / Sui permission is required for live log streaming."
             )
             return
         }
-        if (logStreamRunning.get()) {
-            promise.resolve(true)
-            return
+
+        val myGen: Int
+        synchronized(logStreamLock) {
+            if (logStreamRunning.get()) {
+                promise.resolve(true)
+                return
+            }
+            logStreamRunning.set(true)
+            myGen = logStreamGen.incrementAndGet()
         }
 
-        val filterLower = (packageFilter ?: "").trim().lowercase()
-        Thread {
-            try {
-                val svc = shizukuManager.ensureServiceBound(4000L)
-                if (svc == null) {
-                    promise.reject("SHIZUKU_BIND_FAILED", "Shizuku / Sui servisine bağlanılamadı.")
-                    return@Thread
+        val filterLower = (packageFilter ?: "").trim().lowercase(Locale.ROOT)
+        runIo(promise, "LOG_START_ERROR") {
+            val svc = shizukuManager.ensureServiceBound(4000L)
+            if (svc == null) {
+                synchronized(logStreamLock) {
+                    if (logStreamGen.get() == myGen) logStreamRunning.set(false)
                 }
+                promise.reject("SHIZUKU_BIND_FAILED", "Failed to bind Shizuku / Sui service.")
+                return@runIo
+            }
 
-                val callback = object : IShizukuLogCallback.Stub() {
-                    override fun onLogLine(line: String?) {
-                        if (!logStreamRunning.get() || line.isNullOrBlank() || line.startsWith("---------")) {
-                            return
-                        }
-                        val entry = parseLogcatLine(line) ?: return
-                        if (filterLower.isNotEmpty()) {
-                            val combined = "${entry.optString("tag")} ${entry.optString("message")}".lowercase()
-                            if (!combined.contains(filterLower)) return
-                        }
-                        synchronized(logBufferLock) {
-                            if (recentLogs.size >= MAX_RECENT_LOGS) {
-                                recentLogs.removeFirst()
-                            }
-                            recentLogs.addLast(entry)
-                        }
-                        emitLogEntry(entry)
+            if (logStreamGen.get() != myGen || !logStreamRunning.get()) {
+                promise.resolve(false)
+                return@runIo
+            }
+
+            val callback = object : IShizukuLogCallback.Stub() {
+                override fun onLogLine(line: String?) {
+                    if (!logStreamRunning.get() || logStreamGen.get() != myGen ||
+                        line.isNullOrBlank() || line.startsWith("---------")
+                    ) {
+                        return
                     }
-                }
-
-                logStreamRunning.set(true)
-                val started = svc.startLogcat(callback)
-                if (!started) {
-                    logStreamRunning.set(false)
-                    promise.reject("LOG_START_ERROR", "Shizuku logcat başlatılamadı.")
-                } else {
-                    val uid = try { svc.uid } catch (_: Throwable) { -1 }
-                    val initEntry = org.json.JSONObject().apply {
-                        put("timestamp", java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date()))
-                        put("ts", System.currentTimeMillis())
-                        put("pid", android.os.Process.myPid())
-                        put("level", "info")
-                        put("tag", "XHermes")
-                        put("category", "xhermes")
-                        put("message", "Canlı logcat akışı başlatıldı (Shizuku/Sui UID=$uid)")
+                    val entry = parseLogcatLine(line) ?: return
+                    if (filterLower.isNotEmpty()) {
+                        val combined = "${entry.optString("tag")} ${entry.optString("message")}".lowercase(Locale.ROOT)
+                        if (!combined.contains(filterLower)) return
                     }
                     synchronized(logBufferLock) {
-                        if (recentLogs.size >= MAX_RECENT_LOGS) recentLogs.removeFirst()
-                        recentLogs.addLast(initEntry)
+                        if (recentLogs.size >= MAX_RECENT_LOGS) {
+                            recentLogs.removeFirst()
+                        }
+                        recentLogs.addLast(entry)
                     }
-                    emitLogEntry(initEntry)
-                    promise.resolve(true)
+                    emitLogEntry(entry)
                 }
-            } catch (e: Exception) {
-                logStreamRunning.set(false)
-                promise.reject("LOG_START_ERROR", e.message, e)
             }
-        }.start()
+
+            val started = svc.startLogcat(callback)
+            if (!started || logStreamGen.get() != myGen) {
+                synchronized(logStreamLock) {
+                    if (logStreamGen.get() == myGen) logStreamRunning.set(false)
+                }
+                if (!started) {
+                    promise.reject("LOG_START_ERROR", "Failed to start Shizuku logcat.")
+                } else {
+                    promise.resolve(false)
+                }
+                return@runIo
+            }
+
+            val uid = try { svc.uid } catch (_: Throwable) { -1 }
+            val initEntry = org.json.JSONObject().apply {
+                put("timestamp", java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(java.util.Date()))
+                put("ts", System.currentTimeMillis())
+                put("pid", android.os.Process.myPid())
+                put("level", "info")
+                put("tag", "XHermes")
+                put("category", "xhermes")
+                put("message", "Live logcat stream started (Shizuku/Sui UID=$uid)")
+            }
+            synchronized(logBufferLock) {
+                if (recentLogs.size >= MAX_RECENT_LOGS) recentLogs.removeFirst()
+                recentLogs.addLast(initEntry)
+            }
+            emitLogEntry(initEntry)
+            promise.resolve(true)
+        }
     }
 
     @ReactMethod
@@ -971,7 +1066,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun getRecentLogs(limit: Int, promise: Promise) {
-        try {
+        runIo(promise, "LOGS_ERROR") {
             val safeLimit = if (limit <= 0) 100 else limit.coerceAtMost(MAX_RECENT_LOGS)
             val arr = org.json.JSONArray()
             synchronized(logBufferLock) {
@@ -981,7 +1076,6 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                     arr.put(list[i])
                 }
             }
-            // If local UI buffer is empty, hydrate directly from persistent privileged AIDL daemon ring-buffer
             if (arr.length() == 0 && shizukuManager.isServiceAlive()) {
                 val daemonJson = try {
                     shizukuManager.ensureServiceBound(500L)?.getRecentLogsJson(safeLimit)
@@ -990,12 +1084,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 }
                 if (!daemonJson.isNullOrBlank()) {
                     promise.resolve(daemonJson)
-                    return
+                    return@runIo
                 }
             }
             promise.resolve(arr.toString())
-        } catch (e: Exception) {
-            promise.resolve("[]")
         }
     }
 
@@ -1013,22 +1105,47 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     }
 
     override fun invalidate() {
-        // Keep persistent privileged daemon logcat alive if daemon mode is enabled!
+        try {
+            reactApplicationContext.removeActivityEventListener(activityEventListener)
+        } catch (_: Throwable) {}
+        synchronized(promiseLock) {
+            pendingPickPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
+            pendingPickPromise = null
+            pendingPickCustomName = ""
+            pendingBundlePromise?.reject("MODULE_INVALIDATED", "Module invalidated")
+            pendingBundlePromise = null
+            pendingBackupPickPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
+            pendingBackupPickPromise = null
+            pendingQrPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
+            pendingQrPromise = null
+        }
+        daemonRemoteCallbackRegistered.set(false)
         if (!shizukuManager.keepDaemonAliveOnDestroy) {
             stopLogStreamInternal()
         } else {
-            logStreamRunning.set(false)
+            synchronized(logStreamLock) {
+                logStreamGen.incrementAndGet()
+                logStreamRunning.set(false)
+            }
         }
         try {
             shizukuManager.destroy()
+        } catch (_: Throwable) {}
+        try {
+            ioExecutor.shutdownNow()
         } catch (_: Throwable) {}
         super.invalidate()
     }
 
     private fun stopLogStreamInternal() {
-        logStreamRunning.set(false)
+        synchronized(logStreamLock) {
+            logStreamGen.incrementAndGet()
+            logStreamRunning.set(false)
+        }
         try {
-            shizukuManager.ensureServiceBound(300L)?.stopLogcat()
+            if (shizukuManager.isServiceAlive()) {
+                shizukuManager.ensureServiceBound(300L)?.stopLogcat()
+            }
         } catch (_: Throwable) {}
     }
 
@@ -1064,69 +1181,67 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun downloadFridaGadget(version: String, abi: String, customUrl: String?, promise: Promise) {
-        Thread {
-            try {
-                val res = com.xhermes.bridge.FridaGadgetDownloader.download(
-                    reactApplicationContext,
-                    version,
-                    abi,
-                    customUrl
-                )
-                promise.resolve(res.toString())
-            } catch (e: Exception) {
-                promise.reject("FRIDA_DOWNLOAD_ERROR", e.message ?: "Failed to download Frida Gadget", e)
-            }
-        }.start()
+        runIo(promise, "FRIDA_DOWNLOAD_ERROR") {
+            val res = com.xhermes.bridge.FridaGadgetDownloader.download(
+                reactApplicationContext,
+                version,
+                abi,
+                customUrl
+            )
+            promise.resolve(res.toString())
+        }
     }
 
     @ReactMethod
     fun evalInTargetApp(packageName: String, code: String, timeoutMs: Int, promise: Promise) {
         val pkg = packageName.trim()
         if (pkg.isEmpty()) {
-            promise.reject("INVALID_PACKAGE", "Hedef paket adı boş olamaz.")
+            promise.reject("INVALID_PACKAGE", "Target package name cannot be empty.")
             return
         }
-        Thread {
+        runIo(promise, "REPL_ERROR") {
             val started = System.currentTimeMillis()
-            try {
-                val res = SettingsProvider.ReplBroker.enqueueAndWait(
-                    pkg,
-                    code,
-                    if (timeoutMs > 0) timeoutMs.toLong() else 10000L,
-                )
-                val obj = org.json.JSONObject().apply {
-                    put("ok", res.ok)
-                    put("packageName", pkg)
-                    put("value", res.value)
-                    put("error", res.error ?: org.json.JSONObject.NULL)
-                    put("durationMs", System.currentTimeMillis() - started)
-                }
-                promise.resolve(obj.toString())
-            } catch (e: Exception) {
-                promise.reject("REPL_ERROR", e.message, e)
+            val res = SettingsProvider.ReplBroker.enqueueAndWait(
+                pkg,
+                code,
+                if (timeoutMs > 0) timeoutMs.toLong() else 10000L,
+            )
+            val obj = org.json.JSONObject().apply {
+                put("ok", res.ok)
+                put("packageName", pkg)
+                put("value", res.value)
+                put("error", res.error ?: org.json.JSONObject.NULL)
+                put("durationMs", System.currentTimeMillis() - started)
             }
-        }.start()
+            promise.resolve(obj.toString())
+        }
     }
 
     @ReactMethod
     fun scanQrCode(promise: Promise) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Aktif ekran bulunamadı.")
+            promise.reject("NO_ACTIVITY", "Active screen unavailable.")
             return
         }
-        try {
+        synchronized(promiseLock) {
+            if (pendingQrPromise != null) {
+                promise.reject("QR_IN_PROGRESS", "QR scanner is already open.")
+                return
+            }
             pendingQrPromise = promise
+        }
+        try {
             val options = com.journeyapps.barcodescanner.ScanOptions().apply {
                 setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
-                setPrompt("XHermes Web Studio QR kodunu okutun")
+                setPrompt("Scan XHermes Web Studio QR code")
                 setBeepEnabled(false)
                 setOrientationLocked(false)
             }
             val intent = options.createScanIntent(activity)
             activity.startActivityForResult(intent, REQUEST_SCAN_QR)
         } catch (e: Exception) {
-            pendingQrPromise = null
+            synchronized(promiseLock) { pendingQrPromise = null }
             promise.reject("QR_SCAN_ERROR", e.message, e)
         }
     }

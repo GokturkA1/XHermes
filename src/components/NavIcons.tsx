@@ -22,7 +22,11 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false, b
           <View
             style={[
               styles.homeRoof,
-              { borderTopColor: color, borderLeftColor: color },
+              {
+                borderTopColor: color,
+                borderLeftColor: color,
+                backgroundColor: active ? color : 'transparent',
+              },
             ]}
           />
           <View
@@ -99,13 +103,13 @@ export const NavIcon: React.FC<NavIconProps> = ({ name, color, active = false, b
             styles.logsFrame,
             {
               borderColor: color,
-              backgroundColor: active ? 'rgba(208, 188, 255, 0.14)' : 'transparent',
+              backgroundColor: active ? color : 'transparent',
             },
           ]}
         >
-          <View style={[styles.logLine, { backgroundColor: color, width: 10 }]} />
-          <View style={[styles.logLine, { backgroundColor: color, width: 7, marginTop: 2.5 }]} />
-          <View style={[styles.logLine, { backgroundColor: color, width: 11, marginTop: 2.5 }]} />
+          <View style={[styles.logLine, { backgroundColor: active ? bgColor : color, width: 10 }]} />
+          <View style={[styles.logLine, { backgroundColor: active ? bgColor : color, width: 7, marginTop: 2.5 }]} />
+          <View style={[styles.logLine, { backgroundColor: active ? bgColor : color, width: 11, marginTop: 2.5 }]} />
         </View>
       );
 
@@ -164,13 +168,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   homeRoof: {
-    width: 11,
-    height: 11,
+    width: 9.5,
+    height: 9.5,
     borderTopWidth: 2,
     borderLeftWidth: 2,
     borderTopLeftRadius: 2,
     transform: [{ rotate: '45deg' }],
-    marginBottom: -5,
+    marginBottom: -5.5,
   },
   homeBody: {
     width: 12,

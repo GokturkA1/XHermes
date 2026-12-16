@@ -79,4 +79,103 @@ describe('XhmpDeviceClient', () => {
 
     await expect(client.dispatchRpc('unknown.method', {})).rejects.toThrow(/Method not found/);
   });
+
+  test('configs.toggle enforces strict boolean field whitelist', async () => {
+    const client = new XhmpDeviceClient(createMockBridge(), () => {});
+    await expect(
+      client.dispatchRpc('configs.toggle', { id: 'c1', field: 'webViewUrl', value: true }),
+    ).rejects.toThrow(/Unsupported toggle field/i);
+    await expect(
+      client.dispatchRpc('configs.toggle', { id: 'c1', field: 'enabled', value: true }),
+    ).resolves.toEqual({ ok: false, config: null });
+  });
+
+  test('stale socket close does not overwrite newer socket state and 4001 preserves auth error', () => {
+    const sockets: any[] = [];
+    const OriginalWS = (globalThis as any).WebSocket;
+    class FakeWS {
+      static OPEN = 1;
+      readyState = 0;
+      onopen: any = null;
+      onmessage: any = null;
+      onerror: any = null;
+      onclose: any = null;
+      sent: string[] = [];
+      closed = false;
+      constructor(public url: string) {
+        sockets.push(this);
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    (globalThis as any).WebSocket = FakeWS;
+    try {
+      const transitions: Array<{ state: string; err?: string | null }> = [];
+      const client = new XhmpDeviceClient(createMockBridge(), (state, err) => {
+        transitions.push({ state, err });
+      });
+
+      client.connect({
+        enabled: true,
+        serverUrl: 'ws://127.0.0.1:8787',
+        token: 'bad-tok',
+        deviceId: 'dev-1',
+        deviceName: 'Dev',
+      });
+      const ws1 = sockets[0];
+      expect(ws1).toBeDefined();
+
+      // Reconnect with a new socket before ws1 closes
+      client.connect({
+        enabled: true,
+        serverUrl: 'ws://127.0.0.1:8787',
+        token: 'good-tok',
+        deviceId: 'dev-1',
+        deviceName: 'Dev',
+      });
+      const ws2 = sockets[1];
+      expect(ws1.closed).toBe(true);
+      expect(ws1.onclose).toBeNull();
+
+      // Invalid URL closes existing ws2 cleanly
+      client.connect({
+        enabled: true,
+        serverUrl: 'ftp://invalid',
+        token: 'good-tok',
+        deviceId: 'dev-1',
+        deviceName: 'Dev',
+      });
+      expect(ws2.closed).toBe(true);
+      expect(transitions[transitions.length - 1].state).toBe('error');
+
+      // Test 4001 auth rejection preserving server auth error message across onclose
+      client.connect({
+        enabled: true,
+        serverUrl: 'ws://127.0.0.1:8787',
+        token: 'wrong',
+        deviceId: 'dev-1',
+        deviceName: 'Dev',
+      });
+      const ws3 = sockets[2];
+      ws3.onopen?.();
+      const helloMsg = JSON.parse(ws3.sent[0]);
+      ws3.onmessage?.({
+        data: JSON.stringify({
+          jsonrpc: '2.0',
+          id: helloMsg.id,
+          error: { code: 4001, message: 'Invalid token' },
+        }),
+      });
+      ws3.onclose?.({ code: 4001, reason: '' });
+      const last = transitions[transitions.length - 1];
+      expect(last.state).toBe('error');
+      expect(last.err).toContain('Invalid token');
+    } finally {
+      (globalThis as any).WebSocket = OriginalWS;
+    }
+  });
 });

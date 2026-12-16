@@ -3,19 +3,17 @@ import {
   ActivityIndicator,
   Animated,
   AppState,
-  KeyboardAvoidingView,
   Linking,
   NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
-  SafeAreaView,
   Share,
   StatusBar,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppShell } from './src/components/AppShell';
 import { BundleDetailModal } from './src/components/BundleDetailModal';
 import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/ConfirmDialog';
@@ -72,10 +70,20 @@ export default function App() {
   const [daemonInitialized, setDaemonInitialized] = useState<boolean>(false);
   const [daemonMode, setDaemonMode] = useState<'auto' | 'privileged' | 'foreground'>('auto');
   const [daemonBackend, setDaemonBackend] = useState<'privileged' | 'foreground' | 'stopped'>('stopped');
+  const daemonBackendRef = useRef<'privileged' | 'foreground' | 'stopped'>('stopped');
+  const setDaemonBackendSync = useCallback((next: 'privileged' | 'foreground' | 'stopped') => {
+    daemonBackendRef.current = next;
+    setDaemonBackend(next);
+  }, []);
   const daemonPrefRef = useRef<boolean>(true);
   const daemonModeRef = useRef<'auto' | 'privileged' | 'foreground'>('auto');
-  const [selectedBundleDetail, setSelectedBundleDetail] = useState<InstalledBundle | null>(null);
-  const returnBundleDetailRef = useRef<InstalledBundle | null>(null);
+  const [selectedBundleDetailId, setSelectedBundleDetailId] = useState<string | null>(null);
+  const returnBundleDetailIdRef = useRef<string | null>(null);
+  const pendingPairingUrlRef = useRef<string | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const symbolsReqIdRef = useRef<number>(0);
+  const logSeqRef = useRef<number>(1);
+  const toastAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
   const navLayoutRef = useRef<NavLayoutMode>('floating');
   const languageModeRef = useRef<LanguageMode>('system');
@@ -91,6 +99,7 @@ export default function App() {
 
   const C = themeMode === 'light' ? LIGHT_PALETTE : DARK_PALETTE;
   const s = useMemo(() => createStyles(C), [C]);
+  const themeCtxValue = useMemo(() => ({ C, s }), [C, s]);
 
   const [isActive, setIsActive] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
@@ -115,9 +124,6 @@ export default function App() {
 
   // Accessibility offset
   const [uiOffset, setUiOffset] = useState(0);
-
-// Adaptive top offset based on status bar and screen dimensions
-const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.currentHeight || 0) + 20 : 44);
 
   // Hooked packages from framework
   const [hookedPackages, setHookedPackages] = useState<string[]>([]);
@@ -174,7 +180,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const [moduleStatus, setModuleStatus] = useState<ModuleStatusDetail>({
     active: false,
     method: 'inactive',
-    frameworkInfo: 'Kontrol ediliyor...',
+    frameworkInfo: '',
   });
   const [appVersion, setAppVersion] = useState<AppVersionInfo>({
     versionName: pkgJson.version || '1.0.0',
@@ -210,6 +216,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const xhmpClientRef = useRef<XhmpDeviceClient | null>(null);
   const scriptSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remoteSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const configSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bundleOptSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   configsRef.current = configs;
   scriptsRef.current = scripts;
@@ -238,25 +246,31 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     fetchInstalledApps();
     fetchHookedPackages();
 
-    // 1. AppState listener for Foreground/Background transitions (Açılış - Kapanış)
+    // 1. AppState listener: only refresh lightweight runtime status on foreground resume
+    //    (Never re-run loadSettings() on resume — prevents picker/QR data-loss race & Android 13+ permission loops)
     const subscription = AppState.addEventListener('change', (nextAppState) => {
       if (nextAppState === 'active') {
-        loadSettings();
         checkModuleActive();
         fetchHookedPackages();
       }
     });
 
-    // 2. Periodic background refresh every 5 seconds while UI is open
+    // 2. Periodic refresh every 5 seconds ONLY while UI is active in the foreground
     const interval = setInterval(() => {
-      checkModuleActive();
-      fetchHookedPackages();
+      if (AppState.currentState === 'active') {
+        checkModuleActive();
+        fetchHookedPackages();
+      }
     }, 5000);
 
     return () => {
       subscription.remove();
       clearInterval(interval);
-      xhmpClientRef.current?.disconnect();
+      if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
+      if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
+      if (configSaveTimerRef.current) clearTimeout(configSaveTimerRef.current);
+      if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
+      xhmpClientRef.current?.disconnect(true);
     };
   }, []);
 
@@ -317,14 +331,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         const raw = await XHermesModule.getDaemonStatus();
         const parsed = JSON.parse(raw);
         setDaemonRunning(Boolean(parsed.running));
-        setDaemonBackend(parsed.activeBackend || (parsed.running ? 'foreground' : 'stopped'));
+        setDaemonBackendSync(parsed.activeBackend || (parsed.running ? 'foreground' : 'stopped'));
       } else if (XHermesModule?.isDaemonRunning) {
         const running = await XHermesModule.isDaemonRunning();
         setDaemonRunning(Boolean(running));
-        setDaemonBackend(running ? 'foreground' : 'stopped');
+        setDaemonBackendSync(running ? 'foreground' : 'stopped');
       }
     } catch {}
-  }, []);
+  }, [setDaemonBackendSync]);
 
   const hydrateRecentLogs = useCallback(async () => {
     try {
@@ -332,18 +346,29 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         const raw = await XHermesModule.getRecentLogs(250);
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setLiveLogs(parsed);
+          setLiveLogs(
+            parsed.map((item: LiveLogItem) => ({
+              ...item,
+              _uid: item._uid || `log-${logSeqRef.current++}`,
+            })),
+          );
         }
       }
     } catch {}
   }, []);
 
-  const handleToggleDaemon = async (enable: boolean, silent = false, modeOverride?: 'auto' | 'privileged' | 'foreground') => {
+  const handleToggleDaemon = async (
+    enable: boolean,
+    silent = false,
+    modeOverride?: 'auto' | 'privileged' | 'foreground',
+  ): Promise<boolean> => {
     const mode = modeOverride || daemonModeRef.current;
+    const prevPref = daemonPrefRef.current;
     try {
-      daemonPrefRef.current = enable;
       if (enable) {
-        if (mode === 'foreground' && Platform.OS === 'android' && Platform.Version >= 33) {
+        const needsNotifPerm =
+          mode === 'foreground' || (mode === 'auto' && !shizukuStatusRef.current.granted);
+        if (!silent && needsNotifPerm && Platform.OS === 'android' && Platform.Version >= 33) {
           try {
             await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
           } catch {}
@@ -351,56 +376,107 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         if (XHermesModule?.startDaemonServiceWithMode) {
           const raw = await XHermesModule.startDaemonServiceWithMode(mode);
           const parsed = JSON.parse(raw);
+          daemonPrefRef.current = true;
           setDaemonRunning(Boolean(parsed.running));
-          setDaemonBackend(parsed.activeBackend || 'foreground');
-        } else {
-          await XHermesModule?.startDaemonService?.();
+          setDaemonBackendSync(parsed.activeBackend || 'foreground');
+        } else if (XHermesModule?.startDaemonService) {
+          await XHermesModule.startDaemonService();
+          daemonPrefRef.current = true;
           setDaemonRunning(true);
-          setDaemonBackend('foreground');
+          setDaemonBackendSync('foreground');
+        } else {
+          throw new Error(t('notice.daemonError'));
         }
         if (!silent) showToast(t('toast.daemonStarted'));
       } else {
-        await XHermesModule?.stopDaemonService?.();
+        if (XHermesModule?.stopDaemonService) {
+          await XHermesModule.stopDaemonService();
+        }
+        daemonPrefRef.current = false;
         setDaemonRunning(false);
-        setDaemonBackend('stopped');
+        setDaemonBackendSync('stopped');
         if (!silent) showToast(t('toast.daemonStopped'));
       }
       if (!silent) {
-        saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, bundlesRef.current);
+        await saveStateToNative(
+          configsRef.current,
+          scriptsRef.current,
+          remoteSettingsRef.current,
+          true,
+          dynamicLibrariesRef.current,
+          bundlesRef.current,
+        );
       }
+      return true;
     } catch (e: any) {
+      daemonPrefRef.current = prevPref;
       if (!silent) {
         showNotice(t('common.error'), e?.message || t('notice.daemonError'), 'danger');
       }
+      return false;
     }
   };
 
   const handleChangeDaemonMode = async (nextMode: 'auto' | 'privileged' | 'foreground') => {
+    const prevMode = daemonModeRef.current;
     setDaemonMode(nextMode);
     daemonModeRef.current = nextMode;
-    saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true, dynamicLibrariesRef.current, bundlesRef.current);
     if (daemonPrefRef.current) {
-      await handleToggleDaemon(true, false, nextMode);
+      const ok = await handleToggleDaemon(true, false, nextMode);
+      if (!ok) {
+        setDaemonMode(prevMode);
+        daemonModeRef.current = prevMode;
+      }
+    } else {
+      await saveStateToNative(
+        configsRef.current,
+        scriptsRef.current,
+        remoteSettingsRef.current,
+        true,
+        dynamicLibrariesRef.current,
+        bundlesRef.current,
+      );
     }
   };
 
-  const updateThemeMode = (next: ThemeMode) => {
+  const updateThemeMode = useCallback((next: ThemeMode) => {
     setThemeMode(next);
     themeModeRef.current = next;
-    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
-  };
+    saveStateToNative(
+      configsRef.current,
+      scriptsRef.current,
+      remoteSettingsRef.current,
+      true,
+      dynamicLibrariesRef.current,
+      bundlesRef.current,
+    );
+  }, []);
 
-  const updateNavLayout = (next: NavLayoutMode) => {
+  const updateNavLayout = useCallback((next: NavLayoutMode) => {
     setNavLayout(next);
     navLayoutRef.current = next;
-    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
-  };
+    saveStateToNative(
+      configsRef.current,
+      scriptsRef.current,
+      remoteSettingsRef.current,
+      true,
+      dynamicLibrariesRef.current,
+      bundlesRef.current,
+    );
+  }, []);
 
-  const updateLanguageMode = (next: LanguageMode) => {
+  const updateLanguageMode = useCallback((next: LanguageMode) => {
     setLanguageMode(next);
     languageModeRef.current = next;
-    saveStateToNative(configs, scripts, remoteSettings, true, dynamicLibraries, bundles);
-  };
+    saveStateToNative(
+      configsRef.current,
+      scriptsRef.current,
+      remoteSettingsRef.current,
+      true,
+      dynamicLibrariesRef.current,
+      bundlesRef.current,
+    );
+  }, []);
 
   useEffect(() => {
     if (!XHermesModule) return;
@@ -408,9 +484,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     const emitter = new NativeEventEmitter(XHermesModule);
     const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
+      const stamped: LiveLogItem = { ...entry, _uid: `log-${logSeqRef.current++}` };
       setLiveLogs(prev => {
         const next = prev.length >= 250 ? prev.slice(prev.length - 249) : prev;
-        return [...next, entry];
+        return [...next, stamped];
       });
       xhmpClientRef.current?.notify('logs.entry', entry);
     });
@@ -425,7 +502,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               try {
                 const st = JSON.parse(stRaw);
                 setDaemonRunning(Boolean(st.running));
-                setDaemonBackend(st.activeBackend || 'privileged');
+                setDaemonBackendSync(st.activeBackend || 'privileged');
               } catch {}
             })
             .catch(() => {});
@@ -455,7 +532,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, JSON.stringify(res ?? {}), 0, null);
       } catch (err: any) {
         const code = typeof err?.code === 'number' ? err.code : -32603;
-        await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, code, err?.message || 'RPC execution failed');
+        try {
+          await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, code, err?.message || 'RPC execution failed');
+        } catch {}
       }
     });
     refreshShizukuStatus();
@@ -517,9 +596,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     installedApps,
   ]);
 
-  const daemonBackendRef = useRef<'privileged' | 'foreground' | 'stopped'>('stopped');
-  daemonBackendRef.current = daemonBackend;
-
   useEffect(() => {
     // Wait until initial settings & daemon backend detection finish (<50ms) so JS never opens a throwaway WS
     if (!daemonInitialized) return;
@@ -530,8 +606,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     );
 
     if (daemonOwnsRemote) {
-      // Single-owner mode: AIDL daemon owns the WebSocket (0ms disconnect on UI close/open!)
-      xhmpClientRef.current?.disconnect();
+      let cancelled = false;
+      // Single-owner mode: AIDL daemon owns the WebSocket (silent disconnect avoids clobbering daemon 'connected' pill!)
+      xhmpClientRef.current?.disconnect(true);
       xhmpClientRef.current?.setDaemonNotifySink((method, params) => {
         XHermesModule?.sendDaemonNotification?.(method, JSON.stringify(params || {})).catch(() => {});
       });
@@ -541,9 +618,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           if (hasValidRemote) {
             await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
           }
+          if (cancelled) return;
           await XHermesModule?.setDaemonRemoteEnabled?.(hasValidRemote);
+          if (cancelled) return;
           if (hasValidRemote) {
             const raw: string = await XHermesModule?.getDaemonRemoteState?.();
+            if (cancelled) return;
             if (raw) {
               const parsed = JSON.parse(raw);
               if (parsed?.state) setRemoteState(parsed.state);
@@ -555,7 +635,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           }
         } catch {}
       })();
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     // Foreground / non-AIDL mode: JS XhmpDeviceClient owns the WebSocket
@@ -567,8 +649,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       return;
     }
     const timer = setTimeout(() => {
-      xhmpClientRef.current?.connect(remoteSettings);
-    }, 500);
+      xhmpClientRef.current?.connect(remoteSettingsRef.current);
+    }, 350);
     return () => clearTimeout(timer);
   }, [
     daemonInitialized,
@@ -605,7 +687,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
       const raw = await XHermesModule.restartPackage(pkg);
       const res = JSON.parse(raw);
-      if (res.ok) {
+      if (res.ok && res.launched) {
         showToast(t('toast.appRestarted', { pkg, backend: shizukuStatus.isSui ? 'Sui' : 'Shizuku' }));
       } else {
         showNotice(t('notice.warning'), t('notice.restartNotLaunched', { pkg }), 'warning', pkg);
@@ -618,11 +700,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const handleToggleLogStream = async () => {
     try {
       if (logStreaming) {
-        await XHermesModule?.stopLogStream?.();
+        if (XHermesModule?.stopLogStream) {
+          await XHermesModule.stopLogStream();
+        }
         setLogStreaming(false);
         showToast(t('toast.logsStopped'));
       } else {
-        await XHermesModule?.startLogStream?.(null);
+        if (!XHermesModule?.startLogStream) {
+          throw new Error(t('notice.logsErrorMsg'));
+        }
+        const ok = await XHermesModule.startLogStream(null);
+        if (!ok) {
+          throw new Error(t('notice.logsErrorMsg'));
+        }
         setLogStreaming(true);
         showToast(t('toast.logsStarted'));
       }
@@ -645,7 +735,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       .map(l => `[${l.timestamp || ''}] [${String(l.level).toUpperCase()}] [${l.tag}] ${l.message}`)
       .join('\n');
     try {
-      await Share.share({ message: text, title: 'XHermes Canlı Loglar' });
+      await Share.share({ message: text, title: t('logs.shareTitle') });
     } catch {}
   };
 
@@ -678,44 +768,96 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         showNotice(t('notice.invalidBackupTitle'), t('notice.invalidBackupMsg'), 'warning');
         return;
       }
-      const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as PackageConfig[]) : [];
-      const incomingScripts = Array.isArray(parsed.scripts) ? (parsed.scripts as SavedScript[]) : [];
+      const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as any[]) : [];
+      const incomingScripts = Array.isArray(parsed.scripts) ? (parsed.scripts as any[]) : [];
 
+      if (scriptSaveTimerRef.current) {
+        clearTimeout(scriptSaveTimerRef.current);
+        scriptSaveTimerRef.current = null;
+      }
+
+      // Read refs AFTER await so remote mutations arriving while picker was open are preserved
       const mergedScripts = [...DEFAULT_SCRIPTS];
-      for (const sc of scripts) {
+      for (const sc of scriptsRef.current) {
         if (!sc.id.startsWith('default-') && !mergedScripts.some(x => x.id === sc.id)) {
           mergedScripts.push(sc);
         }
       }
+      let importedScripts = 0;
       for (const sc of incomingScripts) {
-        if (!sc?.id || sc.id.startsWith('default-')) continue;
-        const idx = mergedScripts.findIndex(x => x.id === sc.id);
-        if (idx >= 0) mergedScripts[idx] = sc;
-        else mergedScripts.push(sc);
+        if (typeof sc?.id !== 'string' || !sc.id.trim() || sc.id.startsWith('default-')) continue;
+        if (typeof sc.name !== 'string' || typeof sc.code !== 'string') continue;
+        const cleanScript: SavedScript = {
+          id: sc.id.trim(),
+          name: sc.name,
+          code: sc.code,
+          type: sc.type === 'post' ? 'post' : 'pre',
+        };
+        const idx = mergedScripts.findIndex(x => x.id === cleanScript.id);
+        if (idx >= 0) mergedScripts[idx] = cleanScript;
+        else mergedScripts.push(cleanScript);
+        importedScripts++;
       }
 
-      const mergedConfigs = [...configs];
-      for (const cfg of incomingConfigs) {
-        if (!cfg?.targetPackage) continue;
-        const idx = mergedConfigs.findIndex(c => c.id === cfg.id || c.targetPackage === cfg.targetPackage);
-        if (idx >= 0) mergedConfigs[idx] = cfg;
-        else mergedConfigs.push(cfg);
+      const mergedConfigs = [...configsRef.current];
+      let importedConfigs = 0;
+      for (let i = 0; i < incomingConfigs.length; i++) {
+        const rawCfg = incomingConfigs[i];
+        if (typeof rawCfg?.targetPackage !== 'string') continue;
+        const targetPkg = rawCfg.targetPackage.trim();
+        if (!targetPkg || targetPkg === '__xhermes_metadata__') continue;
+        const pkgLower = targetPkg.toLowerCase();
+        let safeId =
+          typeof rawCfg.id === 'string' && rawCfg.id.trim() && rawCfg.id.trim() !== '__metadata__'
+            ? rawCfg.id.trim()
+            : `cfg-imp-${Date.now()}-${i}`;
+        const idxByPkg = mergedConfigs.findIndex(
+          c => c.targetPackage.trim().toLowerCase() === pkgLower,
+        );
+        if (idxByPkg >= 0) {
+          mergedConfigs[idxByPkg] = { ...rawCfg, id: safeId, targetPackage: targetPkg };
+        } else {
+          if (mergedConfigs.some(c => c.id === safeId)) {
+            safeId = `cfg-imp-${Date.now()}-${i}`;
+          }
+          mergedConfigs.push({ ...rawCfg, id: safeId, targetPackage: targetPkg });
+        }
+        importedConfigs++;
       }
 
+      scriptsRef.current = mergedScripts;
+      configsRef.current = mergedConfigs;
       setScripts(mergedScripts);
       setConfigs(mergedConfigs);
-      await saveStateToNative(mergedConfigs, mergedScripts, remoteSettings, false, dynamicLibraries, bundles);
-      showToast(t('toast.backupImported', { apps: incomingConfigs.length, scripts: incomingScripts.length }));
+      await saveStateToNative(
+        mergedConfigs,
+        mergedScripts,
+        remoteSettingsRef.current,
+        true,
+        dynamicLibrariesRef.current,
+        bundlesRef.current,
+      );
+      showToast(t('toast.backupImported', { apps: importedConfigs, scripts: importedScripts }));
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
       showNotice(t('notice.restoreErrorTitle'), e?.message || t('notice.restoreErrorMsg'), 'danger');
     }
   };
 
+  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   const handleCheckForUpdates = async (silent = false, currentVersionOverride?: string) => {
     if (!silent) setUpdateCheck({ checking: true, error: null });
     try {
-      const res = await fetch('https://api.github.com/repos/GokturkA1/XHermes/releases/latest', {
+      const res = await fetchWithTimeout('https://api.github.com/repos/GokturkA1/XHermes/releases/latest', {
         headers: { Accept: 'application/vnd.github+json' },
       });
       if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
@@ -741,7 +883,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       if (!silent) {
         setUpdateCheck({
           checking: false,
-          error: e?.message || 'Güncelleme kontrol edilemedi',
+          error: e?.message || t('notice.updateCheckFailed'),
         });
       }
     }
@@ -750,7 +892,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const fetchFridaReleases = async () => {
     setFridaReleasesLoading(true);
     try {
-      const res = await fetch('https://api.github.com/repos/frida/frida/releases?per_page=8', {
+      const res = await fetchWithTimeout('https://api.github.com/repos/frida/frida/releases?per_page=8', {
         headers: { Accept: 'application/vnd.github+json' },
       });
       if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
@@ -761,12 +903,13 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         x86_64: 'android-x86_64',
         x86: 'android-x86',
       };
-      const fridaArch = archMap[deviceAbi.toLowerCase()] || 'android-arm64';
+      const fridaArch = archMap[deviceAbiRef.current.toLowerCase()] || 'android-arm64';
       const parsed: FridaReleaseInfo[] = (Array.isArray(list) ? list : [])
         .filter((r: any) => r && !r.draft && !r.prerelease && typeof r.tag_name === 'string')
         .slice(0, 6)
         .map((r: any) => {
-          const ver = String(r.tag_name).replace(/^v/i, '');
+          const rawTag = String(r.tag_name);
+          const ver = rawTag.replace(/^v/i, '');
           const expectedAsset = `frida-gadget-${ver}-${fridaArch}.so.xz`;
           const asset = Array.isArray(r.assets)
             ? r.assets.find((a: any) => a?.name === expectedAsset)
@@ -776,7 +919,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             publishedAt: String(r.published_at || ''),
             downloadUrl: asset?.browser_download_url
               ? String(asset.browser_download_url)
-              : `https://github.com/frida/frida/releases/download/${ver}/${expectedAsset}`,
+              : `https://github.com/frida/frida/releases/download/${rawTag}/${expectedAsset}`,
           };
         });
       setFridaReleases(parsed);
@@ -789,16 +932,21 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   const handleDownloadFridaGadget = async (version: string, downloadUrl?: string) => {
     if (fridaDownloadingVersion) return;
+    if (!XHermesModule?.downloadFridaGadget) {
+      showNotice(t('common.error'), t('notice.fridaDownloadErrorTitle'), 'danger');
+      return;
+    }
     setFridaDownloadingVersion(version);
     try {
-      const json: string = await XHermesModule.downloadFridaGadget(version, deviceAbi, downloadUrl || null);
+      const abi = deviceAbiRef.current;
+      const json: string = await XHermesModule.downloadFridaGadget(version, abi, downloadUrl || null);
       const info = JSON.parse(json);
-      const libId = `frida-official-${version}-${deviceAbi}`;
+      const libId = `frida-official-${version}-${abi}`;
       const newLib: DynamicLibrary = {
         id: libId,
-        name: info.name || `Frida Gadget v${version} (${deviceAbi})`,
+        name: info.name || `Frida Gadget v${version} (${abi})`,
         fileName: info.fileName,
-        abi: (deviceAbi as LibraryAbi) || 'arm64-v8a',
+        abi: (info.abi as LibraryAbi) || (abi as LibraryAbi) || 'arm64-v8a',
         loadStage: 'early',
         enabled: true,
         sizeBytes: info.sizeBytes,
@@ -809,8 +957,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         ...dynamicLibrariesRef.current.filter(l => l.id !== libId),
         newLib,
       ];
-      setDynamicLibraries(nextLibs);
       dynamicLibrariesRef.current = nextLibs;
+      setDynamicLibraries(nextLibs);
 
       let nextConfigs = configsRef.current;
       if (selectedConfigId) {
@@ -837,11 +985,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             },
           };
         });
-        setConfigs(nextConfigs);
         configsRef.current = nextConfigs;
+        setConfigs(nextConfigs);
       }
 
-      await saveStateToNative(nextConfigs, scriptsRef.current, remoteSettingsRef.current, false, nextLibs);
+      await saveStateToNative(nextConfigs, scriptsRef.current, remoteSettingsRef.current, true, nextLibs);
       showToast(t('toast.fridaDownloaded', { version }));
     } catch (e: any) {
       showNotice(t('notice.fridaDownloadErrorTitle'), e?.message || String(e), 'danger');
@@ -851,15 +999,21 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   useEffect(() => {
-    if (isActive) {
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 0.4, duration: 1200, useNativeDriver: true }),
-          Animated.timing(pulseAnim, { toValue: 1, duration: 1200, useNativeDriver: true }),
-        ])
-      ).start();
+    if (!isActive) {
+      pulseAnim.setValue(1);
+      return;
     }
-  }, [isActive]);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, { toValue: 0.4, duration: 1200, useNativeDriver: true }),
+        Animated.timing(pulseAnim, { toValue: 1, duration: 1200, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+    };
+  }, [isActive, pulseAnim]);
 
   // ── Data Methods ───────────────────────────────────────────────────────────
   const fetchHookedPackages = async () => {
@@ -892,12 +1046,22 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const showToast = useCallback((message: string) => {
+    if (toastAnimRef.current) {
+      toastAnimRef.current.stop();
+      toastAnimRef.current = null;
+    }
     setToastMessage(message);
-    Animated.sequence([
+    const anim = Animated.sequence([
       Animated.timing(toastOpacity, { toValue: 1, duration: 150, useNativeDriver: true }),
       Animated.delay(1800),
       Animated.timing(toastOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
-    ]).start();
+    ]);
+    toastAnimRef.current = anim;
+    anim.start(({ finished }) => {
+      if (finished) {
+        setToastMessage('');
+      }
+    });
   }, [toastOpacity]);
 
   const loadSettings = async () => {
@@ -910,24 +1074,43 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           if (metadata) {
             const loadedScripts = JSON.parse(metadata.preScript);
             const loadedConfigs = JSON.parse(metadata.postScript);
+            scriptsRef.current = loadedScripts;
+            configsRef.current = loadedConfigs;
             setScripts(loadedScripts);
             setConfigs(loadedConfigs);
-            if (loadedConfigs.length > 0) setSelectedConfigId(loadedConfigs[0].id);
+            if (loadedConfigs.length > 0) {
+              setSelectedConfigId(prev =>
+                prev && loadedConfigs.some((c: PackageConfig) => c.id === prev) ? prev : loadedConfigs[0].id,
+              );
+            }
             if (metadata.webViewUrl && metadata.webViewUrl.trim().startsWith('{')) {
               try {
                 const extra = JSON.parse(metadata.webViewUrl);
                 if (extra.remote || extra.libraries || extra.bundles || extra.uiPrefs) {
-                  if (extra.remote) setRemoteSettings(prev => ({ ...prev, ...extra.remote }));
-                  if (Array.isArray(extra.libraries)) setDynamicLibraries(extra.libraries);
-                  if (Array.isArray(extra.bundles)) setBundles(extra.bundles);
+                  if (extra.remote) {
+                    const nextRemote = { ...remoteSettingsRef.current, ...extra.remote };
+                    remoteSettingsRef.current = nextRemote;
+                    setRemoteSettings(nextRemote);
+                  }
+                  if (Array.isArray(extra.libraries)) {
+                    dynamicLibrariesRef.current = extra.libraries;
+                    setDynamicLibraries(extra.libraries);
+                  }
+                  if (Array.isArray(extra.bundles)) {
+                    bundlesRef.current = extra.bundles;
+                    setBundles(extra.bundles);
+                  }
                   if (extra.uiPrefs) {
                     if (extra.uiPrefs.themeMode === 'light' || extra.uiPrefs.themeMode === 'dark') {
+                      themeModeRef.current = extra.uiPrefs.themeMode;
                       setThemeMode(extra.uiPrefs.themeMode);
                     }
                     if (extra.uiPrefs.navLayout === 'sidebar' || extra.uiPrefs.navLayout === 'floating') {
+                      navLayoutRef.current = extra.uiPrefs.navLayout;
                       setNavLayout(extra.uiPrefs.navLayout);
                     }
                     if (extra.uiPrefs.language === 'system' || extra.uiPrefs.language === 'en' || extra.uiPrefs.language === 'tr') {
+                      languageModeRef.current = extra.uiPrefs.language;
                       setLanguageMode(extra.uiPrefs.language);
                     }
                     if (typeof extra.uiPrefs.daemonEnabled === 'boolean') {
@@ -943,7 +1126,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
                     }
                   }
                 } else {
-                  setRemoteSettings(prev => ({ ...prev, ...extra }));
+                  const nextRemote = { ...remoteSettingsRef.current, ...extra };
+                  remoteSettingsRef.current = nextRemote;
+                  setRemoteSettings(nextRemote);
                 }
               } catch {}
             }
@@ -960,6 +1145,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       // Auto-start Background Daemon by default unless user explicitly disabled it
       if (daemonPrefRef.current) {
         await handleToggleDaemon(true, true);
+      } else {
+        await refreshDaemonStatus();
       }
       setDaemonInitialized(true);
     }
@@ -1013,44 +1200,50 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     }
   };
 
-  const saveStateToNative = async (
+  const saveStateToNative = (
     currentConfigs: PackageConfig[],
     currentScripts: SavedScript[],
     currentRemote: RemoteSettings = remoteSettingsRef.current,
     fromRemote = false,
     currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
     currentBundles: InstalledBundle[] = bundlesRef.current,
-  ) => {
-    try {
-      if (XHermesModule) {
-        const payload = buildNativeConfigsPayload({
-          configs: currentConfigs,
-          scripts: currentScripts,
-          remote: currentRemote,
-          libraries: currentLibraries,
-          bundles: currentBundles,
-          uiPrefs: {
-            themeMode: themeModeRef.current,
-            navLayout: navLayoutRef.current,
-            language: languageModeRef.current,
-            daemonEnabled: daemonPrefRef.current,
-            daemonMode: daemonModeRef.current,
-          },
-        });
-        await XHermesModule.saveConfigs(JSON.stringify(payload));
-        await checkModuleActive();
-        await fetchHookedPackages();
-        if (!fromRemote) {
-          xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
-          xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
-          xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
-          xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
-          showToast(t('toast.saved'));
+  ): Promise<void> => {
+    // Serialize writes in FIFO order so concurrent UI / XHMP saves never overwrite a newer snapshot
+    const run = async () => {
+      try {
+        if (XHermesModule) {
+          const payload = buildNativeConfigsPayload({
+            configs: currentConfigs,
+            scripts: currentScripts,
+            remote: currentRemote,
+            libraries: currentLibraries,
+            bundles: currentBundles,
+            uiPrefs: {
+              themeMode: themeModeRef.current,
+              navLayout: navLayoutRef.current,
+              language: languageModeRef.current,
+              daemonEnabled: daemonPrefRef.current,
+              daemonMode: daemonModeRef.current,
+            },
+          });
+          await XHermesModule.saveConfigs(JSON.stringify(payload));
+          await checkModuleActive();
+          await fetchHookedPackages();
+          if (!fromRemote) {
+            xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
+            xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
+            xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
+            xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
+            showToast(t('toast.saved'));
+          }
         }
+      } catch (e) {
+        showNotice(t('common.error'), t('notice.saveSettingsFailed'), 'danger');
       }
-    } catch (e) {
-      showNotice(t('common.error'), t('notice.saveSettingsFailed'), 'danger');
-    }
+    };
+    const chained = saveQueueRef.current.then(run, run);
+    saveQueueRef.current = chained;
+    return chained;
   };
 
   const handlePickAndInstallBundle = async () => {
@@ -1061,7 +1254,8 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
       const resJson = await XHermesModule.pickAndInstallBundle();
       const installedRaw: InstalledBundle = JSON.parse(resJson);
-      const prevBundle = bundles.find(b => b.id === installedRaw.id);
+      const currentBundles = bundlesRef.current;
+      const prevBundle = currentBundles.find(b => b.id === installedRaw.id);
       const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
       if (prevBundle?.optionValues && installedRaw.optionsSchema) {
         for (const opt of installedRaw.optionsSchema) {
@@ -1073,10 +1267,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
       const exists = Boolean(prevBundle);
       const updated = exists
-        ? bundles.map(b => (b.id === installed.id ? installed : b))
-        : [...bundles, installed];
+        ? currentBundles.map(b => (b.id === installed.id ? installed : b))
+        : [...currentBundles, installed];
+      bundlesRef.current = updated;
       setBundles(updated);
-      await saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+      await saveStateToNative(
+        configsRef.current,
+        scriptsRef.current,
+        remoteSettingsRef.current,
+        true,
+        dynamicLibrariesRef.current,
+        updated,
+      );
       showToast(exists ? t('toast.bundleUpdated', { name: installed.name }) : t('toast.bundleInstalled', { name: installed.name }));
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
@@ -1089,15 +1291,34 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleToggleBundle = (id: string, enabled: boolean) => {
-    const updated = bundles.map(b => (b.id === id ? { ...b, enabled } : b));
+    const updated = bundlesRef.current.map(b => (b.id === id ? { ...b, enabled } : b));
+    bundlesRef.current = updated;
     setBundles(updated);
-    saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+    saveStateToNative(
+      configsRef.current,
+      scriptsRef.current,
+      remoteSettingsRef.current,
+      false,
+      dynamicLibrariesRef.current,
+      updated,
+    );
   };
 
   const handleUpdateBundleOptions = (id: string, nextValues: Record<string, any>) => {
-    const updated = bundles.map(b => (b.id === id ? { ...b, optionValues: nextValues } : b));
+    const updated = bundlesRef.current.map(b => (b.id === id ? { ...b, optionValues: nextValues } : b));
+    bundlesRef.current = updated;
     setBundles(updated);
-    saveStateToNative(configs, scripts, remoteSettings, false, dynamicLibraries, updated);
+    if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
+    bundleOptSaveTimerRef.current = setTimeout(() => {
+      saveStateToNative(
+        configsRef.current,
+        scriptsRef.current,
+        remoteSettingsRef.current,
+        false,
+        dynamicLibrariesRef.current,
+        bundlesRef.current,
+      );
+    }, 350);
   };
 
   const handleDeleteBundle = (bundle: InstalledBundle) => {
@@ -1111,12 +1332,25 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       cancelLabel: t('common.cancel'),
       tone: 'danger',
       onConfirm: async () => {
+        if (bundleOptSaveTimerRef.current) {
+          clearTimeout(bundleOptSaveTimerRef.current);
+          bundleOptSaveTimerRef.current = null;
+        }
         if (XHermesModule?.deleteBundleFiles) {
           try { await XHermesModule.deleteBundleFiles(bundle.id); } catch {}
         }
         const filtered = bundlesRef.current.filter(b => b.id !== bundle.id);
+        bundlesRef.current = filtered;
         setBundles(filtered);
-        await saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, false, dynamicLibrariesRef.current, filtered);
+        if (selectedBundleDetailId === bundle.id) setSelectedBundleDetailId(null);
+        await saveStateToNative(
+          configsRef.current,
+          scriptsRef.current,
+          remoteSettingsRef.current,
+          false,
+          dynamicLibrariesRef.current,
+          filtered,
+        );
       },
     });
   };
@@ -1134,6 +1368,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         id,
         name: meta.name || meta.fileName,
         fileName: meta.fileName,
+        sourcePath: meta.path || '',
         abi: newLibAbi,
         loadStage: newLibStage,
         enabled: true,
@@ -1141,11 +1376,19 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         sha256: meta.sha256,
         hermesExportHint: newLibExportHint.trim() || undefined,
       };
-      const updated = [...dynamicLibraries, newLib];
+      const updated = [...dynamicLibrariesRef.current, newLib];
+      dynamicLibrariesRef.current = updated;
       setDynamicLibraries(updated);
       setNewLibName('');
       setNewLibExportHint('');
-      await saveStateToNative(configs, scripts, remoteSettings, false, updated);
+      await saveStateToNative(
+        configsRef.current,
+        scriptsRef.current,
+        remoteSettingsRef.current,
+        true,
+        updated,
+        bundlesRef.current,
+      );
       showToast(t('toast.libAdded', { name: newLib.name }));
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
@@ -1154,6 +1397,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   };
 
   const handleInspectLibrarySymbols = async (lib: DynamicLibrary) => {
+    const reqId = ++symbolsReqIdRef.current;
     setSymbolsModalLib(lib);
     setSymbolsLoading(true);
     setSymbolsData(null);
@@ -1164,16 +1408,20 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         throw new Error(t('notice.symbolsUnsupported'));
       }
       const resJson = await XHermesModule.listLibrarySymbols(lib.fileName);
+      if (reqId !== symbolsReqIdRef.current) return;
       setSymbolsData(JSON.parse(resJson));
     } catch (e: any) {
+      if (reqId !== symbolsReqIdRef.current) return;
       setSymbolsError(e?.message || t('notice.symbolsReadFailed'));
     } finally {
-      setSymbolsLoading(false);
+      if (reqId === symbolsReqIdRef.current) {
+        setSymbolsLoading(false);
+      }
     }
   };
 
   const handleDeleteLibrary = (id: string) => {
-    const target = dynamicLibraries.find(l => l.id === id);
+    const target = dynamicLibrariesRef.current.find(l => l.id === id);
     setConfirmDialog({
       visible: true,
       title: t('dialog.deleteLibTitle'),
@@ -1192,10 +1440,23 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
         const updatedConfigs = configsRef.current.map(c => ({
           ...c,
           dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+          fridaGadget:
+            c.fridaGadget && c.fridaGadget.libraryId === id
+              ? { ...c.fridaGadget, libraryId: null }
+              : c.fridaGadget,
         }));
+        dynamicLibrariesRef.current = filtered;
+        configsRef.current = updatedConfigs;
         setDynamicLibraries(filtered);
         setConfigs(updatedConfigs);
-        await saveStateToNative(updatedConfigs, scriptsRef.current, remoteSettingsRef.current, false, filtered);
+        await saveStateToNative(
+          updatedConfigs,
+          scriptsRef.current,
+          remoteSettingsRef.current,
+          false,
+          filtered,
+          bundlesRef.current,
+        );
       },
     });
   };
@@ -1217,19 +1478,27 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       }
       return false;
     }
+    if (remoteSaveTimerRef.current) {
+      clearTimeout(remoteSaveTimerRef.current);
+      remoteSaveTimerRef.current = null;
+    }
     const next: RemoteSettings = {
       ...remoteSettingsRef.current,
       enabled: true,
       serverUrl: parsed.serverUrl,
       ...(parsed.token !== undefined ? { token: parsed.token } : {}),
     };
-    setRemoteSettings(next);
     remoteSettingsRef.current = next;
+    setRemoteSettings(next);
     saveStateToNative(configsRef.current, scriptsRef.current, next, true);
     if (daemonBackendRef.current === 'privileged') {
-      XHermesModule?.setDaemonRemoteEnabled?.(true).catch(() => {});
-    } else {
-      xhmpClientRef.current?.connect(next);
+      // Push updated snapshot FIRST before enabling daemon remote so daemon never connects with stale URL/token
+      (async () => {
+        try {
+          await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
+          await XHermesModule?.setDaemonRemoteEnabled?.(true);
+        } catch {}
+      })();
     }
     showNotice(
       t('notice.pairedTitle'),
@@ -1238,20 +1507,32 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       parsed.serverUrl,
     );
     return true;
-  }, [parsePairingPayload]);
+  }, [buildDaemonSnapshot, showNotice, t]);
+
+  const settingsReadyRef = useRef(false);
+  settingsReadyRef.current = !loading && daemonInitialized;
 
   useEffect(() => {
     Linking.getInitialURL()
       .then(url => {
         if (url && url.toLowerCase().startsWith('xhermes://pair')) {
-          applyPairingPayload(url, true);
+          if (settingsReadyRef.current) {
+            applyPairingPayload(url, true);
+          } else {
+            // Buffer cold-start deep link until loadSettings() populates refs (prevents wiping saved user data!)
+            pendingPairingUrlRef.current = url;
+          }
         }
       })
       .catch(() => {});
 
     const sub = Linking.addEventListener('url', event => {
       if (event?.url && event.url.toLowerCase().startsWith('xhermes://pair')) {
-        applyPairingPayload(event.url, true);
+        if (settingsReadyRef.current) {
+          applyPairingPayload(event.url, true);
+        } else {
+          pendingPairingUrlRef.current = event.url;
+        }
       }
     });
     return () => {
@@ -1259,8 +1540,20 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     };
   }, [applyPairingPayload]);
 
+  useEffect(() => {
+    if (!loading && daemonInitialized && pendingPairingUrlRef.current) {
+      const queuedUrl = pendingPairingUrlRef.current;
+      pendingPairingUrlRef.current = null;
+      applyPairingPayload(queuedUrl, true);
+    }
+  }, [loading, daemonInitialized, applyPairingPayload]);
+
   const handleScanQrPair = async () => {
     try {
+      if (!XHermesModule?.scanQrCode) {
+        showNotice(t('common.error'), t('notice.qrScanErrorTitle'), 'danger');
+        return;
+      }
       if (Platform.OS === 'android') {
         const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA, {
           title: t('notice.cameraPermTitle'),
@@ -1286,13 +1579,14 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       if (applyPairingPayload(value, true)) return;
     }
     const next = { ...remoteSettingsRef.current, [key]: value };
+    remoteSettingsRef.current = next;
     setRemoteSettings(next);
     if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
     if (key === 'enabled') {
       saveStateToNative(configsRef.current, scriptsRef.current, next, true);
     } else {
       remoteSaveTimerRef.current = setTimeout(() => {
-        saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+        saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true);
       }, 450);
     }
   };
@@ -1301,12 +1595,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   const handleAddNewPackage = (packageNameStr: string) => {
     const pkg = packageNameStr.trim();
     if (!pkg) { showNotice(t('notice.warning'), t('notice.invalidPackageMsg'), 'warning'); return; }
-    if (configs.some(c => c.targetPackage.toLowerCase() === pkg.toLowerCase())) {
+    if (configsRef.current.some(c => c.targetPackage.toLowerCase() === pkg.toLowerCase())) {
       showNotice(t('notice.warning'), t('notice.duplicatePackageMsg'), 'warning', pkg); return;
     }
     const newId = Math.random().toString(36).substring(2, 9);
-    const defaultPre = scripts.find(sc => sc.type === 'pre')?.id || null;
-    const defaultPost = scripts.find(sc => sc.type === 'post')?.id || null;
+    const defaultPre = scriptsRef.current.find(sc => sc.type === 'pre')?.id || null;
+    const defaultPost = scriptsRef.current.find(sc => sc.type === 'post')?.id || null;
     const newConfig: PackageConfig = {
       id: newId, targetPackage: pkg, enabled: true,
       preScriptId: defaultPre, postScriptId: defaultPost,
@@ -1315,15 +1609,16 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       enableWebViewDebugging: false, webViewUrl: '',
       hollowProcess: false,
     };
-    const newConfigs = [...configs, newConfig];
+    const newConfigs = [...configsRef.current, newConfig];
+    configsRef.current = newConfigs;
     setConfigs(newConfigs);
     setSelectedConfigId(newId);
     setNewPackageInput('');
-    saveStateToNative(newConfigs, scripts);
+    saveStateToNative(newConfigs, scriptsRef.current);
   };
 
   const handleDeletePackage = (id: string) => {
-    const target = configs.find(c => c.id === id);
+    const target = configsRef.current.find(c => c.id === id);
     setConfirmDialog({
       visible: true,
       title: t('dialog.removeAppTitle'),
@@ -1334,7 +1629,12 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       cancelLabel: t('common.cancel'),
       destructive: true,
       onConfirm: () => {
+        if (configSaveTimerRef.current) {
+          clearTimeout(configSaveTimerRef.current);
+          configSaveTimerRef.current = null;
+        }
         const filtered = configsRef.current.filter(c => c.id !== id);
+        configsRef.current = filtered;
         setConfigs(filtered);
         if (selectedConfigId === id) setSelectedConfigId(filtered[0]?.id || null);
         saveStateToNative(filtered, scriptsRef.current);
@@ -1344,18 +1644,30 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
 
   const updateConfigField = (field: keyof PackageConfig, value: any) => {
     if (!selectedConfigId) return;
-    const updated = configs.map(c => {
+    const updated = configsRef.current.map(c => {
       if (c.id === selectedConfigId) {
         if (field === 'injectWebView' && value === true)
-          return { ...c, injectWebView: true, preScriptEnabled: false, postScriptEnabled: false };
+          return { ...c, injectWebView: true, blockOriginalBundle: true, preScriptEnabled: false, postScriptEnabled: false };
         if (field === 'blockOriginalBundle' && value === false)
           return { ...c, blockOriginalBundle: false, injectWebView: false, enableWebViewDebugging: false };
         return { ...c, [field]: value };
       }
       return c;
     });
+    configsRef.current = updated;
     setConfigs(updated);
-    saveStateToNative(updated, scripts);
+    const shouldDebounce = field === 'webViewUrl' || field === 'fridaGadget';
+    if (configSaveTimerRef.current) {
+      clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+    }
+    if (shouldDebounce) {
+      configSaveTimerRef.current = setTimeout(() => {
+        saveStateToNative(configsRef.current, scriptsRef.current);
+      }, 350);
+    } else {
+      saveStateToNative(updated, scriptsRef.current);
+    }
   };
 
   // ── Script Management ──────────────────────────────────────────────────────
@@ -1363,30 +1675,37 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     const name = newScriptName.trim();
     if (!name) { showNotice(t('common.error'), t('notice.emptyScriptNameMsg'), 'warning'); return; }
     const newId = `script-custom-${Math.random().toString(36).substring(2, 9)}`;
-    const newScript: SavedScript = { id: newId, name, code: newScriptCode.trim() || '// Yeni kod buraya\n', type: newScriptType };
-    const updatedScripts = [...scripts, newScript];
+    const newScript: SavedScript = {
+      id: newId,
+      name,
+      code: newScriptCode.trim() || t('scripts.defaultNewCode'),
+      type: newScriptType,
+    };
+    const updatedScripts = [...scriptsRef.current, newScript];
+    scriptsRef.current = updatedScripts;
     setScripts(updatedScripts);
     setSelectedScriptId(newId);
     setNewScriptName('');
     setNewScriptCode('');
-    saveStateToNative(configs, updatedScripts);
+    saveStateToNative(configsRef.current, updatedScripts);
   };
 
   const handleUpdateScript = (id: string, updatedCode: string, updatedName?: string) => {
-    const updated = scripts.map(sc => {
+    const updated = scriptsRef.current.map(sc => {
       if (sc.id === id) return { ...sc, code: updatedCode, name: updatedName?.trim() || sc.name };
       return sc;
     });
+    scriptsRef.current = updated;
     setScripts(updated);
     if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
     scriptSaveTimerRef.current = setTimeout(() => {
-      saveStateToNative(configsRef.current, updated);
+      saveStateToNative(configsRef.current, scriptsRef.current);
     }, 600);
   };
 
   const handleDeleteScript = (id: string) => {
     if (id.startsWith('default-')) { showNotice(t('common.error'), t('notice.defaultScriptLockedMsg'), 'warning'); return; }
-    const target = scripts.find(sc => sc.id === id);
+    const target = scriptsRef.current.find(sc => sc.id === id);
     setConfirmDialog({
       visible: true,
       title: t('dialog.deleteScriptTitle'),
@@ -1397,12 +1716,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       cancelLabel: t('common.cancel'),
       tone: 'danger',
       onConfirm: () => {
+        if (scriptSaveTimerRef.current) {
+          clearTimeout(scriptSaveTimerRef.current);
+          scriptSaveTimerRef.current = null;
+        }
         const filteredScripts = scriptsRef.current.filter(sc => sc.id !== id);
         const updatedConfigs = configsRef.current.map(c => ({
           ...c,
           preScriptId: c.preScriptId === id ? null : c.preScriptId,
           postScriptId: c.postScriptId === id ? null : c.postScriptId,
         }));
+        scriptsRef.current = filteredScripts;
+        configsRef.current = updatedConfigs;
         setScripts(filteredScripts);
         setConfigs(updatedConfigs);
         if (selectedScriptId === id) setSelectedScriptId(filteredScripts[0]?.id || null);
@@ -1421,11 +1746,37 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
       cancelLabel: t('common.cancel'),
       tone: 'danger',
       onConfirm: async () => {
+        if (scriptSaveTimerRef.current) { clearTimeout(scriptSaveTimerRef.current); scriptSaveTimerRef.current = null; }
+        if (remoteSaveTimerRef.current) { clearTimeout(remoteSaveTimerRef.current); remoteSaveTimerRef.current = null; }
+        if (configSaveTimerRef.current) { clearTimeout(configSaveTimerRef.current); configSaveTimerRef.current = null; }
+        if (bundleOptSaveTimerRef.current) { clearTimeout(bundleOptSaveTimerRef.current); bundleOptSaveTimerRef.current = null; }
+
+        for (const b of bundlesRef.current) {
+          try { await XHermesModule?.deleteBundleFiles?.(b.id); } catch {}
+        }
+        for (const l of dynamicLibrariesRef.current) {
+          try { await XHermesModule?.deleteDynamicLibraryFile?.(l.fileName); } catch {}
+        }
+
+        xhmpClientRef.current?.disconnect();
+        try { await XHermesModule?.setDaemonRemoteEnabled?.(false); } catch {}
+
+        const freshRemote = createDefaultRemoteSettings();
+        configsRef.current = [];
+        scriptsRef.current = DEFAULT_SCRIPTS;
+        dynamicLibrariesRef.current = [];
+        bundlesRef.current = [];
+        remoteSettingsRef.current = freshRemote;
+
         setConfigs([]);
         setScripts(DEFAULT_SCRIPTS);
+        setDynamicLibraries([]);
+        setBundles([]);
+        setRemoteSettings(freshRemote);
         setSelectedConfigId(null);
         setSelectedScriptId(null);
-        if (XHermesModule) await XHermesModule.saveConfigs('[]');
+        setSelectedBundleDetailId(null);
+        await saveStateToNative([], DEFAULT_SCRIPTS, freshRemote, true, [], []);
         showToast(t('toast.allDataReset'));
       },
     });
@@ -1434,6 +1785,10 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   // ── Computed ────────────────────────────────────────────────────────────────
   const selectedConfig = configs.find(c => c.id === selectedConfigId);
   const selectedScript = scripts.find(sc => sc.id === selectedScriptId);
+  const selectedBundleDetail = useMemo(
+    () => (selectedBundleDetailId ? bundles.find(b => b.id === selectedBundleDetailId) ?? null : null),
+    [bundles, selectedBundleDetailId],
+  );
   const activeHookCount = configs.filter(c => c.enabled).length;
   const activeBundleCount = bundles.filter(b => b.enabled).length;
   const topBarTitle =
@@ -1461,8 +1816,9 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
   }
 
   return (
+    <SafeAreaProvider>
     <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
-    <ThemeCtx.Provider value={{ C, s }}>
+    <ThemeCtx.Provider value={themeCtxValue}>
     <AppShell
       themeMode={themeMode}
       navLayout={navLayout}
@@ -1487,20 +1843,18 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
           <BundleDetailModal
             bundle={selectedBundleDetail}
             shizukuReady={shizukuReady}
-            onClose={() => setSelectedBundleDetail(null)}
+            onClose={() => setSelectedBundleDetailId(null)}
             onToggleEnabled={(bundle, enabled) => {
               handleToggleBundle(bundle.id, enabled);
-              setSelectedBundleDetail({ ...bundle, enabled });
             }}
             onUpdateOptions={(bundle, nextValues) => {
               handleUpdateBundleOptions(bundle.id, nextValues);
-              setSelectedBundleDetail({ ...bundle, optionValues: nextValues });
             }}
             onRestartPackage={handleRestartPackage}
             onDeleteBundle={handleDeleteBundle}
             onInspectLibrarySymbols={lib => {
-              returnBundleDetailRef.current = selectedBundleDetail;
-              setSelectedBundleDetail(null);
+              returnBundleDetailIdRef.current = selectedBundleDetailId;
+              setSelectedBundleDetailId(null);
               handleInspectLibrarySymbols(lib);
             }}
           />
@@ -1513,10 +1867,11 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
             search={symbolsSearch}
             onChangeSearch={setSymbolsSearch}
             onClose={() => {
+              symbolsReqIdRef.current++;
               setSymbolsModalLib(null);
-              if (returnBundleDetailRef.current) {
-                setSelectedBundleDetail(returnBundleDetailRef.current);
-                returnBundleDetailRef.current = null;
+              if (returnBundleDetailIdRef.current) {
+                setSelectedBundleDetailId(returnBundleDetailIdRef.current);
+                returnBundleDetailIdRef.current = null;
               }
             }}
           />
@@ -1589,7 +1944,7 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               bundles={bundles}
               shizukuReady={shizukuReady}
               onPickAndInstallBundle={handlePickAndInstallBundle}
-              onOpenBundleDetail={setSelectedBundleDetail}
+              onOpenBundleDetail={b => setSelectedBundleDetailId(b.id)}
               onToggleBundle={handleToggleBundle}
               onRestartPackage={handleRestartPackage}
               onDeleteBundle={handleDeleteBundle}
@@ -1610,7 +1965,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               selectedScript={selectedScript}
               onSelectScript={sc => {
                 setSelectedScriptId(sc.id);
-                setNewScriptCode(sc.code);
               }}
               onUpdateScript={(id, code) => handleUpdateScript(id, code)}
               onDeleteScript={handleDeleteScript}
@@ -1654,11 +2008,21 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
               remoteError={remoteError}
               onUpdateRemoteSetting={updateRemoteSetting}
               onConnectRemoteNow={() => {
+                if (remoteSaveTimerRef.current) {
+                  clearTimeout(remoteSaveTimerRef.current);
+                  remoteSaveTimerRef.current = null;
+                }
                 const next = { ...remoteSettingsRef.current, enabled: true };
+                remoteSettingsRef.current = next;
                 setRemoteSettings(next);
                 saveStateToNative(configsRef.current, scriptsRef.current, next, true);
                 if (daemonBackendRef.current === 'privileged') {
-                  XHermesModule?.setDaemonRemoteEnabled?.(true).catch(() => {});
+                  (async () => {
+                    try {
+                      await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
+                      await XHermesModule?.setDaemonRemoteEnabled?.(true);
+                    } catch {}
+                  })();
                 } else {
                   xhmpClientRef.current?.connect(next);
                 }
@@ -1689,5 +2053,6 @@ const ADAPTIVE_TOP_OFFSET = Math.max(60, Platform.OS === 'android' ? (StatusBar.
     </AppShell>
     </ThemeCtx.Provider>
     </I18nProvider>
+    </SafeAreaProvider>
   );
 }

@@ -54,7 +54,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const { t } = useI18n();
 
   const shizukuIdentity =
-    shizukuStatus.uid === 0 ? 'Root (UID 0)' : `Shell (UID ${shizukuStatus.uid})`;
+    shizukuStatus.uid === 0
+      ? t('home.identityRoot')
+      : shizukuStatus.uid >= 0
+        ? t('home.identityShell', { uid: shizukuStatus.uid })
+        : t('home.identityUnknown');
 
   return (
     <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
@@ -62,7 +66,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <View
         style={[
           s.heroCard,
-          { borderColor: isActive ? 'rgba(168,218,181,0.32)' : 'rgba(242,184,181,0.28)' },
+          { borderColor: isActive ? C.successContainer : C.errorContainer },
         ]}
       >
         <View style={s.heroTop}>
@@ -132,7 +136,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ]}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
             <View
               style={[
                 s.heroDot,
@@ -148,7 +152,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 },
               ]}
             />
-            <View style={{ flex: 1 }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: C.onSurface }}>
                 {shizukuReady
                   ? shizukuStatus.isSui
@@ -196,19 +200,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <View style={s.statsRow}>
         <TouchableOpacity style={s.statCard} onPress={() => onNavigateTab('apps')} activeOpacity={0.75}>
           <Text style={s.statValue}>{configs.length}</Text>
-          <Text style={s.statLabel} numberOfLines={1}>{t('home.statApps')}</Text>
+          <Text style={s.statLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>{t('home.statApps')}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.statCard} onPress={() => onNavigateTab('apps')} activeOpacity={0.75}>
           <Text style={[s.statValue, { color: C.success }]}>{activeHookCount}</Text>
-          <Text style={s.statLabel} numberOfLines={1}>{t('home.statActive')}</Text>
+          <Text style={s.statLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>{t('home.statActive')}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.statCard} onPress={() => onNavigateTab('modules')} activeOpacity={0.75}>
           <Text style={[s.statValue, { color: C.tertiary }]}>{bundles.length}</Text>
-          <Text style={s.statLabel} numberOfLines={1}>{t('home.statModules')}</Text>
+          <Text style={s.statLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>{t('home.statModules')}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.statCard} onPress={() => onNavigateTab('scripts')} activeOpacity={0.75}>
           <Text style={s.statValue}>{scripts.length}</Text>
-          <Text style={s.statLabel} numberOfLines={1}>{t('home.statScripts')}</Text>
+          <Text style={s.statLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>{t('home.statScripts')}</Text>
         </TouchableOpacity>
       </View>
 
@@ -237,7 +241,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             .filter(c => c.enabled)
             .map((c, idx, arr) => (
               <View
-                key={c.id}
+                key={`cfg-${c.id}`}
                 style={[
                   s.hookItem,
                   idx === arr.length - 1 && activeBundleCount === 0 && { borderBottomWidth: 0, paddingBottom: 2 },
@@ -246,7 +250,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <View style={s.hookDot} />
                 <Text style={s.hookText} numberOfLines={1} ellipsizeMode="middle">{c.targetPackage}</Text>
                 {c.injectWebView && (
-                  <View style={s.hookBadge}><Text style={s.hookBadgeText}>WebView</Text></View>
+                  <View style={s.hookBadge}><Text style={s.hookBadgeText}>{t('modules.badgeWebView')}</Text></View>
                 )}
               </View>
             ))}
@@ -254,7 +258,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             .filter(b => b.enabled)
             .map((b, idx, arr) => (
               <View
-                key={b.id}
+                key={`bnd-${b.id}`}
                 style={[
                   s.hookItem,
                   idx === arr.length - 1 && { borderBottomWidth: 0, paddingBottom: 2 },

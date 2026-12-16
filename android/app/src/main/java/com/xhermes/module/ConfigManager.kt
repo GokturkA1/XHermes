@@ -1,5 +1,6 @@
 package com.xhermes.module
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -7,6 +8,12 @@ import android.os.Process
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class DynamicLibRuntimeEntry(
     val id: String,
@@ -16,32 +23,57 @@ data class DynamicLibRuntimeEntry(
     val loadStage: String,
     val sourcePath: String,
     val hermesExportHint: String,
-    var stagedPath: String? = null,
-    var loaded: Boolean = false,
-    var error: String? = null,
+    @Volatile var stagedPath: String? = null,
+    @Volatile var loaded: Boolean = false,
+    @Volatile var error: String? = null,
 )
 
 object ConfigManager {
-    var preScript = ""
-    var postScript = ""
-    var preScriptEnabled = false
-    var postScriptEnabled = false
-    var blockOriginalBundle = false
-    var injectWebView = false
-    var enableWebViewDebugging = false
-    var webViewUrl = ""
-    var hollowProcess = false
-    var preScriptPath: String? = null
-    var postScriptPath: String? = null
-    var preludeScriptPath: String? = null
+    @Volatile var preScript = ""
+    @Volatile var postScript = ""
+    @Volatile var preScriptEnabled = false
+    @Volatile var postScriptEnabled = false
+    @Volatile var blockOriginalBundle = false
+    @Volatile var injectWebView = false
+    @Volatile var enableWebViewDebugging = false
+    @Volatile var webViewUrl = ""
+    @Volatile var hollowProcess = false
+    @Volatile var preScriptPath: String? = null
+    @Volatile var postScriptPath: String? = null
+    @Volatile var preludeScriptPath: String? = null
 
-    var dynamicLibrariesEnabled = false
-    var bundleOptionsJson: JSONObject = JSONObject()
-    var fridaGadgetMeta: JSONObject? = null
-    val dynamicLibraries = mutableListOf<DynamicLibRuntimeEntry>()
-    private val loadedLibraryIds = mutableSetOf<String>()
+    @Volatile var dynamicLibrariesEnabled = false
+    @Volatile var bundleOptionsJson: JSONObject = JSONObject()
+    @Volatile var fridaGadgetMeta: JSONObject? = null
+    val dynamicLibraries = CopyOnWriteArrayList<DynamicLibRuntimeEntry>()
+    private val loadedLibraryIds = ConcurrentHashMap.newKeySet<String>()
 
-    fun getProcessAbi(): String {
+    fun getProcessAbi(context: Context? = null): String {
+        // 1. Prefer target app's actual primaryCpuAbi (handles Houdini / libndk_translation emulators)
+        if (context != null) {
+            try {
+                val appInfo = context.applicationInfo
+                val primaryField = appInfo.javaClass.getDeclaredField("primaryCpuAbi")
+                primaryField.isAccessible = true
+                val primary = (primaryField.get(appInfo) as? String)?.trim()
+                if (!primary.isNullOrEmpty()) return primary
+            } catch (_: Throwable) {}
+
+            try {
+                val nativeDir = context.applicationInfo.nativeLibraryDir
+                if (!nativeDir.isNullOrEmpty()) {
+                    val last = File(nativeDir).name.lowercase(Locale.ROOT)
+                    when (last) {
+                        "arm64" -> return "arm64-v8a"
+                        "arm" -> return "armeabi-v7a"
+                        "x86_64" -> return "x86_64"
+                        "x86" -> return "x86"
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // 2. Fallback to Process.is64Bit() + Build.SUPPORTED_ABIS
         val is64 = try {
             Process.is64Bit()
         } catch (_: Throwable) {
@@ -56,33 +88,125 @@ object ConfigManager {
         return abis.firstOrNull() ?: if (is64) "arm64-v8a" else "armeabi-v7a"
     }
 
-    fun loadConfig(context: Context, packageName: String, moduleAppInfo: android.content.pm.ApplicationInfo?): Boolean {
+    private fun buildProviderLibUri(safeRelPath: String): Uri {
+        val builder = Uri.Builder()
+            .scheme("content")
+            .authority("com.xhermes.provider")
+            .appendPath("libs")
+        for (seg in safeRelPath.split("/")) {
+            if (seg.isNotEmpty()) builder.appendPath(seg)
+        }
+        return builder.build()
+    }
+
+    private fun sha256File(file: File): String? {
+        if (!file.exists() || !file.isFile) return null
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(16384)
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Stages a binary file atomically using temp + rename (never truncates an existing mmap'd .so inode
+     * in multi-process target apps, preventing SIGBUS). Skips replacement if SHA-256 matches.
+     */
+    private fun stageBinaryAtomically(destFile: File, expectedSha256: String?, openSource: () -> InputStream?): Boolean {
+        val parent = destFile.parentFile ?: return false
+        if (!parent.exists()) parent.mkdirs()
+
+        // Fast skip if already staged with identical content
+        if (!expectedSha256.isNullOrEmpty() && destFile.exists() && destFile.length() > 0L) {
+            val existingHash = sha256File(destFile)
+            if (existingHash != null && existingHash.equals(expectedSha256, ignoreCase = true)) {
+                destFile.setReadable(true, true)
+                destFile.setExecutable(true, true)
+                destFile.setWritable(false, false)
+                return true
+            }
+        }
+
+        val input = openSource() ?: return false
+        val tmpFile = File.createTempFile("xh_so_", ".tmp", parent)
+        return try {
+            val md = MessageDigest.getInstance("SHA-256")
+            input.use { src ->
+                tmpFile.outputStream().use { out ->
+                    val buf = ByteArray(32768)
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            val newHash = md.digest().joinToString("") { "%02x".format(it) }
+            if (destFile.exists() && destFile.length() > 0L) {
+                val existingHash = sha256File(destFile)
+                if (existingHash != null && existingHash.equals(newHash, ignoreCase = true)) {
+                    tmpFile.delete()
+                    destFile.setReadable(true, true)
+                    destFile.setExecutable(true, true)
+                    destFile.setWritable(false, false)
+                    return true
+                }
+            }
+            tmpFile.setReadable(true, true)
+            tmpFile.setExecutable(true, true)
+            tmpFile.setWritable(false, false)
+            if (!tmpFile.renameTo(destFile)) {
+                // Unlink existing inode before rename so any other process holding mmap stays valid (no SIGBUS)
+                destFile.delete()
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.delete()
+                    return false
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    private fun writeTextAtomically(destFile: File, content: String) {
+        val parent = destFile.parentFile ?: return
+        if (!parent.exists()) parent.mkdirs()
+        val tmpFile = File.createTempFile("xh_txt_", ".tmp", parent)
+        try {
+            tmpFile.writeText(content, Charsets.UTF_8)
+            tmpFile.setReadable(true, true)
+            if (!tmpFile.renameTo(destFile)) {
+                destFile.delete()
+                if (!tmpFile.renameTo(destFile)) {
+                    tmpFile.copyTo(destFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            }
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    fun loadConfig(context: Context, packageName: String, @Suppress("UNUSED_PARAMETER") moduleAppInfo: android.content.pm.ApplicationInfo?): Boolean {
         try {
             var configsJson: String? = null
 
             XLog.i("Querying ContentProvider IPC...")
-            var moduleCtx: Context? = null
-            if (moduleAppInfo != null) {
-                try {
-                    val method = context.javaClass.getMethod(
-                        "createApplicationContext",
-                        android.content.pm.ApplicationInfo::class.java,
-                        Int::class.javaPrimitiveType
-                    )
-                    moduleCtx = method.invoke(context, moduleAppInfo, Context.CONTEXT_IGNORE_SECURITY) as Context
-                    XLog.i("Successfully created module context from ApplicationInfo directly.")
-                } catch (e: Throwable) {
-                    XLog.w("createApplicationContext reflection failed: " + e.message)
-                }
-            }
-
-            if (moduleCtx == null) {
-                try {
-                    moduleCtx = context.createPackageContext("com.xhermes", Context.CONTEXT_IGNORE_SECURITY)
-                } catch (_: Throwable) {}
-            }
-
-            val resolver = moduleCtx?.contentResolver ?: context.contentResolver
+            // Always use the target app's own application ContentResolver (avoids foreign ContextImpl leak & Android 12+ AttributionSource errors)
+            val resolver = context.applicationContext?.contentResolver ?: context.contentResolver
             try {
                 val uri = Uri.parse("content://com.xhermes.provider/settings")
                 val cursor = resolver.query(uri, null, null, null, null)
@@ -111,13 +235,11 @@ object ConfigManager {
             val jsonArray = JSONArray(configsJson)
             var matchedConfig: JSONObject? = null
             for (i in 0 until jsonArray.length()) {
-                val config = jsonArray.getJSONObject(i)
+                val config = jsonArray.optJSONObject(i) ?: continue
                 val target = config.optString("targetPackage", "").trim()
                 val enabled = config.optBoolean("enabled", false)
-                if (target.equals(packageName, ignoreCase = true)) {
-                    if (enabled) {
-                        matchedConfig = config
-                    }
+                if (target.equals(packageName, ignoreCase = true) && enabled) {
+                    matchedConfig = config
                     break
                 }
             }
@@ -146,17 +268,21 @@ object ConfigManager {
             dynamicLibraries.clear()
             loadedLibraryIds.clear()
             fridaGadgetMeta = null
+
+            val fgJson = matchedConfig.optJSONObject("fridaGadget")
+            val fridaActive = dynamicLibrariesEnabled && fgJson != null && fgJson.optBoolean("enabled", false)
+            if (!fridaActive) {
+                try {
+                    val libsDir = File(context.filesDir, "xhermes_libs")
+                    File(libsDir, "libfrida-gadget.config.so").takeIf { it.exists() }?.delete()
+                    File(libsDir, "frida-gadget-script.js").takeIf { it.exists() }?.delete()
+                } catch (_: Throwable) {}
+            }
+
             if (dynamicLibrariesEnabled) {
                 stageAndInitFfiBridge(context, resolver)
-                val fgJson = matchedConfig.optJSONObject("fridaGadget")
-                if (fgJson != null && fgJson.optBoolean("enabled", false)) {
+                if (fridaActive && fgJson != null) {
                     stageFridaGadget(context, resolver, fgJson)
-                } else {
-                    try {
-                        val libsDir = File(context.filesDir, "xhermes_libs")
-                        File(libsDir, "libfrida-gadget.config.so").takeIf { it.exists() }?.delete()
-                        File(libsDir, "frida-gadget-script.js").takeIf { it.exists() }?.delete()
-                    } catch (_: Throwable) {}
                 }
                 val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
                 if (libsJson != null) {
@@ -164,14 +290,14 @@ object ConfigManager {
                 }
             }
 
-            // Write scripts into the target application's private internal storage
+            // Write scripts atomically into the target application's private internal storage
             val filesDir = context.filesDir
             if (filesDir != null) {
                 val beforeFile = File(filesDir, "before-hermes-hook.js")
                 val afterFile = File(filesDir, "hermes-hook.js")
 
                 if (preScriptEnabled && preScript.isNotEmpty()) {
-                    beforeFile.writeText(preScript)
+                    writeTextAtomically(beforeFile, preScript)
                     preScriptPath = beforeFile.absolutePath
                     XLog.i("Pre-script written to target app storage: $preScriptPath")
                 } else {
@@ -180,7 +306,7 @@ object ConfigManager {
                 }
 
                 if (postScriptEnabled && postScript.isNotEmpty()) {
-                    afterFile.writeText(postScript)
+                    writeTextAtomically(afterFile, postScript)
                     postScriptPath = afterFile.absolutePath
                     XLog.i("Post-script written to target app storage: $postScriptPath")
                 } else {
@@ -198,26 +324,23 @@ object ConfigManager {
 
     private fun stageAndInitFfiBridge(
         context: Context,
-        resolver: android.content.ContentResolver,
+        resolver: ContentResolver,
     ) {
         try {
-            val processAbi = getProcessAbi()
+            val processAbi = getProcessAbi(context)
             val targetLibsDir = File(context.filesDir, "xhermes_libs")
             if (!targetLibsDir.exists()) targetLibsDir.mkdirs()
 
             val destFile = File(targetLibsDir, "libxhermes_ffi.so")
-            val ffiUri = Uri.parse("content://com.xhermes.provider/ffi/$processAbi")
-            var copied = false
-            resolver.openInputStream(ffiUri)?.use { input ->
-                destFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-                copied = true
-            }
+            val ffiUri = Uri.Builder()
+                .scheme("content")
+                .authority("com.xhermes.provider")
+                .appendPath("ffi")
+                .appendPath(processAbi)
+                .build()
+            val staged = stageBinaryAtomically(destFile, null) { resolver.openInputStream(ffiUri) }
 
-            if (copied && destFile.exists()) {
-                destFile.setReadable(true, true)
-                destFile.setExecutable(true, true)
+            if (staged && destFile.exists()) {
                 NativeFfiBridge.init(destFile.absolutePath)
             } else {
                 XLog.w("Could not stream libxhermes_ffi.so for ABI $processAbi")
@@ -229,11 +352,11 @@ object ConfigManager {
 
     private fun stageFridaGadget(
         context: Context,
-        resolver: android.content.ContentResolver,
+        resolver: ContentResolver,
         fgObj: JSONObject,
     ) {
-        val processAbi = getProcessAbi()
-        val abi = fgObj.optString("abi", "any").trim().lowercase()
+        val processAbi = getProcessAbi(context)
+        val abi = fgObj.optString("abi", "any").trim().lowercase(Locale.ROOT)
         if (abi != "any" && abi.isNotEmpty() && !abi.equals(processAbi, ignoreCase = true)) {
             XLog.w("Skipping Frida Gadget (ABI mismatch: lib=$abi, process=$processAbi)")
             return
@@ -244,11 +367,14 @@ object ConfigManager {
 
         val rawRelPath = fgObj.optString("fileName", "libfrida-gadget.so").replace('\\', '/').trimStart('/')
         val sourcePath = fgObj.optString("sourcePath", "").trim()
-        val mode = fgObj.optString("mode", "listen").trim().lowercase()
-        val address = fgObj.optString("address", "127.0.0.1").trim().ifEmpty { "127.0.0.1" }
+        val expectedSha = fgObj.optString("sha256", "").trim().ifEmpty { null }
+        val mode = fgObj.optString("mode", "listen").trim().lowercase(Locale.ROOT)
+        val address = fgObj.optString("address", "").trim()
+            .ifEmpty { fgObj.optString("host", "").trim() }
+            .ifEmpty { "127.0.0.1" }
         val port = fgObj.optInt("port", 27042).let { if (it in 1..65535) it else 27042 }
         val scriptCode = fgObj.optString("scriptCode", "")
-        val loadStage = fgObj.optString("loadStage", "early").trim().lowercase()
+        val loadStage = fgObj.optString("loadStage", "early").trim().lowercase(Locale.ROOT)
 
         val gadgetFile = File(targetLibsDir, "libfrida-gadget.so")
         val configFile = File(targetLibsDir, "libfrida-gadget.config.so")
@@ -266,13 +392,11 @@ object ConfigManager {
 
         try {
             var copied = false
-            if (rawRelPath.isNotEmpty() && !rawRelPath.contains("..")) {
+            val segs = rawRelPath.split("/")
+            if (rawRelPath.isNotEmpty() && segs.none { it.isEmpty() || it == "." || it == ".." }) {
                 try {
-                    val libUri = Uri.parse("content://com.xhermes.provider/libs/$rawRelPath")
-                    resolver.openInputStream(libUri)?.use { input ->
-                        gadgetFile.outputStream().use { output -> input.copyTo(output) }
-                        copied = true
-                    }
+                    val libUri = buildProviderLibUri(rawRelPath)
+                    copied = stageBinaryAtomically(gadgetFile, expectedSha) { resolver.openInputStream(libUri) }
                 } catch (e: Throwable) {
                     XLog.w("Provider stream failed for Frida Gadget '$rawRelPath': ${e.message}")
                 }
@@ -280,20 +404,15 @@ object ConfigManager {
             if (!copied && sourcePath.isNotEmpty()) {
                 val srcFile = File(sourcePath)
                 if (srcFile.exists() && srcFile.isFile) {
-                    srcFile.copyTo(gadgetFile, overwrite = true)
-                    copied = true
+                    copied = stageBinaryAtomically(gadgetFile, expectedSha) { FileInputStream(srcFile) }
                 }
             }
 
             if (copied && gadgetFile.exists()) {
-                gadgetFile.setReadable(true, true)
-                gadgetFile.setExecutable(true, true)
-
                 val interaction = JSONObject()
                 when (mode) {
                     "script" -> {
-                        scriptFile.writeText(scriptCode.ifBlank { "console.log('[XHermes] Frida Gadget script active');" })
-                        scriptFile.setReadable(true, true)
+                        writeTextAtomically(scriptFile, scriptCode.ifBlank { "console.log('[XHermes] Frida Gadget script active');" })
                         interaction.put("type", "script")
                         interaction.put("path", scriptFile.absolutePath)
                     }
@@ -313,8 +432,7 @@ object ConfigManager {
                     }
                 }
                 val gadgetConfigJson = JSONObject().put("interaction", interaction)
-                configFile.writeText(gadgetConfigJson.toString(2))
-                configFile.setReadable(true, true)
+                writeTextAtomically(configFile, gadgetConfigJson.toString(2))
 
                 entry.stagedPath = gadgetFile.absolutePath
                 fridaGadgetMeta = JSONObject().apply {
@@ -340,11 +458,11 @@ object ConfigManager {
 
     private fun stageDynamicLibraries(
         context: Context,
-        resolver: android.content.ContentResolver,
+        resolver: ContentResolver,
         libsJson: JSONArray,
     ) {
-        val processAbi = getProcessAbi()
-        val targetLibsDir = File(context.filesDir, "xhermes_libs")
+        val processAbi = getProcessAbi(context)
+        val targetLibsDir = File(context.filesDir, "xhermes_libs").canonicalFile
         if (!targetLibsDir.exists()) targetLibsDir.mkdirs()
 
         for (i in 0 until libsJson.length()) {
@@ -354,10 +472,17 @@ object ConfigManager {
             val id = obj.optString("id", "lib-$i")
             val name = obj.optString("name", "unnamed.so")
             val rawRelPath = obj.optString("fileName", name).replace('\\', '/').trimStart('/')
-            val safeRelPath = if (rawRelPath.isEmpty() || rawRelPath.contains("..")) File(name).name else rawRelPath
-            val abi = obj.optString("abi", "any").trim().lowercase()
-            val loadStage = obj.optString("loadStage", "before_bundle").trim().lowercase()
+            val rawSegs = rawRelPath.split("/")
+            val fallbackBase = File(name).name.let { if (it.isEmpty() || it == "." || it == "..") "lib_$i.so" else it }
+            val safeRelPath = if (rawRelPath.isEmpty() || rawSegs.any { it.isEmpty() || it == "." || it == ".." }) {
+                fallbackBase
+            } else {
+                rawRelPath
+            }
+            val abi = obj.optString("abi", "any").trim().lowercase(Locale.ROOT)
+            val loadStage = obj.optString("loadStage", "before_bundle").trim().lowercase(Locale.ROOT)
             val sourcePath = obj.optString("sourcePath", "").trim()
+            val expectedSha = obj.optString("sha256", "").trim().ifEmpty { null }
             val hermesExportHint = obj.optString("hermesExportHint", "").trim()
 
             if (abi != "any" && abi.isNotEmpty() && !abi.equals(processAbi, ignoreCase = true)) {
@@ -376,20 +501,20 @@ object ConfigManager {
             )
 
             try {
-                val destFile = File(targetLibsDir, safeRelPath)
+                val destFile = File(targetLibsDir, safeRelPath).canonicalFile
+                if (!destFile.path.startsWith(targetLibsDir.path + File.separator)) {
+                    entry.error = "Library path escapes target sandbox"
+                    dynamicLibraries.add(entry)
+                    continue
+                }
                 destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
                 var copied = false
 
-                // 1. Stream binary from XHermes SettingsProvider over Binder IPC
+                // 1. Stream binary from XHermes SettingsProvider over Binder IPC (atomic, SHA-256 cached)
                 if (safeRelPath.isNotEmpty()) {
                     try {
-                        val libUri = Uri.parse("content://com.xhermes.provider/libs/$safeRelPath")
-                        resolver.openInputStream(libUri)?.use { input ->
-                            destFile.outputStream().use { output ->
-                                input.copyTo(output)
-                            }
-                            copied = true
-                        }
+                        val libUri = buildProviderLibUri(safeRelPath)
+                        copied = stageBinaryAtomically(destFile, expectedSha) { resolver.openInputStream(libUri) }
                     } catch (e: Throwable) {
                         XLog.w("Provider stream failed for '$safeRelPath': ${e.message}")
                     }
@@ -399,14 +524,11 @@ object ConfigManager {
                 if (!copied && sourcePath.isNotEmpty()) {
                     val srcFile = File(sourcePath)
                     if (srcFile.exists() && srcFile.isFile) {
-                        srcFile.copyTo(destFile, overwrite = true)
-                        copied = true
+                        copied = stageBinaryAtomically(destFile, expectedSha) { FileInputStream(srcFile) }
                     }
                 }
 
                 if (copied && destFile.exists()) {
-                    destFile.setReadable(true, true)
-                    destFile.setExecutable(true, true)
                     entry.stagedPath = destFile.absolutePath
                     XLog.i("Staged dynamic library '$name' -> ${destFile.absolutePath}")
                 } else {
@@ -454,14 +576,21 @@ object ConfigManager {
     fun writeHermesPreludeFile(context: Context): String? {
         val path = HermesPreludeBuilder.writePreludeFile(
             context = context,
-            dynamicLibraries = dynamicLibraries,
+            dynamicLibraries = dynamicLibraries.toList(),
             bundleOptionsJson = bundleOptionsJson,
             fridaGadgetMeta = fridaGadgetMeta,
-            abi = getProcessAbi(),
+            abi = getProcessAbi(context),
         )
         if (path != null) {
             preludeScriptPath = path
         }
         return path
+    }
+
+    fun writePostBootstrapFile(context: Context): String? {
+        return HermesPreludeBuilder.writePostBootstrapFile(
+            context = context,
+            dynamicLibraries = dynamicLibraries.toList(),
+        )
     }
 }

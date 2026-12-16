@@ -75,8 +75,8 @@ export const DEFAULT_SCRIPTS: SavedScript[] = [
     code: `// Orijinal kod çalıştıktan sonra global değişkenler atama şablonu
 (function() {
   globalThis.__XHERMES_INJECTED__ = true;
-  globalThis.__XHERMES_VERSION__ = "1.5.1";
-  console.log("[+] XHermes: Ardıl modül yüklendi ve global değişkenler tanımlandı.");
+  globalThis.__XHERMES_VERSION__ = (globalThis.__XHermes && globalThis.__XHermes.version) || "2.x";
+  console.log("[+] XHermes: Post-script loaded and global flags defined.");
 })();
 `,
     type: 'post',

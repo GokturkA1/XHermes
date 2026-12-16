@@ -138,6 +138,7 @@ export type RemoteConnectionState =
   | 'error';
 
 export interface LiveLogItem {
+  _uid?: string;
   timestamp: string;
   ts: number;
   pid: number;

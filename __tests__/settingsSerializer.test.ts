@@ -83,4 +83,128 @@ describe('settingsSerializer', () => {
     expect(res.scripts.some(s => s.code === 'pre();')).toBe(true);
     expect(res.scripts.some(s => s.code === 'post();')).toBe(true);
   });
+
+  test('sanitizes */ in bundle header comments, gates manual webViewUrl on injectWebView, and validates Frida config', () => {
+    const payload = buildNativeConfigsPayload({
+      configs: [
+        {
+          id: 'cfg-2',
+          targetPackage: 'com.sec.app',
+          enabled: true,
+          preScriptId: null,
+          postScriptId: null,
+          preScriptEnabled: false,
+          postScriptEnabled: false,
+          blockOriginalBundle: false,
+          injectWebView: false,
+          enableWebViewDebugging: false,
+          webViewUrl: 'https://stale.example.com',
+          hollowProcess: false,
+          fridaGadget: {
+            enabled: true,
+            source: 'custom',
+            libraryId: 'missing-lib-id',
+            mode: 'listen',
+            address: '',
+            host: '0.0.0.0',
+            port: 99999.5,
+            scriptCode: '',
+            loadStage: 'early',
+          } as any,
+        },
+      ],
+      scripts: [],
+      remote: { enabled: false, serverUrl: '', token: '', deviceId: 'd1', deviceName: 'Dev' },
+      libraries: [
+        {
+          id: 'other-frida-lib',
+          name: 'libfrida-gadget.so',
+          fileName: 'libfrida-gadget.so',
+          abi: 'arm64-v8a',
+          loadStage: 'early',
+          enabled: true,
+        },
+      ],
+      bundles: [
+        {
+          id: 'com.sec.bnd',
+          manifestVersion: 1,
+          name: 'Evil */ alert(1); /* Name',
+          version: '1.0 */',
+          targetPackage: 'com.sec.app',
+          enabled: true,
+          installedAt: 1,
+          preScript: 'console.log(1);',
+          postScript: '',
+          libraries: [],
+          settings: {
+            blockOriginalBundle: false,
+            injectWebView: true,
+            enableWebViewDebugging: false,
+            webViewUrl: 'https://bundle.example.com',
+            hollowProcess: false,
+          },
+        },
+      ],
+      uiPrefs: { themeMode: 'dark', navLayout: 'floating', language: 'en', daemonEnabled: false, daemonMode: 'auto' },
+    });
+
+    const entry = payload.find(x => x.targetPackage === 'com.sec.app');
+    expect(entry).toBeDefined();
+    // No unescaped comment breakout inside bundle header
+    expect(entry.preScript).not.toContain('Evil */ alert(1)');
+    // Stale manual webViewUrl ignored when manual injectWebView=false, bundle webViewUrl wins
+    expect(entry.webViewUrl).toBe('https://bundle.example.com');
+    // Explicit missing libraryId must NOT silently swap to other-frida-lib
+    expect(entry.fridaGadget).toBeNull();
+
+    // Now test host fallback + invalid port normalization when libraryId is omitted
+    const payload2 = buildNativeConfigsPayload({
+      configs: [
+        {
+          id: 'cfg-3',
+          targetPackage: 'com.frida.app',
+          enabled: true,
+          preScriptId: null,
+          postScriptId: null,
+          preScriptEnabled: false,
+          postScriptEnabled: false,
+          blockOriginalBundle: false,
+          injectWebView: false,
+          enableWebViewDebugging: false,
+          webViewUrl: '',
+          hollowProcess: false,
+          fridaGadget: {
+            enabled: true,
+            source: 'custom',
+            libraryId: null,
+            mode: 'listen',
+            address: '',
+            host: '0.0.0.0',
+            port: 123.45,
+            scriptCode: '',
+            loadStage: 'early',
+          } as any,
+        },
+      ],
+      scripts: [],
+      remote: { enabled: false, serverUrl: '', token: '', deviceId: 'd1', deviceName: 'Dev' },
+      libraries: [
+        {
+          id: 'other-frida-lib',
+          name: 'libfrida-gadget.so',
+          fileName: 'libfrida-gadget.so',
+          abi: 'arm64-v8a',
+          loadStage: 'early',
+          enabled: true,
+        },
+      ],
+      bundles: [],
+      uiPrefs: { themeMode: 'dark', navLayout: 'floating', language: 'en', daemonEnabled: false, daemonMode: 'auto' },
+    });
+    const fridaEntry = payload2.find(x => x.targetPackage === 'com.frida.app');
+    expect(fridaEntry.fridaGadget).toBeTruthy();
+    expect(fridaEntry.fridaGadget.address).toBe('0.0.0.0');
+    expect(fridaEntry.fridaGadget.port).toBe(27042);
+  });
 });

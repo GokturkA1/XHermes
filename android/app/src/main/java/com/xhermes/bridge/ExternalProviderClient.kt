@@ -112,7 +112,8 @@ object ExternalProviderClient {
         extras: Bundle?,
     ): Bundle? {
         val cls = provider.javaClass
-        val callingPkg = when (Process.myUid()) {
+        val appId = Process.myUid() % 100_000
+        val callingPkg = when (appId) {
             0 -> "root"
             2000 -> "com.android.shell"
             else -> "com.xhermes"

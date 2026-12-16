@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { Modal, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 
@@ -47,11 +47,25 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
           ? C.success
           : C.primary;
   const iconGlyph = tone === 'danger' ? '✕' : tone === 'success' ? '✓' : tone === 'warning' ? '!' : 'i';
-  const confirmBg = tone === 'danger' ? C.error : tone === 'warning' ? C.warning : C.primary;
-  const confirmFg = tone === 'danger' ? '#1F0005' : tone === 'warning' ? '#241900' : C.onPrimary;
+  const confirmBg =
+    tone === 'danger'
+      ? C.error
+      : tone === 'warning'
+        ? C.warning
+        : tone === 'success'
+          ? C.success
+          : C.primary;
+  const confirmFg =
+    tone === 'danger'
+      ? C.onError
+      : tone === 'warning'
+        ? C.onWarning
+        : tone === 'success'
+          ? C.onSuccess
+          : C.onPrimary;
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View
         style={{
           flex: 1,
@@ -116,7 +130,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
             >
               <Text
                 style={{
-                  fontFamily: 'monospace',
+                  fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' }),
                   fontSize: 12.5,
                   fontWeight: '700',
                   color: C.primary,
@@ -129,12 +143,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
             </View>
           ) : null}
 
-          <Text style={{ fontSize: 13.5, lineHeight: 20, color: C.onSurfaceVar, marginBottom: 20 }}>
-            {dialog.message}
-          </Text>
+          <ScrollView style={{ maxHeight: 280, marginBottom: 20 }} bounces={false}>
+            <Text style={{ fontSize: 13.5, lineHeight: 20, color: C.onSurfaceVar }}>
+              {dialog.message}
+            </Text>
+          </ScrollView>
 
           {/* Action buttons */}
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10 }}>
             {!dialog.singleAction && (
               <TouchableOpacity
                 onPress={onClose}

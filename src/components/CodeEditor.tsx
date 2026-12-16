@@ -1,15 +1,17 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
-  SafeAreaView,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '../i18n';
 import { TOKEN_COLORS, tokenizeJavaScript } from '../utils/jsHighlighter';
 
@@ -42,42 +44,80 @@ const HIGHLIGHT_TOKEN_LIMIT = 1500;
 export const CodeEditor: React.FC<CodeEditorProps> = ({
   value,
   onChangeText,
-  placeholder = '// JavaScript kodunuzu buraya yazın...',
+  placeholder,
   minHeight = 260,
-  title = 'Kod Editörü',
+  title,
   onSave,
 }) => {
-  const [selection, setSelection] = useState({ start: value.length, end: value.length });
   const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const effectivePlaceholder = placeholder ?? t('editor.placeholder');
+  const effectiveTitle = title ?? t('editor.title');
+
+  const [selection, setSelection] = useState({ start: value.length, end: value.length });
+  const [pendingSelection, setPendingSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [fullscreen, setFullscreen] = useState(false);
   const [userHighlightPref, setUserHighlightPref] = useState(true);
-  const [history, setHistory] = useState<string[]>([value]);
-  const [historyIdx, setHistoryIdx] = useState(0);
+  const [historyState, setHistoryState] = useState<{ stack: string[]; idx: number }>({
+    stack: [value],
+    idx: 0,
+  });
   const inputRef = useRef<TextInput>(null);
+  const selectionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setHistoryState((prev) => {
+      if (prev.stack[prev.idx] === value) return prev;
+      return { stack: [value], idx: 0 };
+    });
+  }, [value]);
+
+  useEffect(() => {
+    return () => {
+      if (selectionClearTimerRef.current) clearTimeout(selectionClearTimerRef.current);
+    };
+  }, []);
 
   const isLargeFile = value.length > HIGHLIGHT_CHAR_LIMIT;
-  const tokens = useMemo(() => {
-    if (isLargeFile || !userHighlightPref) return [];
+  const { tokens, exceedsTokenLimit } = useMemo(() => {
+    if (isLargeFile) return { tokens: [], exceedsTokenLimit: false };
     const parsed = tokenizeJavaScript(value);
-    return parsed.length <= HIGHLIGHT_TOKEN_LIMIT ? parsed : [];
-  }, [value, isLargeFile, userHighlightPref]);
-  const highlightEnabled = userHighlightPref && !isLargeFile && (value.length === 0 || tokens.length > 0);
-  const lineCount = useMemo(() => {
-    let count = 1;
-    for (let i = 0; i < value.length; i++) {
-      if (value.charCodeAt(i) === 10) count++;
+    if (parsed.length > HIGHLIGHT_TOKEN_LIMIT) {
+      return { tokens: [], exceedsTokenLimit: true };
     }
-    return count;
+    return { tokens: parsed, exceedsTokenLimit: false };
+  }, [value, isLargeFile]);
+
+  const autoDisabledBySize = isLargeFile || exceedsTokenLimit;
+  const highlightEnabled = userHighlightPref && !autoDisabledBySize;
+
+  const { lineCount, maxLineChars } = useMemo(() => {
+    let count = 1;
+    let maxLen = 0;
+    let curLen = 0;
+    for (let i = 0; i < value.length; i++) {
+      if (value.charCodeAt(i) === 10) {
+        count++;
+        if (curLen > maxLen) maxLen = curLen;
+        curLen = 0;
+      } else {
+        curLen++;
+      }
+    }
+    if (curLen > maxLen) maxLen = curLen;
+    return { lineCount: count, maxLineChars: maxLen };
   }, [value]);
+
+  const gutterWidth = Math.max(38, String(lineCount).length * 8 + 18);
+  const canvasMinWidth = Math.max(260, Math.ceil(maxLineChars * 8.2) + 48);
 
   const pushHistory = (nextVal: string) => {
     const maxSnapshots = nextVal.length > 30000 ? 5 : 40;
-    setHistory((prev) => {
-      const sliced = prev.slice(0, historyIdx + 1);
-      if (sliced[sliced.length - 1] === nextVal) return sliced;
+    setHistoryState((prev) => {
+      const sliced = prev.stack.slice(0, prev.idx + 1);
+      if (sliced[sliced.length - 1] === nextVal) return prev;
       const updated = [...sliced, nextVal].slice(-maxSnapshots);
-      setHistoryIdx(updated.length - 1);
-      return updated;
+      return { stack: updated, idx: updated.length - 1 };
     });
   };
 
@@ -87,17 +127,21 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   const handleUndo = () => {
-    if (historyIdx <= 0) return;
-    const nextIdx = historyIdx - 1;
-    setHistoryIdx(nextIdx);
-    onChangeText(history[nextIdx]);
+    setHistoryState((prev) => {
+      if (prev.idx <= 0) return prev;
+      const nextIdx = prev.idx - 1;
+      onChangeText(prev.stack[nextIdx]);
+      return { ...prev, idx: nextIdx };
+    });
   };
 
   const handleRedo = () => {
-    if (historyIdx >= history.length - 1) return;
-    const nextIdx = historyIdx + 1;
-    setHistoryIdx(nextIdx);
-    onChangeText(history[nextIdx]);
+    setHistoryState((prev) => {
+      if (prev.idx >= prev.stack.length - 1) return prev;
+      const nextIdx = prev.idx + 1;
+      onChangeText(prev.stack[nextIdx]);
+      return { ...prev, idx: nextIdx };
+    });
   };
 
   const insertSnippet = (insert: string, cursorOffset: number) => {
@@ -106,9 +150,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const nextVal = value.slice(0, start) + insert + value.slice(end);
     const nextPos = start + cursorOffset;
     handleChange(nextVal);
-    setSelection({ start: nextPos, end: nextPos });
+    const nextSel = { start: nextPos, end: nextPos };
+    setSelection(nextSel);
+    setPendingSelection(nextSel);
+    if (selectionClearTimerRef.current) clearTimeout(selectionClearTimerRef.current);
+    selectionClearTimerRef.current = setTimeout(() => {
+      setPendingSelection(undefined);
+    }, 80);
     inputRef.current?.focus();
   };
+
+  const canUndo = historyState.idx > 0;
+  const canRedo = historyState.idx < historyState.stack.length - 1;
 
   const renderEditorBody = (isModal: boolean) => {
     const contentHeight = Math.max(
@@ -121,13 +174,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         {/* Top status & action bar */}
         <View style={styles.headerBar}>
           <View style={styles.metaRow}>
-            <Text style={styles.metaText}>
+            <Text style={styles.metaText} numberOfLines={1} ellipsizeMode="tail">
               {t('editor.statusLine', { lines: lineCount, kb: (value.length / 1024).toFixed(1) })}
               {!highlightEnabled ? t('editor.fastModeBadge') : ''}
             </Text>
           </View>
           <View style={styles.actionRow}>
-            {!isLargeFile && (
+            {!autoDisabledBySize && (
               <TouchableOpacity
                 onPress={() => setUserHighlightPref((v) => !v)}
                 style={[styles.iconBtn, userHighlightPref && styles.iconBtnActive]}>
@@ -136,14 +189,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             )}
             <TouchableOpacity
               onPress={handleUndo}
-              disabled={historyIdx <= 0}
-              style={[styles.iconBtn, historyIdx <= 0 && styles.iconBtnDisabled]}>
+              disabled={!canUndo}
+              style={[styles.iconBtn, !canUndo && styles.iconBtnDisabled]}>
               <Text style={styles.iconBtnText}>↶</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleRedo}
-              disabled={historyIdx >= history.length - 1}
-              style={[styles.iconBtn, historyIdx >= history.length - 1 && styles.iconBtnDisabled]}>
+              disabled={!canRedo}
+              style={[styles.iconBtn, !canRedo && styles.iconBtnDisabled]}>
               <Text style={styles.iconBtnText}>↷</Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -154,7 +207,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           </View>
         </View>
 
-        {!highlightEnabled && (
+        {autoDisabledBySize && (
           <View style={styles.largeBanner}>
             <Text style={styles.largeBannerText}>
               {t('editor.largeFileBanner', { kb: (value.length / 1024).toFixed(1) })}
@@ -188,49 +241,61 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             keyboardShouldPersistTaps="handled">
             <View style={[styles.editorRow, { minHeight: contentHeight }]}>
               {/* Line Numbers Gutter */}
-              <View style={styles.gutter}>
+              <View style={[styles.gutter, { width: gutterWidth }]}>
                 {Array.from({ length: lineCount }, (_, idx) => (
-                  <Text key={idx} style={styles.lineNumber}>
+                  <Text key={idx} style={styles.lineNumber} allowFontScaling={false}>
                     {idx + 1}
                   </Text>
                 ))}
               </View>
 
-              {/* Syntax Highlight Layer + Transparent TextInput */}
-              <View style={styles.codeCanvas}>
-                <Text
-                  style={styles.highlightLayer}
-                  pointerEvents="none"
-                  allowFontScaling={false}>
-                  {value.length === 0 ? (
-                    <Text style={styles.placeholderText}>{placeholder}</Text>
-                  ) : (
-                    tokens.map((tok, idx) => (
-                      <Text key={idx} style={{ color: TOKEN_COLORS[tok.type] }}>
-                        {tok.value}
-                      </Text>
-                    ))
-                  )}
-                  {'\n'}
-                </Text>
+              {/* Horizontally scrollable canvas so 1 logical line == 1 visual line */}
+              <ScrollView
+                horizontal
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                style={{ flex: 1 }}
+                contentContainerStyle={{ flexGrow: 1 }}>
+                <View style={[styles.codeCanvas, { minWidth: canvasMinWidth }]}>
+                  <View pointerEvents="none">
+                    <Text style={styles.highlightLayer} allowFontScaling={false}>
+                      {value.length === 0 ? (
+                        <Text style={styles.placeholderText}>{effectivePlaceholder}</Text>
+                      ) : (
+                        tokens.map((tok, idx) => (
+                          <Text key={idx} style={{ color: TOKEN_COLORS[tok.type] }}>
+                            {tok.value}
+                          </Text>
+                        ))
+                      )}
+                      {'\n'}
+                    </Text>
+                  </View>
 
-                <TextInput
-                  ref={inputRef}
-                  style={[styles.textInput, { minHeight: contentHeight }]}
-                  value={value}
-                  onChangeText={handleChange}
-                  onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
-                  multiline
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  spellCheck={false}
-                  textAlignVertical="top"
-                  underlineColorAndroid="transparent"
-                  selectionColor="#D0BCFF"
-                  cursorColor="#D0BCFF"
-                  allowFontScaling={false}
-                />
-              </View>
+                  <TextInput
+                    ref={inputRef}
+                    style={[styles.textInput, { minHeight: contentHeight }]}
+                    value={value}
+                    selection={pendingSelection}
+                    onChangeText={handleChange}
+                    onSelectionChange={(e) => {
+                      setSelection(e.nativeEvent.selection);
+                      if (pendingSelection) setPendingSelection(undefined);
+                    }}
+                    multiline
+                    scrollEnabled={false}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    textAlignVertical="top"
+                    underlineColorAndroid="transparent"
+                    selectionColor="#D0BCFF"
+                    cursorColor="#D0BCFF"
+                    allowFontScaling={false}
+                  />
+                </View>
+              </ScrollView>
             </View>
           </ScrollView>
         ) : (
@@ -241,9 +306,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               { height: isModal ? undefined : minHeight + 60, flex: isModal ? 1 : undefined },
             ]}
             value={value}
+            selection={pendingSelection}
             onChangeText={handleChange}
-            onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
-            placeholder={placeholder}
+            onSelectionChange={(e) => {
+              setSelection(e.nativeEvent.selection);
+              if (pendingSelection) setPendingSelection(undefined);
+            }}
+            placeholder={effectivePlaceholder}
             placeholderTextColor="#6E6978"
             multiline
             scrollEnabled
@@ -258,7 +327,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         )}
 
         {isModal && onSave && (
-          <View style={styles.modalFooter}>
+          <View style={[styles.modalFooter, { paddingBottom: Math.max(12, insets.bottom + 8) }]}>
             <TouchableOpacity
               style={styles.saveModalBtn}
               onPress={() => {
@@ -275,20 +344,26 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   return (
     <>
-      {renderEditorBody(false)}
+      {!fullscreen && renderEditorBody(false)}
       <Modal
         visible={fullscreen}
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={() => setFullscreen(false)}>
-        <SafeAreaView style={styles.modalRoot}>
-          <View style={styles.modalTopBar}>
-            <Text style={styles.modalTitle} numberOfLines={1}>{title}</Text>
-            <TouchableOpacity onPress={() => setFullscreen(false)} style={styles.closeBtn}>
-              <Text style={styles.closeBtnText}>{t('common.close')}</Text>
-            </TouchableOpacity>
-          </View>
-          {renderEditorBody(true)}
-        </SafeAreaView>
+        <View style={styles.modalRoot}>
+          <StatusBar barStyle="light-content" backgroundColor="#1D1B20" />
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ flex: 1 }}>
+            <View style={[styles.modalTopBar, { paddingTop: Math.max(12, insets.top + 8) }]}>
+              <Text style={styles.modalTitle} numberOfLines={1}>{effectiveTitle}</Text>
+              <TouchableOpacity onPress={() => setFullscreen(false)} style={styles.closeBtn}>
+                <Text style={styles.closeBtnText}>{t('common.close')}</Text>
+              </TouchableOpacity>
+            </View>
+            {fullscreen && renderEditorBody(true)}
+          </KeyboardAvoidingView>
+        </View>
       </Modal>
     </>
   );
@@ -318,6 +393,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#2B2930',
   },
   metaRow: {
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
     flexDirection: 'row',
     alignItems: 'center',
   },
@@ -325,9 +403,11 @@ const styles = StyleSheet.create({
     color: '#938F99',
     fontSize: 11,
     fontFamily: MONO_FONT,
+    flexShrink: 1,
   },
   actionRow: {
     flexDirection: 'row',
+    flexShrink: 0,
     gap: 6,
   },
   iconBtn: {
@@ -394,6 +474,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: LINE_HEIGHT,
     fontFamily: MONO_FONT,
+    includeFontPadding: false,
   },
   codeCanvas: {
     flex: 1,

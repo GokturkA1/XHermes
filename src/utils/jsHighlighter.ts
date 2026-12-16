@@ -35,6 +35,10 @@ const KEYWORDS = new Set([
   'yield',
 ]);
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'else', 'do',
+]);
+
 const BUILTINS = new Set([
   'Array', 'Boolean', 'Date', 'Error', 'Function', 'HermesInternal', 'JSON',
   'Java', 'Map', 'Math', 'NativeModules', 'Number', 'Object', 'Promise',
@@ -51,6 +55,7 @@ export function tokenizeJavaScript(code: string): HighlightToken[] {
   const tokens: HighlightToken[] = [];
   const len = code.length;
   let i = 0;
+  let canStartRegex = true;
 
   const push = (type: TokenType, value: string) => {
     if (!value) return;
@@ -85,6 +90,36 @@ export function tokenizeJavaScript(code: string): HighlightToken[] {
       continue;
     }
 
+    // Regex literal (prevents quotes inside /.../ from corrupting string tokenization)
+    if (ch === '/' && canStartRegex && next !== '/' && next !== '*' && next !== '\n' && next !== '') {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < len && code[j] !== '\n') {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === '[') {
+          inClass = true;
+        } else if (code[j] === ']') {
+          inClass = false;
+        } else if (code[j] === '/' && !inClass) {
+          j++;
+          while (j < len && /[dgimsuvy]/.test(code[j])) j++;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        push('string', code.slice(i, j));
+        i = j;
+        canStartRegex = false;
+        continue;
+      }
+    }
+
     // Strings & template literals
     if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
@@ -102,19 +137,31 @@ export function tokenizeJavaScript(code: string): HighlightToken[] {
         i++;
       }
       push('string', code.slice(start, i));
+      canStartRegex = false;
       continue;
     }
 
-    // Numbers
+    // Numbers (hex, decimals, signed scientific notation like 1e-5 / 1E+5)
     if (isDigit(ch) || (ch === '.' && isDigit(next))) {
       const start = i;
       if (ch === '0' && (next === 'x' || next === 'X')) {
         i += 2;
         while (i < len && /[0-9a-fA-F_]/.test(code[i])) i++;
       } else {
-        while (i < len && /[0-9._eE]/.test(code[i])) i++;
+        while (i < len) {
+          const c = code[i];
+          if (/[0-9._]/.test(c)) {
+            i++;
+          } else if (c === 'e' || c === 'E') {
+            i++;
+            if (i < len && (code[i] === '+' || code[i] === '-')) i++;
+          } else {
+            break;
+          }
+        }
       }
       push('number', code.slice(start, i));
+      canStartRegex = false;
       continue;
     }
 
@@ -134,14 +181,19 @@ export function tokenizeJavaScript(code: string): HighlightToken[] {
 
       if (KEYWORDS.has(word)) {
         push('keyword', word);
+        canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word);
       } else if (BUILTINS.has(word)) {
         push('builtin', word);
+        canStartRegex = false;
       } else if (isCall) {
         push('function', word);
+        canStartRegex = false;
       } else if (prevChar === '.') {
         push('property', word);
+        canStartRegex = false;
       } else {
         push('plain', word);
+        canStartRegex = false;
       }
       continue;
     }
@@ -149,6 +201,7 @@ export function tokenizeJavaScript(code: string): HighlightToken[] {
     // Operators & punctuation
     if ('{}()[].,:;+-*/%=!<>&|^~?'.includes(ch)) {
       push('operator', ch);
+      canStartRegex = '([{,;:=!?&|+-*%^~<>'.includes(ch);
       i++;
       continue;
     }

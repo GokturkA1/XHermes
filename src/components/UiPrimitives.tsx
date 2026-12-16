@@ -7,7 +7,7 @@ export const SectionHeader = ({ title, subtitle }: { title: string; subtitle?: s
   return (
     <View style={s.sectionHeader}>
       <Text style={s.sectionTitle}>{title}</Text>
-      {subtitle && <Text style={s.sectionSubtitle}>{subtitle}</Text>}
+      {Boolean(subtitle) && <Text style={s.sectionSubtitle}>{subtitle}</Text>}
     </View>
   );
 };
@@ -35,7 +35,7 @@ export const SettingRow = ({
     >
       <View style={s.settingTextWrap}>
         <Text style={s.settingTitle}>{title}</Text>
-        {description && <Text style={s.settingDesc}>{description}</Text>}
+        {Boolean(description) && <Text style={s.settingDesc}>{description}</Text>}
       </View>
       <Switch
         value={value}

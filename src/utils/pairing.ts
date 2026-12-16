@@ -3,6 +3,14 @@ export interface ParsedPairingPayload {
   token?: string;
 }
 
+function safeDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function parsePairingPayload(raw: string): ParsedPairingPayload | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
@@ -11,14 +19,16 @@ export function parsePairingPayload(raw: string): ParsedPairingPayload | null {
   if (trimmed.toLowerCase().startsWith('xhermes://')) {
     const qIdx = trimmed.indexOf('?');
     if (qIdx === -1) return null;
-    const query = trimmed.slice(qIdx + 1);
-    const params: Record<string, string> = {};
+    const hashIdx = trimmed.indexOf('#', qIdx + 1);
+    const query = hashIdx === -1 ? trimmed.slice(qIdx + 1) : trimmed.slice(qIdx + 1, hashIdx);
+    const params: Record<string, string> = Object.create(null);
     for (const pair of query.split('&')) {
       const eq = pair.indexOf('=');
       if (eq > 0) {
-        const k = decodeURIComponent(pair.slice(0, eq)).trim();
-        const v = decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')).trim();
-        params[k] = v;
+        const k = safeDecode(pair.slice(0, eq));
+        const v = safeDecode(pair.slice(eq + 1).replace(/\+/g, ' '));
+        if (k === null || v === null) return null;
+        params[k.trim()] = v.trim();
       }
     }
     if (!params.url) return null;

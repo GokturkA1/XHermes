@@ -25,11 +25,13 @@ export const DARK_PALETTE = {
   outlineVar: '#363240',
   success: '#A8DAB5',
   successContainer: '#174A24',
+  onSuccess: '#062610',
   error: '#F2B8B5',
   errorContainer: '#6E1915',
   onError: '#601410',
   warning: '#FFD599',
   warningContainer: '#4A3615',
+  onWarning: '#241900',
   scrim: '#000000',
 };
 
@@ -57,11 +59,13 @@ export const LIGHT_PALETTE: typeof DARK_PALETTE = {
   outlineVar: '#D6CFE3',
   success: '#1B6E33',
   successContainer: '#D7F3DF',
+  onSuccess: '#FFFFFF',
   error: '#B3261E',
   errorContainer: '#F9DEDC',
   onError: '#FFFFFF',
   warning: '#8A5200',
   warningContainer: '#FFE8C2',
+  onWarning: '#FFFFFF',
   scrim: '#000000',
 };
 
@@ -191,6 +195,7 @@ export const createStyles = (C: ThemePalette) =>
       color: C.onSurface,
       fontSize: 14,
       fontWeight: '500',
+      textAlign: 'center',
     },
 
     // ─ Hero Card ─
@@ -331,7 +336,7 @@ export const createStyles = (C: ThemePalette) =>
       marginTop: 1,
     },
     guideNumText: {
-      color: C.primary,
+      color: C.onPrimaryContainer,
       fontSize: 12,
       fontWeight: '700',
     },
@@ -494,7 +499,7 @@ export const createStyles = (C: ThemePalette) =>
       paddingVertical: 4,
     },
     rnBadgeText: {
-      color: C.primary,
+      color: C.onPrimaryContainer,
       fontSize: 10,
       fontWeight: '700',
     },
@@ -674,6 +679,8 @@ export const createStyles = (C: ThemePalette) =>
     typeRow: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexWrap: 'wrap',
+      rowGap: 6,
       marginBottom: 12,
     },
 
@@ -813,7 +820,7 @@ export const createStyles = (C: ThemePalette) =>
     navIndicatorActive: {
       backgroundColor: C.primaryContainer,
       borderWidth: 1,
-      borderColor: 'rgba(208, 188, 255, 0.22)',
+      borderColor: C.outlineVar,
     },
     navLabel: {
       fontSize: 11,
@@ -856,5 +863,5 @@ export type AppStyles = ReturnType<typeof createStyles>;
 
 export const ThemeCtx = React.createContext<{ C: ThemePalette; s: AppStyles }>({
   C: DARK_PALETTE,
-  s: null as any,
+  s: createStyles(DARK_PALETTE),
 });

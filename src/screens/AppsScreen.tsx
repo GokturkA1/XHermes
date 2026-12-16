@@ -1,5 +1,15 @@
-import React, { useContext } from 'react';
-import { ActivityIndicator, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Platform,
+  ScrollView,
+  Switch,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Divider, Pill, SettingRow } from '../components/UiPrimitives';
 import { ICONS } from '../constants/defaults';
 import { useI18n } from '../i18n';
@@ -75,6 +85,31 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
 }) => {
   const { C, s } = useContext(ThemeCtx);
   const { t } = useI18n();
+  const monoFont = Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' });
+
+  const [fridaPortDraft, setFridaPortDraft] = useState<string | null>(null);
+  useEffect(() => {
+    setFridaPortDraft(null);
+  }, [selectedConfig?.id]);
+
+  const filteredInstalledApps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return installedApps.filter(app => {
+      const matchesSearch =
+        !q ||
+        app.label.toLowerCase().includes(q) ||
+        app.packageName.toLowerCase().includes(q);
+      const matchesRN = filterRNOnly ? app.isReactNative : true;
+      return matchesSearch && matchesRN;
+    });
+  }, [installedApps, searchQuery, filterRNOnly]);
+
+  const stageLabel = (stage: LibraryLoadStage) =>
+    stage === 'early'
+      ? t('scripts.stageEarly')
+      : stage === 'before_bundle'
+        ? t('scripts.stageBefore')
+        : t('scripts.stageAfter');
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -109,31 +144,33 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
         </TouchableOpacity>
 
         <View style={s.appListContainer}>
-          <ScrollView style={s.appListScroll} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-            {installedApps
-              .filter(app => {
-                const q = searchQuery.toLowerCase();
-                const matchesSearch = app.label.toLowerCase().includes(q) || app.packageName.toLowerCase().includes(q);
-                const matchesRN = filterRNOnly ? app.isReactNative : true;
-                return matchesSearch && matchesRN;
-              })
-              .map(app => (
-                <TouchableOpacity
-                  key={app.packageName}
-                  style={s.appItem}
-                  activeOpacity={0.65}
-                  onPress={() => onAddPackage(app.packageName)}
-                >
-                  <View style={{ flex: 1, marginRight: 10 }}>
-                    <Text style={s.appLabel} numberOfLines={1}>{app.label}</Text>
-                    <Text style={s.appPkg} numberOfLines={1}>{app.packageName}</Text>
-                  </View>
-                  {app.isReactNative && (
-                    <View style={s.rnBadge}><Text style={s.rnBadgeText}>RN</Text></View>
-                  )}
-                </TouchableOpacity>
-              ))}
-          </ScrollView>
+          <FlatList
+            style={s.appListScroll}
+            data={filteredInstalledApps}
+            keyExtractor={app => app.packageName}
+            nestedScrollEnabled
+            keyboardShouldPersistTaps="handled"
+            initialNumToRender={12}
+            maxToRenderPerBatch={16}
+            ListEmptyComponent={
+              <Text style={s.emptyText}>{t('apps.noAppsFound')}</Text>
+            }
+            renderItem={({ item: app }) => (
+              <TouchableOpacity
+                style={s.appItem}
+                activeOpacity={0.65}
+                onPress={() => onAddPackage(app.packageName)}
+              >
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={s.appLabel} numberOfLines={1}>{app.label}</Text>
+                  <Text style={s.appPkg} numberOfLines={1}>{app.packageName}</Text>
+                </View>
+                {app.isReactNative && (
+                  <View style={s.rnBadge}><Text style={s.rnBadgeText}>RN</Text></View>
+                )}
+              </TouchableOpacity>
+            )}
+          />
         </View>
 
         {/* Manual input */}
@@ -248,7 +285,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
           {selectedConfig.injectWebView && selectedConfig.blockOriginalBundle && (
             <>
               <View style={{ paddingHorizontal: 4, marginTop: 12 }}>
-                <Text style={s.miniLabel}>WebView URL</Text>
+                <Text style={s.miniLabel}>{t('apps.webviewUrl')}</Text>
                 <TextInput
                   style={[s.input, { marginBottom: 0 }]}
                   placeholder="https://example.com"
@@ -262,7 +299,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               </View>
               <Divider />
               <SettingRow
-                title="WebView Debugging"
+                title={t('apps.webviewDebugging')}
                 description={t('apps.webViewDebuggingDesc')}
                 value={selectedConfig.enableWebViewDebugging && selectedConfig.injectWebView}
                 onToggle={val => onUpdateConfigField('enableWebViewDebugging', val)}
@@ -324,7 +361,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
           {/* Dynamic Library Injection (.so) assignment */}
           <View>
             <SettingRow
-              title="Dynamic Library Injection (.so)"
+              title={t('apps.dynamicLibsTitle')}
               description={t('apps.dynamicLibsDesc')}
               value={selectedConfig.dynamicLibrariesEnabled || false}
               onToggle={val => onUpdateConfigField('dynamicLibrariesEnabled', val)}
@@ -430,12 +467,16 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
 
                     {activeSource === 'official' ? (
                       <View style={{ marginBottom: 8 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                          <Text style={[s.miniLabel, { marginBottom: 0 }]}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                          <Text style={[s.miniLabel, { marginBottom: 0, flex: 1, flexShrink: 1 }]} numberOfLines={2}>
                             {t('apps.fridaOfficialVersion', { abi: deviceAbi })}
                           </Text>
                           <TouchableOpacity
-                            style={[s.refreshBtn, { paddingVertical: 4, paddingHorizontal: 10 }]}
+                            style={[
+                              s.refreshBtn,
+                              { paddingVertical: 4, paddingHorizontal: 10 },
+                              fridaReleasesLoading && { opacity: 0.5 },
+                            ]}
                             disabled={fridaReleasesLoading}
                             onPress={onFetchFridaReleases}
                           >
@@ -460,11 +501,11 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                           </Text>
                         )}
 
-                        {fridaDownloadingVersion && (
+                        {Boolean(fridaDownloadingVersion) && (
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8, padding: 8, borderRadius: 10, backgroundColor: C.surfaceHigh }}>
                             <ActivityIndicator size="small" color={C.primary} />
-                            <Text style={{ fontSize: 12, color: C.onSurface }}>
-                              {t('apps.fridaDownloading', { version: fridaDownloadingVersion, abi: deviceAbi })}
+                            <Text style={{ fontSize: 12, color: C.onSurface, flex: 1, flexShrink: 1 }}>
+                              {t('apps.fridaDownloading', { version: fridaDownloadingVersion || '', abi: deviceAbi })}
                             </Text>
                           </View>
                         )}
@@ -478,7 +519,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                               return (
                                 <Pill
                                   key={rel.version}
-                                  label={existingLib ? `✓ v${rel.version}` : `↓ v${rel.version}`}
+                                  label={existingLib ? (isSelected ? `v${rel.version}` : `✓ v${rel.version}`) : `↓ v${rel.version}`}
                                   selected={isSelected}
                                   disabled={Boolean(fridaDownloadingVersion)}
                                   onPress={() => {
@@ -524,8 +565,8 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
                       {(
                         [
-                          { id: 'listen', label: 'Listen (Resume)' },
-                          { id: 'wait', label: 'Wait-on-Load' },
+                          { id: 'listen', label: t('apps.fridaModeListen') },
+                          { id: 'wait', label: t('apps.fridaModeWait') },
                           { id: 'script', label: t('apps.fridaModeScript') },
                         ] as { id: FridaGadgetMode; label: string }[]
                       ).map(m => (
@@ -558,20 +599,34 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                             style={[s.input, { marginBottom: 0 }]}
                             placeholder="27042"
                             placeholderTextColor={C.outline}
-                            value={String(fg.port || 27042)}
+                            value={fridaPortDraft !== null ? fridaPortDraft : String(fg.port || 27042)}
                             onChangeText={val => {
-                              const n = parseInt(val.replace(/[^0-9]/g, ''), 10);
-                              updateFg({ port: Number.isFinite(n) ? n : 27042 });
+                              const digits = val.replace(/[^0-9]/g, '');
+                              setFridaPortDraft(digits);
+                              if (digits.length > 0) {
+                                const n = parseInt(digits, 10);
+                                if (Number.isInteger(n) && n >= 1 && n <= 65535) {
+                                  updateFg({ port: n });
+                                }
+                              }
+                            }}
+                            onBlur={() => {
+                              if (fridaPortDraft === null) return;
+                              const n = parseInt(fridaPortDraft, 10);
+                              const clamped = Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 27042;
+                              updateFg({ port: clamped });
+                              setFridaPortDraft(null);
                             }}
                             keyboardType="numeric"
+                            maxLength={5}
                           />
                         </View>
                       </View>
                     ) : (
                       <View style={{ marginBottom: 8 }}>
-                        <Text style={s.miniLabel}>Frida Gadget Script (JS)</Text>
+                        <Text style={s.miniLabel}>{t('apps.fridaScriptLabel')}</Text>
                         <TextInput
-                          style={[s.input, { minHeight: 84, textAlignVertical: 'top', fontFamily: 'monospace', fontSize: 12 }]}
+                          style={[s.input, { minHeight: 84, textAlignVertical: 'top', fontFamily: monoFont, fontSize: 12 }]}
                           multiline
                           placeholder="console.log('[Frida] Ready');"
                           placeholderTextColor={C.outline}
@@ -588,7 +643,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                       {(['early', 'before_bundle', 'after_bundle'] as LibraryLoadStage[]).map(st => (
                         <Pill
                           key={st}
-                          label={st}
+                          label={stageLabel(st)}
                           selected={fg.loadStage === st}
                           onPress={() => updateFg({ loadStage: st })}
                         />
@@ -597,7 +652,7 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
 
                     <Text style={[s.miniLabel, { marginBottom: 4 }]}>{t('apps.fridaConfigPreview')}</Text>
                     <View style={{ backgroundColor: C.surfaceHigh, borderRadius: 10, padding: 10 }}>
-                      <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurfaceVar }}>
+                      <Text style={{ fontFamily: monoFont, fontSize: 11, color: C.onSurfaceVar }}>
                         {JSON.stringify(previewConfig, null, 2)}
                       </Text>
                     </View>

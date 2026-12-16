@@ -61,14 +61,16 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         upsertScript: async (script: SavedScript) => {
           const o = optsRef.current;
           const current = o.scriptsRef.current;
-          const exists = current.some(sc => sc.id === script.id);
-          const updated = exists
-            ? current.map(sc => (sc.id === script.id ? { ...sc, ...script } : sc))
-            : [...current, script];
+          const existing = current.find(sc => sc.id === script.id);
+          const merged: SavedScript = existing ? { ...existing, ...script } : script;
+          const updated = existing
+            ? current.map(sc => (sc.id === script.id ? merged : sc))
+            : [...current, merged];
+          o.scriptsRef.current = updated;
           o.setScripts(updated);
           await o.saveStateToNative(o.configsRef.current, updated, o.remoteSettingsRef.current, true);
-          o.showToast(o.t('toast.remoteScriptSynced', { name: script.name }));
-          return script;
+          o.showToast(o.t('toast.remoteScriptSynced', { name: merged.name }));
+          return merged;
         },
         deleteScript: async (id: string) => {
           if (id.startsWith('default-')) return false;
@@ -79,6 +81,8 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             preScriptId: c.preScriptId === id ? null : c.preScriptId,
             postScriptId: c.postScriptId === id ? null : c.postScriptId,
           }));
+          o.scriptsRef.current = filteredScripts;
+          o.configsRef.current = updatedConfigs;
           o.setScripts(filteredScripts);
           o.setConfigs(updatedConfigs);
           await o.saveStateToNative(updatedConfigs, filteredScripts, o.remoteSettingsRef.current, true);
@@ -88,18 +92,21 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         upsertConfig: async (config: PackageConfig) => {
           const o = optsRef.current;
           const current = o.configsRef.current;
-          const exists = current.some(c => c.id === config.id);
-          const updated = exists
-            ? current.map(c => (c.id === config.id ? { ...c, ...config } : c))
-            : [...current, config];
+          const existing = current.find(c => c.id === config.id);
+          const merged: PackageConfig = existing ? { ...existing, ...config } : config;
+          const updated = existing
+            ? current.map(c => (c.id === config.id ? merged : c))
+            : [...current, merged];
+          o.configsRef.current = updated;
           o.setConfigs(updated);
           await o.saveStateToNative(updated, o.scriptsRef.current, o.remoteSettingsRef.current, true);
-          o.showToast(o.t('toast.remoteConfigUpdated', { pkg: config.targetPackage }));
-          return config;
+          o.showToast(o.t('toast.remoteConfigUpdated', { pkg: merged.targetPackage }));
+          return merged;
         },
         deleteConfig: async (id: string) => {
           const o = optsRef.current;
           const filtered = o.configsRef.current.filter(c => c.id !== id);
+          o.configsRef.current = filtered;
           o.setConfigs(filtered);
           await o.saveStateToNative(filtered, o.scriptsRef.current, o.remoteSettingsRef.current, true);
           return true;
@@ -109,12 +116,19 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           let matched: PackageConfig | null = null;
           const updated = o.configsRef.current.map(c => {
             if (c.id === id) {
-              matched = { ...c, [field]: value };
-              return matched;
+              const next: PackageConfig = { ...c, [field]: value };
+              if (field === 'injectWebView' && value) {
+                next.blockOriginalBundle = true;
+              } else if (field === 'blockOriginalBundle' && !value) {
+                next.injectWebView = false;
+              }
+              matched = next;
+              return next;
             }
             return c;
           });
           if (!matched) return null;
+          o.configsRef.current = updated;
           o.setConfigs(updated);
           await o.saveStateToNative(updated, o.scriptsRef.current, o.remoteSettingsRef.current, true);
           return matched;
@@ -132,12 +146,15 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             throw new Error('Native saveDynamicLibrary unsupported');
           }
           const o = optsRef.current;
-          const fileName = lib.fileName || `${lib.id}.so`;
+          const libId = typeof lib.id === 'string' && lib.id.trim() ? lib.id.trim() : `lib_${Date.now()}`;
+          const fileName = lib.fileName || `${libId}.so`;
           const resJson = await XHermesModule.saveDynamicLibrary(fileName, base64Data);
           const meta = JSON.parse(resJson);
           const storedLib: DynamicLibrary = {
             ...lib,
+            id: libId,
             fileName: meta.fileName,
+            sourcePath: meta.path || lib.sourcePath || '',
             sizeBytes: meta.sizeBytes,
             sha256: meta.sha256,
           };
@@ -146,6 +163,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           const updated = exists
             ? current.map(l => (l.id === storedLib.id ? storedLib : l))
             : [...current, storedLib];
+          o.dynamicLibrariesRef.current = updated;
           o.setDynamicLibraries(updated);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -160,10 +178,12 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         upsertLibrary: async (lib: DynamicLibrary) => {
           const o = optsRef.current;
           const current = o.dynamicLibrariesRef.current;
-          const exists = current.some(l => l.id === lib.id);
-          const updated = exists
-            ? current.map(l => (l.id === lib.id ? { ...l, ...lib } : l))
-            : [...current, lib];
+          const existing = current.find(l => l.id === lib.id);
+          const merged: DynamicLibrary = existing ? { ...existing, ...lib } : lib;
+          const updated = existing
+            ? current.map(l => (l.id === lib.id ? merged : l))
+            : [...current, merged];
+          o.dynamicLibrariesRef.current = updated;
           o.setDynamicLibraries(updated);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -172,7 +192,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             true,
             updated,
           );
-          return lib;
+          return merged;
         },
         deleteLibrary: async (id: string) => {
           const o = optsRef.current;
@@ -186,7 +206,13 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           const updatedConfigs = o.configsRef.current.map(c => ({
             ...c,
             dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+            fridaGadget:
+              c.fridaGadget && c.fridaGadget.libraryId === id
+                ? { ...c.fridaGadget, libraryId: null }
+                : c.fridaGadget,
           }));
+          o.dynamicLibrariesRef.current = filteredLibs;
+          o.configsRef.current = updatedConfigs;
           o.setDynamicLibraries(filteredLibs);
           o.setConfigs(updatedConfigs);
           await o.saveStateToNative(
@@ -222,6 +248,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           const updated = exists
             ? current.map(b => (b.id === installed.id ? installed : b))
             : [...current, installed];
+          o.bundlesRef.current = updated;
           o.setBundles(updated);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -245,6 +272,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             return b;
           });
           if (!matched) return null;
+          o.bundlesRef.current = updated;
           o.setBundles(updated);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -267,6 +295,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             return b;
           });
           if (!matched) return null;
+          o.bundlesRef.current = updated;
           o.setBundles(updated);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -286,6 +315,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             } catch {}
           }
           const filtered = o.bundlesRef.current.filter(b => b.id !== id);
+          o.bundlesRef.current = filtered;
           o.setBundles(filtered);
           await o.saveStateToNative(
             o.configsRef.current,
@@ -317,17 +347,28 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         getFridaStatus: async () => {
           const o = optsRef.current;
           const gadgetLib = o.dynamicLibrariesRef.current.find(
-            l => l.fileName.toLowerCase().includes('frida') || l.name.toLowerCase().includes('frida'),
+            l =>
+              l.enabled &&
+              (l.fileName.toLowerCase().includes('frida') ||
+                l.name.toLowerCase().includes('frida') ||
+                l.name.toLowerCase().includes('gadget')),
           );
           const configuredPackages = o.configsRef.current
             .filter(c => Boolean(c.fridaGadget))
-            .map(c => ({
-              packageName: c.targetPackage,
-              enabled: Boolean(c.fridaGadget?.enabled),
-              mode: c.fridaGadget?.mode ?? 'listen',
-              host: (c.fridaGadget as any)?.host ?? (c.fridaGadget as any)?.address ?? '127.0.0.1',
-              port: c.fridaGadget?.port ?? 27042,
-            }));
+            .map(c => {
+              const addr =
+                (c.fridaGadget as any)?.address ??
+                (c.fridaGadget as any)?.host ??
+                '127.0.0.1';
+              return {
+                packageName: c.targetPackage,
+                enabled: Boolean(c.fridaGadget?.enabled),
+                mode: c.fridaGadget?.mode ?? 'listen',
+                host: addr,
+                address: addr,
+                port: c.fridaGadget?.port ?? 27042,
+              };
+            });
           return {
             installed: Boolean(gadgetLib),
             abi: o.deviceAbiRef.current,
@@ -339,16 +380,38 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         },
         configureFrida: async (packageName: string, fridaCfg: Record<string, unknown>) => {
           const o = optsRef.current;
-          const existing = o.configsRef.current.find(c => c.targetPackage === packageName);
+          const pkgLower = packageName.trim().toLowerCase();
+          if (!pkgLower || pkgLower === '__xhermes_metadata__') {
+            throw new Error('Invalid packageName for frida.configure');
+          }
+          const existing = o.configsRef.current.find(
+            c => c.targetPackage.trim().toLowerCase() === pkgLower,
+          );
+          const incomingAddr =
+            (typeof fridaCfg.address === 'string' && fridaCfg.address.trim()) ||
+            (typeof fridaCfg.host === 'string' && fridaCfg.host.trim()) ||
+            undefined;
+          const mergedFrida: any = {
+            ...(existing?.fridaGadget || {}),
+            ...fridaCfg,
+          };
+          const resolvedAddr =
+            incomingAddr ||
+            (typeof mergedFrida.address === 'string' && mergedFrida.address.trim()) ||
+            (typeof mergedFrida.host === 'string' && mergedFrida.host.trim()) ||
+            '127.0.0.1';
+          mergedFrida.address = resolvedAddr;
+          mergedFrida.host = resolvedAddr;
+
           let nextConfigs: PackageConfig[];
           let target: PackageConfig;
           if (existing) {
-            target = { ...existing, fridaGadget: fridaCfg as any };
+            target = { ...existing, fridaGadget: mergedFrida };
             nextConfigs = o.configsRef.current.map(c => (c.id === existing.id ? target : c));
           } else {
             target = {
               id: `cfg-${Date.now()}`,
-              targetPackage: packageName,
+              targetPackage: packageName.trim(),
               enabled: true,
               preScriptId: null,
               postScriptId: null,
@@ -359,10 +422,11 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
               enableWebViewDebugging: false,
               webViewUrl: '',
               hollowProcess: false,
-              fridaGadget: fridaCfg as any,
+              fridaGadget: mergedFrida,
             };
             nextConfigs = [...o.configsRef.current, target];
           }
+          o.configsRef.current = nextConfigs;
           o.setConfigs(nextConfigs);
           await o.saveStateToNative(
             nextConfigs,
@@ -412,10 +476,10 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
         importBackup: async (payload: Record<string, unknown>) => {
           const o = optsRef.current;
           const incomingConfigs = Array.isArray(payload.configs)
-            ? (payload.configs as PackageConfig[])
+            ? (payload.configs as any[])
             : [];
           const incomingScripts = Array.isArray(payload.scripts)
-            ? (payload.scripts as SavedScript[])
+            ? (payload.scripts as any[])
             : [];
 
           const mergedScripts = [...DEFAULT_SCRIPTS];
@@ -424,23 +488,50 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
               mergedScripts.push(sc);
             }
           }
+          let importedScripts = 0;
           for (const sc of incomingScripts) {
-            if (!sc?.id || sc.id.startsWith('default-')) continue;
-            const idx = mergedScripts.findIndex(x => x.id === sc.id);
-            if (idx >= 0) mergedScripts[idx] = sc;
-            else mergedScripts.push(sc);
+            if (typeof sc?.id !== 'string' || !sc.id.trim() || sc.id.startsWith('default-')) continue;
+            if (typeof sc.name !== 'string' || typeof sc.code !== 'string') continue;
+            const cleanScript: SavedScript = {
+              id: sc.id.trim(),
+              name: sc.name,
+              code: sc.code,
+              type: sc.type === 'post' ? 'post' : 'pre',
+            };
+            const idx = mergedScripts.findIndex(x => x.id === cleanScript.id);
+            if (idx >= 0) mergedScripts[idx] = cleanScript;
+            else mergedScripts.push(cleanScript);
+            importedScripts++;
           }
 
           const mergedConfigs = [...o.configsRef.current];
-          for (const cfg of incomingConfigs) {
-            if (!cfg?.targetPackage) continue;
-            const idx = mergedConfigs.findIndex(
-              c => c.id === cfg.id || c.targetPackage === cfg.targetPackage,
+          let importedConfigs = 0;
+          for (let i = 0; i < incomingConfigs.length; i++) {
+            const rawCfg = incomingConfigs[i];
+            if (typeof rawCfg?.targetPackage !== 'string') continue;
+            const targetPkg = rawCfg.targetPackage.trim();
+            if (!targetPkg || targetPkg === '__xhermes_metadata__') continue;
+            const pkgLower = targetPkg.toLowerCase();
+            let safeId =
+              typeof rawCfg.id === 'string' && rawCfg.id.trim() && rawCfg.id.trim() !== '__metadata__'
+                ? rawCfg.id.trim()
+                : `cfg-imp-${Date.now()}-${i}`;
+            const idxByPkg = mergedConfigs.findIndex(
+              c => c.targetPackage.trim().toLowerCase() === pkgLower,
             );
-            if (idx >= 0) mergedConfigs[idx] = cfg;
-            else mergedConfigs.push(cfg);
+            if (idxByPkg >= 0) {
+              mergedConfigs[idxByPkg] = { ...rawCfg, id: safeId, targetPackage: targetPkg };
+            } else {
+              if (mergedConfigs.some(c => c.id === safeId)) {
+                safeId = `cfg-imp-${Date.now()}-${i}`;
+              }
+              mergedConfigs.push({ ...rawCfg, id: safeId, targetPackage: targetPkg });
+            }
+            importedConfigs++;
           }
 
+          o.scriptsRef.current = mergedScripts;
+          o.configsRef.current = mergedConfigs;
           o.setScripts(mergedScripts);
           o.setConfigs(mergedConfigs);
           await o.saveStateToNative(
@@ -453,14 +544,14 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           );
           o.showToast(
             o.t('toast.backupImported', {
-              apps: incomingConfigs.length,
-              scripts: incomingScripts.length,
+              apps: importedConfigs,
+              scripts: importedScripts,
             }),
           );
           return {
             ok: true,
-            configsCount: incomingConfigs.length,
-            scriptsCount: incomingScripts.length,
+            configsCount: importedConfigs,
+            scriptsCount: importedScripts,
           };
         },
         getModuleStatus: () => ({
@@ -480,7 +571,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
     );
     opts.clientRef.current = client;
     return () => {
-      client.disconnect();
+      client.disconnect(true);
       opts.clientRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

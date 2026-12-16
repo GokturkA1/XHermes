@@ -1,4 +1,4 @@
-import React, { useContext } from 'react';
+import React, { useContext, useState } from 'react';
 import { Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Pill, SettingRow } from '../components/UiPrimitives';
 import { LanguageMode, useI18n } from '../i18n';
@@ -74,6 +74,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 }) => {
   const { C, s } = useContext(ThemeCtx);
   const { t } = useI18n();
+  const [showToken, setShowToken] = useState(false);
+
+  const detectionLabel =
+    moduleStatus.method === 'self-scope'
+      ? t('settings.aboutSelfScopePrimary')
+      : moduleStatus.method === 'inactive' || moduleStatus.method === 'error' || !moduleStatus.method
+        ? t('settings.aboutDetectionNone')
+        : t('settings.aboutDetectionFallback', { method: moduleStatus.method });
 
   return (
     <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -82,14 +90,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Text style={s.cardTitle}>{t('settings.screenOffsetTitle')}</Text>
         <Text style={s.cardDesc}>{t('settings.screenOffsetDesc')}</Text>
         <View style={s.offsetRow}>
-          <TouchableOpacity style={s.offsetBtn} onPress={() => onChangeUiOffset(prev => Math.max(0, prev - 30))}>
-            <Text style={s.offsetBtnText}>{t('settings.offsetUp')}</Text>
+          <TouchableOpacity
+            style={[s.offsetBtn, uiOffset <= 0 && { opacity: 0.4 }]}
+            disabled={uiOffset <= 0}
+            onPress={() => onChangeUiOffset(prev => Math.max(0, prev - 30))}
+          >
+            <Text style={s.offsetBtnText} numberOfLines={1}>{t('settings.offsetUp')}</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[s.offsetBtn, { backgroundColor: C.surfaceBright }]} onPress={() => onChangeUiOffset(() => 0)}>
-            <Text style={s.offsetBtnText}>{t('common.reset')}</Text>
+          <TouchableOpacity
+            style={[s.offsetBtn, { backgroundColor: C.surfaceBright }, uiOffset === 0 && { opacity: 0.4 }]}
+            disabled={uiOffset === 0}
+            onPress={() => onChangeUiOffset(() => 0)}
+          >
+            <Text style={s.offsetBtnText} numberOfLines={1}>{t('common.reset')}</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={s.offsetBtn} onPress={() => onChangeUiOffset(prev => Math.min(300, prev + 30))}>
-            <Text style={s.offsetBtnText}>{t('settings.offsetDown')}</Text>
+          <TouchableOpacity
+            style={[s.offsetBtn, uiOffset >= 300 && { opacity: 0.4 }]}
+            disabled={uiOffset >= 300}
+            onPress={() => onChangeUiOffset(prev => Math.min(300, prev + 30))}
+          >
+            <Text style={s.offsetBtnText} numberOfLines={1}>{t('settings.offsetDown')}</Text>
           </TouchableOpacity>
         </View>
         {uiOffset > 0 && (
@@ -101,12 +121,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* Remote Server (XHMP v1) */}
       <View style={s.card}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <Text style={[s.cardTitle, { marginBottom: 0 }]}>{t('settings.remoteTitle')}</Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+          <Text style={[s.cardTitle, { marginBottom: 0, flex: 1, minWidth: 0 }]} numberOfLines={1}>
+            {t('settings.remoteTitle')}
+          </Text>
           <View
             style={[
               s.metaChip,
               {
+                flexShrink: 0,
                 backgroundColor:
                   remoteState === 'connected'
                     ? C.successContainer
@@ -159,34 +182,48 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           onChangeText={val => onUpdateRemoteSetting('serverUrl', val)}
           autoCapitalize="none"
           autoCorrect={false}
+          keyboardType="url"
         />
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.authToken')}</Text>
+        <Text style={[s.miniLabel, { marginTop: 2, marginBottom: 4 }]}>{t('settings.authToken')}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <TextInput
+            style={[s.input, { flex: 1, marginBottom: 0 }]}
+            placeholder={t('settings.authTokenPlaceholder')}
+            placeholderTextColor={C.outline}
+            value={remoteSettings.token}
+            onChangeText={val => onUpdateRemoteSetting('token', val)}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry={!showToken}
+          />
+          <TouchableOpacity
+            style={[s.refreshBtn, { paddingVertical: 11, paddingHorizontal: 12 }]}
+            onPress={() => setShowToken(prev => !prev)}
+            activeOpacity={0.75}
+          >
+            <Text style={s.refreshBtnText}>{showToken ? t('settings.tokenHide') : t('settings.tokenShow')}</Text>
+          </TouchableOpacity>
+        </View>
+        <Text style={[s.miniLabel, { marginTop: 2, marginBottom: 4 }]}>{t('settings.deviceName')}</Text>
         <TextInput
           style={s.input}
-          placeholder={t('settings.authTokenPlaceholder')}
-          placeholderTextColor={C.outline}
-          value={remoteSettings.token}
-          onChangeText={val => onUpdateRemoteSetting('token', val)}
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-        />
-        <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 4 }]}>{t('settings.deviceName')}</Text>
-        <TextInput
-          style={s.input}
-          placeholder="Android Device"
+          placeholder={t('settings.deviceNamePlaceholder')}
           placeholderTextColor={C.outline}
           value={remoteSettings.deviceName}
           onChangeText={val => onUpdateRemoteSetting('deviceName', val)}
         />
-        {remoteError && (
-          <Text style={[s.hintText, { color: C.error, marginTop: 8 }]}>
+        {Boolean(remoteError) && (
+          <Text style={[s.hintText, { color: C.error, marginTop: 4 }]}>
             {t('common.error')}: {remoteError}
           </Text>
         )}
         <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-          <TouchableOpacity style={[s.btnPrimary, { flex: 1 }]} onPress={onConnectRemoteNow}>
-            <Text style={s.btnPrimaryText}>
+          <TouchableOpacity
+            style={[s.btnPrimary, { flex: 1 }, remoteState === 'connecting' && { opacity: 0.5 }]}
+            disabled={remoteState === 'connecting'}
+            onPress={onConnectRemoteNow}
+          >
+            <Text style={s.btnPrimaryText} numberOfLines={1}>
               {remoteState === 'connected' ? t('settings.connectReconnect') : t('settings.connectNow')}
             </Text>
           </TouchableOpacity>
@@ -237,9 +274,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
       {/* Background Daemon */}
       <View style={s.card}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={s.cardTitle}>{t('settings.daemonTitle')}</Text>
-          <View style={[s.metaChip, { backgroundColor: daemonRunning ? C.successContainer : C.surfaceHigh }]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+          <Text style={[s.cardTitle, { marginBottom: 0, flex: 1, minWidth: 0 }]} numberOfLines={1}>
+            {t('settings.daemonTitle')}
+          </Text>
+          <View style={[s.metaChip, { flexShrink: 0, backgroundColor: daemonRunning ? C.successContainer : C.surfaceHigh }]}>
             <Text style={[s.metaChipText, { color: daemonRunning ? C.success : C.outline }]}>
               {!daemonRunning
                 ? t('status.stopped')
@@ -300,34 +339,38 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <Text style={s.cardDesc}>
           {t('settings.currentVersion', { version: appVersion.versionName, code: appVersion.versionCode })}
         </Text>
-        {updateCheck.error && (
+        {Boolean(updateCheck.error) && (
           <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>
             {t('common.error')}: {updateCheck.error}
           </Text>
         )}
-        {updateCheck.latestVersion && !updateCheck.error && (
+        {Boolean(updateCheck.latestVersion && !updateCheck.error) && (
           <Text style={[s.hintText, { color: updateCheck.hasUpdate ? C.warning : C.success, marginBottom: 8 }]}>
             {updateCheck.hasUpdate
-              ? t('settings.newVersionAvailable', { version: updateCheck.latestVersion })
-              : t('settings.upToDate', { version: updateCheck.latestVersion })}
+              ? t('settings.newVersionAvailable', { version: updateCheck.latestVersion || '' })
+              : t('settings.upToDate', { version: updateCheck.latestVersion || '' })}
           </Text>
         )}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <TouchableOpacity
-            style={[s.btnPrimary, { flex: 1 }]}
+            style={[s.btnPrimary, { flex: 1 }, updateCheck.checking && { opacity: 0.5 }]}
             disabled={updateCheck.checking}
             onPress={onCheckForUpdates}
           >
-            <Text style={s.btnPrimaryText}>
+            <Text style={s.btnPrimaryText} numberOfLines={1}>
               {updateCheck.checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
             </Text>
           </TouchableOpacity>
-          {updateCheck.hasUpdate && updateCheck.releaseUrl && (
+          {Boolean(updateCheck.hasUpdate && updateCheck.releaseUrl) && (
             <TouchableOpacity
               style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
-              onPress={() => Linking.openURL(updateCheck.releaseUrl!)}
+              onPress={() => {
+                if (updateCheck.releaseUrl) {
+                  Linking.openURL(updateCheck.releaseUrl).catch(() => {});
+                }
+              }}
             >
-              <Text style={s.refreshBtnText}>GitHub Release ↗</Text>
+              <Text style={s.refreshBtnText} numberOfLines={1}>{t('settings.githubRelease')}</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -336,16 +379,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       {/* About */}
       <View style={s.card}>
         <Text style={s.cardTitle}>{t('settings.aboutTitle')}</Text>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutVersion')}</Text><Text style={s.aboutValue}>{appVersion.versionName} (code {appVersion.versionCode})</Text></View>
-        {appVersion.channel && (
+        <View style={s.aboutRow}>
+          <Text style={s.aboutLabel}>{t('settings.aboutVersion')}</Text>
+          <Text style={s.aboutValue}>
+            {t('settings.aboutVersionValue', { version: appVersion.versionName, code: appVersion.versionCode })}
+          </Text>
+        </View>
+        {Boolean(appVersion.channel) && (
           <View style={s.aboutRow}>
             <Text style={s.aboutLabel}>{t('settings.aboutChannel')}</Text>
             <Text style={[s.aboutValue, { color: appVersion.channel === 'stable' ? C.success : C.warning }]}>
-              {appVersion.channel.toUpperCase()}{appVersion.branch ? ` (${appVersion.branch})` : ''}
+              {(appVersion.channel || '').toUpperCase()}{appVersion.branch ? ` (${appVersion.branch})` : ''}
             </Text>
           </View>
         )}
-        {appVersion.commitSha && appVersion.commitSha !== 'unknown' && (
+        {Boolean(appVersion.commitSha && appVersion.commitSha !== 'unknown') && (
           <View style={s.aboutRow}>
             <Text style={s.aboutLabel}>{t('settings.aboutCommit')}</Text>
             <Text style={s.aboutValue}>{appVersion.commitSha}{appVersion.buildTime && appVersion.buildTime !== 'unknown' ? ` • ${appVersion.buildTime.slice(0, 10)}` : ''}</Text>
@@ -354,7 +402,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDeveloper')}</Text><Text style={s.aboutValue}>GokturkA</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutAbi')}</Text><Text style={s.aboutValue}>{deviceAbi}{appVersion.builtAbis ? ` (${appVersion.builtAbis})` : ''}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutFramework')}</Text><Text style={s.aboutValue}>{moduleStatus.frameworkInfo || 'libxposed (API 102)'}</Text></View>
-        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDetection')}</Text><Text style={s.aboutValue}>{moduleStatus.method === 'self-scope' ? t('settings.aboutSelfScopePrimary') : moduleStatus.method}</Text></View>
+        <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutDetection')}</Text><Text style={s.aboutValue}>{detectionLabel}</Text></View>
         <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('settings.aboutProtocol')}</Text><Text style={s.aboutValue}>XHMP v1.0 (JSON-RPC / WS)</Text></View>
         <View style={[s.aboutRow, { borderBottomWidth: 0, paddingBottom: 2 }]}>
           <Text style={s.aboutLabel}>{t('settings.aboutModuleStatus')}</Text>

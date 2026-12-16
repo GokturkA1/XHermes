@@ -2,15 +2,16 @@ package com.xhermes.bridge
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.zip.ZipFile
 
 /**
  * Enumerates installed Android applications and detects React Native apps
- * using LibChecker-Rules-Bundle native library & APK asset signatures.
+ * using LibChecker-Rules-Bundle native library & APK asset signatures
+ * (supporting both monolithic APKs and Play Store split APKs).
  */
 object InstalledAppsHelper {
     private val RN_NATIVE_TOKENS = arrayOf(
@@ -22,7 +23,7 @@ object InstalledAppsHelper {
 
     fun listInstalledAppsJson(context: Context): String {
         val pm = context.packageManager
-        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        val apps = pm.getInstalledApplications(0)
         val appList = JSONArray()
 
         for (app in apps) {
@@ -51,7 +52,7 @@ object InstalledAppsHelper {
                 val files = libDir.list()
                 if (files != null) {
                     for (file in files) {
-                        if (isLibCheckerRnNativeLib(file.lowercase())) {
+                        if (isLibCheckerRnNativeLib(file.lowercase(Locale.ROOT))) {
                             return true
                         }
                     }
@@ -59,27 +60,41 @@ object InstalledAppsHelper {
             }
         }
 
-        val apkPath = app.sourceDir
-        if (apkPath != null) {
-            try {
-                ZipFile(File(apkPath)).use { zip ->
-                    val entries = zip.entries()
-                    while (entries.hasMoreElements()) {
-                        val entryName = entries.nextElement().name.lowercase()
-                        if (entryName == "assets/index.android.bundle" ||
-                            entryName == "assets/index.bundle" ||
-                            entryName == "assets/index.mobile.bundle" ||
-                            entryName.contains("libreactnative") ||
-                            entryName.contains("libhermes")
-                        ) {
-                            return true
-                        }
-                    }
-                }
-            } catch (_: Throwable) {}
+        val apkPaths = ArrayList<String>()
+        app.sourceDir?.let { apkPaths.add(it) }
+        app.splitSourceDirs?.forEach { split ->
+            if (!split.isNullOrEmpty()) apkPaths.add(split)
+        }
+
+        for (apkPath in apkPaths) {
+            if (zipContainsRnSignature(apkPath)) {
+                return true
+            }
         }
 
         return false
+    }
+
+    private fun zipContainsRnSignature(apkPath: String): Boolean {
+        return try {
+            ZipFile(File(apkPath)).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entryName = entries.nextElement().name.lowercase(Locale.ROOT)
+                    if (entryName == "assets/index.android.bundle" ||
+                        entryName == "assets/index.bundle" ||
+                        entryName == "assets/index.mobile.bundle" ||
+                        entryName.contains("libreactnative") ||
+                        entryName.contains("libhermes")
+                    ) {
+                        return true
+                    }
+                }
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun isLibCheckerRnNativeLib(fileName: String): Boolean {

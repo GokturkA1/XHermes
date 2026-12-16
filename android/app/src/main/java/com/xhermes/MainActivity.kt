@@ -16,8 +16,12 @@ class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+      val prefs = getSharedPreferences("com.xhermes_ui_state", MODE_PRIVATE)
+      val alreadyAsked = prefs.getBoolean("notif_perm_requested", false)
+      if (!alreadyAsked &&
+          ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
           != PackageManager.PERMISSION_GRANTED) {
+        prefs.edit().putBoolean("notif_perm_requested", true).apply()
         ActivityCompat.requestPermissions(
           this,
           arrayOf(Manifest.permission.POST_NOTIFICATIONS),

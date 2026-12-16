@@ -33,12 +33,22 @@ class XHermesDaemonService : Service() {
         var isRunning: Boolean = false
             private set
 
+        @Volatile
+        var isStarting: Boolean = false
+            private set
+
         fun start(context: Context) {
+            isStarting = true
             val intent = Intent(context, XHermesDaemonService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (t: Throwable) {
+                isStarting = false
+                throw t
             }
         }
 
@@ -53,6 +63,7 @@ class XHermesDaemonService : Service() {
         }
 
         fun stop(context: Context) {
+            isStarting = false
             val intent = Intent(context, XHermesDaemonService::class.java)
             context.stopService(intent)
         }
@@ -84,6 +95,7 @@ class XHermesDaemonService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            isStarting = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -92,19 +104,36 @@ class XHermesDaemonService : Service() {
             ensureChannel()
             if (isRunning) {
                 postForegroundNotification(alsoNotify = true)
+                return START_STICKY
             }
-            return START_STICKY
+            stopSelf()
+            return START_NOT_STICKY
         }
 
-        isRunning = true
         ensureChannel()
-        postForegroundNotification(alsoNotify = intent?.action == ACTION_REPOST)
+        val started = postForegroundNotification(alsoNotify = intent?.action == ACTION_REPOST)
+        isStarting = false
+        if (!started) {
+            isRunning = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        isRunning = true
         acquireWakeLock()
         return START_STICKY
     }
 
+    // Mandatory on Android 15+ (API 35+) for foregroundServiceType="dataSync" (6h per 24h cap)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        isRunning = false
+        isStarting = false
+        releaseWakeLock()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         isRunning = false
+        isStarting = false
         unregisterNotifReceiver()
         releaseWakeLock()
         try {
@@ -140,27 +169,31 @@ class XHermesDaemonService : Service() {
         receiverRegistered = false
     }
 
-    private fun postForegroundNotification(alsoNotify: Boolean) {
+    private fun postForegroundNotification(alsoNotify: Boolean): Boolean {
         val notif = buildNotification()
-        try {
+        val ok = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIFICATION_ID, notif)
             }
-        } catch (_: Throwable) {}
+            true
+        } catch (_: Throwable) {
+            false
+        }
 
-        if (alsoNotify) {
+        if (ok && alsoNotify) {
             try {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIFICATION_ID, notif)
             } catch (_: Throwable) {}
         }
+        return ok
     }
 
     private fun resolveLocalizedContext(): Context {
         val prefs = getSharedPreferences("com.xhermes_preferences", Context.MODE_PRIVATE)
-        var lang = prefs.getString("app_language", null)?.trim()?.lowercase() ?: ""
+        var lang = prefs.getString("app_language", null)?.trim()?.lowercase(Locale.ROOT) ?: ""
         if (lang.isEmpty()) {
             // Fallback to persisted uiPrefs.language inside configs_json metadata
             try {
@@ -171,7 +204,7 @@ class XHermesDaemonService : Service() {
                         val obj = arr.optJSONObject(i) ?: continue
                         if (obj.optString("targetPackage") == "__xhermes_metadata__") {
                             val meta = org.json.JSONObject(obj.optString("webViewUrl", "{}"))
-                            lang = meta.optJSONObject("uiPrefs")?.optString("language", "")?.trim()?.lowercase() ?: ""
+                            lang = meta.optJSONObject("uiPrefs")?.optString("language", "")?.trim()?.lowercase(Locale.ROOT) ?: ""
                             break
                         }
                     }
@@ -182,7 +215,7 @@ class XHermesDaemonService : Service() {
             return this
         }
         val config = Configuration(resources.configuration)
-        config.setLocale(Locale(lang))
+        config.setLocale(Locale.forLanguageTag(lang))
         return createConfigurationContext(config)
     }
 
@@ -234,7 +267,7 @@ class XHermesDaemonService : Service() {
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(localized.getString(R.string.daemon_notif_title))
             .setContentText(localized.getString(R.string.daemon_notif_text))
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_xhermes)
             .setOngoing(true)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
@@ -260,7 +293,7 @@ class XHermesDaemonService : Service() {
                 }
             }
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(6 * 60 * 60 * 1000L) // 6h safety cap
+                wakeLock?.acquire(6 * 60 * 60 * 1000L) // 6h safety cap matching dataSync FGS window
             }
         } catch (_: Throwable) {}
     }

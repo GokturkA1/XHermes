@@ -7,9 +7,75 @@ import java.io.File
 
 /**
  * Generates the runtime `globalThis.__XHermes` JS prelude file (FFI, JSI, Events, REPL, Bundle Options)
- * injected into the target Hermes JS engine.
+ * and the lightweight post-bundle bootstrap snippet injected into the target Hermes JS engine.
  */
 object HermesPreludeBuilder {
+    private fun escapeJsonForJs(json: String): String =
+        json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    private fun buildLibsJsonArray(dynamicLibraries: List<DynamicLibRuntimeEntry>): JSONArray {
+        val libsArray = JSONArray()
+        for (lib in dynamicLibraries) {
+            libsArray.put(
+                JSONObject().apply {
+                    put("id", lib.id)
+                    put("name", lib.name)
+                    put("fileName", lib.fileName)
+                    put("abi", lib.abi)
+                    put("loadStage", lib.loadStage)
+                    put("path", lib.stagedPath ?: "")
+                    put("loaded", lib.loaded)
+                    put("error", lib.error ?: JSONObject.NULL)
+                    put("hermesExportHint", lib.hermesExportHint)
+                }
+            )
+        }
+        return libsArray
+    }
+
+    private fun writeFileAtomically(dir: File, targetName: String, content: String): String {
+        val targetFile = File(dir, targetName)
+        val tmpFile = File.createTempFile("xh_js_", ".tmp", dir)
+        try {
+            tmpFile.writeText(content, Charsets.UTF_8)
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            return targetFile.absolutePath
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    fun writePostBootstrapFile(
+        context: Context,
+        dynamicLibraries: List<DynamicLibRuntimeEntry>,
+    ): String? {
+        return try {
+            val filesDir = context.filesDir ?: return null
+            val libsJson = escapeJsonForJs(buildLibsJsonArray(dynamicLibraries).toString())
+            val js = """
+                (function() {
+                  var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
+                  var b = root && root.__XHermes;
+                  if (!b) return;
+                  if (typeof b._updateLibs === 'function') {
+                    try { b._updateLibs($libsJson); } catch (_) {}
+                  }
+                  if (typeof b._startPollers === 'function') {
+                    try { b._startPollers(); } catch (_) {}
+                  }
+                })();
+            """.trimIndent()
+            writeFileAtomically(filesDir, "xhermes-post-bootstrap.js", js)
+        } catch (t: Throwable) {
+            XLog.e("Failed to write Hermes post-bootstrap file", t)
+            null
+        }
+    }
+
     fun writePreludeFile(
         context: Context,
         dynamicLibraries: List<DynamicLibRuntimeEntry>,
@@ -19,36 +85,26 @@ object HermesPreludeBuilder {
     ): String? {
         try {
             val filesDir = context.filesDir ?: return null
-            val libsArray = JSONArray()
-            for (lib in dynamicLibraries) {
-                libsArray.put(
-                    JSONObject().apply {
-                        put("id", lib.id)
-                        put("name", lib.name)
-                        put("fileName", lib.fileName)
-                        put("abi", lib.abi)
-                        put("loadStage", lib.loadStage)
-                        put("path", lib.stagedPath ?: "")
-                        put("loaded", lib.loaded)
-                        put("error", lib.error ?: JSONObject.NULL)
-                        put("hermesExportHint", lib.hermesExportHint)
-                    }
-                )
-            }
+            val libsArray = buildLibsJsonArray(dynamicLibraries)
 
             val ffiPort = NativeFfiBridge.port
-            val ffiKey = NativeFfiBridge.authKey
+            val ffiKeyQuoted = JSONObject.quote(NativeFfiBridge.authKey)
             val ffiReady = NativeFfiBridge.isNativeLoaded && ffiPort > 0
+            val versionQuoted = JSONObject.quote(com.xhermes.BuildConfig.VERSION_NAME)
+            val abiQuoted = JSONObject.quote(abi)
+            val libsJsonEscaped = escapeJsonForJs(libsArray.toString())
+            val bundleOptsEscaped = escapeJsonForJs(bundleOptionsJson.toString())
+            val fridaMetaEscaped = escapeJsonForJs(fridaGadgetMeta?.toString() ?: "null")
 
             val preludeJs = """
                 // Auto-generated XHermes Runtime & Dynamic Library FFI Bridge Prelude
                 (function() {
                   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof global !== 'undefined' ? global : this);
-                  var libs = ${libsArray.toString()};
-                  var bundleOptions = ${bundleOptionsJson.toString()};
-                  var fridaGadget = ${fridaGadgetMeta?.toString() ?: "null"};
+                  var libs = $libsJsonEscaped;
+                  var bundleOptions = $bundleOptsEscaped;
+                  var fridaGadget = $fridaMetaEscaped;
                   var FFI_PORT = $ffiPort;
-                  var FFI_KEY = "$ffiKey";
+                  var FFI_KEY = $ffiKeyQuoted;
                   var FFI_READY = $ffiReady;
                   var JSI_READY = (typeof root.__xhermesJsiCall === 'function');
                   var LOOPBACK_READY = FFI_PORT > 0;
@@ -83,21 +139,25 @@ object HermesPreludeBuilder {
                     if (typeof root.fetch !== 'function') {
                       return Promise.reject(new Error('[XHermes] fetch() is not available in this JS context yet'));
                     }
-                    return root.fetch('http://127.0.0.1:' + FFI_PORT + endpoint, {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        'X-XHermes-Key': FFI_KEY
-                      },
-                      body: JSON.stringify(payload)
-                    }).then(function(res) {
-                      return res.json();
-                    }).then(function(data) {
-                      if (!data || !data.ok) {
-                        throw new Error((data && data.error) ? data.error : 'FFI call failed');
-                      }
-                      return data.value;
-                    });
+                    try {
+                      return root.fetch('http://127.0.0.1:' + FFI_PORT + endpoint, {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          'X-XHermes-Key': FFI_KEY
+                        },
+                        body: JSON.stringify(payload)
+                      }).then(function(res) {
+                        return res.json();
+                      }).then(function(data) {
+                        if (!data || !data.ok) {
+                          throw new Error((data && data.error) ? data.error : 'FFI call failed');
+                        }
+                        return data.value;
+                      });
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
                   }
 
                   function resolveLibPath(libNameOrId) {
@@ -201,7 +261,7 @@ object HermesPreludeBuilder {
                     var payload = ev.payload;
                     if (typeof payload === 'string' && payload.length > 0) {
                       var first = payload.charAt(0);
-                      if (first === '{' || first === '[' || first === '"') {
+                      if (first === '{' || first === '[') {
                         try { payload = JSON.parse(payload); } catch (_) {}
                       }
                     }
@@ -232,22 +292,26 @@ object HermesPreludeBuilder {
                     }
                     if (!LOOPBACK_READY || typeof root.fetch !== 'function') return;
                     eventPolling = true;
-                    root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/events', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
-                      body: JSON.stringify({ afterId: eventLastId })
-                    }).then(function(r) { return r.json(); }).then(function(data) {
-                      if (data && data.ok && Array.isArray(data.events)) {
-                        if (typeof data.lastId === 'number' && data.lastId > eventLastId) {
-                          eventLastId = data.lastId;
+                    try {
+                      root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/events', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
+                        body: JSON.stringify({ afterId: eventLastId })
+                      }).then(function(r) { return r.json(); }).then(function(data) {
+                        if (data && data.ok && Array.isArray(data.events)) {
+                          if (typeof data.lastId === 'number' && data.lastId > eventLastId) {
+                            eventLastId = data.lastId;
+                          }
+                          for (var i = 0; i < data.events.length; i++) {
+                            dispatchEventItem(data.events[i]);
+                          }
                         }
-                        for (var i = 0; i < data.events.length; i++) {
-                          dispatchEventItem(data.events[i]);
-                        }
-                      }
-                    }).catch(function() {}).then(function() {
+                      }).catch(function() {}).then(function() {
+                        eventPolling = false;
+                      });
+                    } catch (_) {
                       eventPolling = false;
-                    });
+                    }
                   }
 
                   function ensureEventPoller() {
@@ -281,7 +345,17 @@ object HermesPreludeBuilder {
                   }
 
                   function emitEvent(topic, payload) {
-                    var strPayload = typeof payload === 'string' ? payload : JSON.stringify(payload === undefined ? null : payload);
+                    var strPayload;
+                    if (typeof payload === 'string') {
+                      strPayload = payload;
+                    } else {
+                      try {
+                        var serialized = JSON.stringify(payload === undefined ? null : payload);
+                        strPayload = typeof serialized === 'string' ? serialized : String(payload);
+                      } catch (_) {
+                        strPayload = String(payload);
+                      }
+                    }
                     if (typeof root.__xhermesJsiEmit === 'function') {
                       try {
                         root.__xhermesJsiEmit(String(topic || ''), strPayload);
@@ -293,11 +367,15 @@ object HermesPreludeBuilder {
                     if (!LOOPBACK_READY || typeof root.fetch !== 'function') {
                       return Promise.reject(new Error('[XHermes] Loopback bridge unavailable'));
                     }
-                    return root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/emit', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
-                      body: JSON.stringify({ topic: String(topic || ''), payload: strPayload })
-                    }).then(function(r) { return r.json(); });
+                    try {
+                      return root.fetch('http://127.0.0.1:' + FFI_PORT + '/ffi/emit', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
+                        body: JSON.stringify({ topic: String(topic || ''), payload: strPayload })
+                      }).then(function(r) { return r.json(); });
+                    } catch (err) {
+                      return Promise.reject(err);
+                    }
                   }
 
                   // ── Live Hermes REPL Poller ──
@@ -309,13 +387,16 @@ object HermesPreludeBuilder {
                     if (t === 'bigint') return val.toString() + 'n';
                     if (t === 'function') return '[Function ' + (val.name || 'anonymous') + ']';
                     try {
-                      var seen = [];
+                      var ancestors = [];
                       var json = JSON.stringify(val, function(k, v) {
                         if (typeof v === 'bigint') return v.toString() + 'n';
                         if (typeof v === 'function') return '[Function ' + (v.name || 'anonymous') + ']';
                         if (typeof v === 'object' && v !== null) {
-                          if (seen.indexOf(v) !== -1) return '[Circular]';
-                          seen.push(v);
+                          while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+                            ancestors.pop();
+                          }
+                          if (ancestors.indexOf(v) !== -1) return '[Circular]';
+                          ancestors.push(v);
                         }
                         return v;
                       }, 2);
@@ -328,11 +409,13 @@ object HermesPreludeBuilder {
 
                   function sendReplResult(id, ok, value, error) {
                     if (!LOOPBACK_READY || typeof root.fetch !== 'function') return;
-                    root.fetch('http://127.0.0.1:' + FFI_PORT + '/repl/result', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
-                      body: JSON.stringify({ id: id, ok: ok, value: value || '', error: error || null })
-                    }).catch(function() {});
+                    try {
+                      root.fetch('http://127.0.0.1:' + FFI_PORT + '/repl/result', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-XHermes-Key': FFI_KEY },
+                        body: JSON.stringify({ id: id, ok: ok, value: value || '', error: error || null })
+                      }).catch(function() {});
+                    } catch (_) {}
                   }
 
                   function executeReplCommand(cmd) {
@@ -354,30 +437,39 @@ object HermesPreludeBuilder {
                     }
                   }
 
-                  if (LOOPBACK_READY && !root.__xhermesReplStarted && typeof setInterval === 'function') {
-                    root.__xhermesReplStarted = true;
-                    var replBusy = false;
-                    setInterval(function() {
-                      if (replBusy || typeof root.fetch !== 'function') return;
-                      replBusy = true;
-                      root.fetch('http://127.0.0.1:' + FFI_PORT + '/repl/poll', {
-                        method: 'GET',
-                        headers: { 'X-XHermes-Key': FFI_KEY }
-                      }).then(function(r) { return r.json(); }).then(function(data) {
-                        if (data && data.ok && Array.isArray(data.commands)) {
-                          for (var i = 0; i < data.commands.length; i++) {
-                            executeReplCommand(data.commands[i]);
-                          }
+                  function startPollers() {
+                    ensureEventPoller();
+                    if (LOOPBACK_READY && !root.__xhermesReplStarted && typeof setInterval === 'function') {
+                      root.__xhermesReplStarted = true;
+                      var replBusy = false;
+                      setInterval(function() {
+                        if (replBusy || typeof root.fetch !== 'function') return;
+                        replBusy = true;
+                        try {
+                          root.fetch('http://127.0.0.1:' + FFI_PORT + '/repl/poll', {
+                            method: 'GET',
+                            headers: { 'X-XHermes-Key': FFI_KEY }
+                          }).then(function(r) { return r.json(); }).then(function(data) {
+                            if (data && data.ok && Array.isArray(data.commands)) {
+                              for (var i = 0; i < data.commands.length; i++) {
+                                executeReplCommand(data.commands[i]);
+                              }
+                            }
+                          }).catch(function() {}).then(function() {
+                            replBusy = false;
+                          });
+                        } catch (_) {
+                          replBusy = false;
                         }
-                      }).catch(function() {}).then(function() {
-                        replBusy = false;
-                      });
-                    }, 600);
+                      }, 600);
+                    }
                   }
 
+                  startPollers();
+
                   var bridge = {
-                    version: "${com.xhermes.BuildConfig.VERSION_NAME}",
-                    abi: "$abi",
+                    version: $versionQuoted,
+                    abi: $abiQuoted,
                     ffiReady: JSI_READY || FFI_READY,
                     jsiReady: JSI_READY,
                     ffiMode: JSI_READY ? 'jsi' : (FFI_READY ? 'loopback' : 'none'),
@@ -385,6 +477,14 @@ object HermesPreludeBuilder {
                     libs: libs,
                     bundleOptions: bundleOptions,
                     fridaGadget: fridaGadget,
+                    _startPollers: startPollers,
+                    _updateLibs: function(nextLibs) {
+                      if (!Array.isArray(nextLibs)) return;
+                      libs.length = 0;
+                      for (var i = 0; i < nextLibs.length; i++) {
+                        libs.push(nextLibs[i]);
+                      }
+                    },
                     getBundleOptions: function(bundleId) {
                       if (!bundleId || !bundleOptions || !bundleOptions[bundleId]) return {};
                       return bundleOptions[bundleId];
@@ -422,9 +522,7 @@ object HermesPreludeBuilder {
                 })();
             """.trimIndent()
 
-            val preludeFile = File(filesDir, "xhermes-runtime-prelude.js")
-            preludeFile.writeText(preludeJs)
-            return preludeFile.absolutePath
+            return writeFileAtomically(filesDir, "xhermes-runtime-prelude.js", preludeJs)
         } catch (t: Throwable) {
             XLog.e("Failed to write Hermes prelude file", t)
             return null

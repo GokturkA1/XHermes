@@ -1,15 +1,15 @@
-import React, { useContext } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Platform,
-  SafeAreaView,
   ScrollView,
-  StatusBar,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Pill, SettingRow } from './UiPrimitives';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
@@ -38,19 +38,26 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
 }) => {
   const { C, s } = useContext(ThemeCtx);
   const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const [numDrafts, setNumDrafts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setNumDrafts({});
+  }, [bundle?.id]);
+
+  const monoFont = Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' });
 
   return (
-    <Modal visible={Boolean(bundle)} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={Boolean(bundle)} statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       {bundle && (
-        <SafeAreaView style={s.root}>
+        <View style={s.root}>
           <View
             style={[
               s.topBar,
               {
-                paddingTop: Math.max(
-                  12,
-                  (Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 8) + 8,
-                ),
+                paddingTop: Math.max(12, insets.top + 8),
+                paddingLeft: 18 + insets.left,
+                paddingRight: 18 + insets.right,
                 alignItems: 'center',
               },
             ]}
@@ -77,40 +84,54 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
-            {/* Action bar */}
-            <View style={[s.card, { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }]}>
-              <TouchableOpacity
-                style={[s.btnPrimary, { flex: 1 }]}
-                onPress={() => onToggleEnabled(bundle, !bundle.enabled)}
-              >
-                <Text style={s.btnPrimaryText}>
-                  {bundle.enabled ? t('bundle.activeDisable') : t('bundle.inactiveEnable')}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[s.refreshBtn, { paddingVertical: 11, paddingHorizontal: 14 }, !shizukuReady && { opacity: 0.4 }]}
-                disabled={!shizukuReady}
-                onPress={() => onRestartPackage(bundle.targetPackage)}
-              >
-                <Text style={s.refreshBtnText}>{t('apps.restart')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[s.btnDangerCompact, { paddingVertical: 11 }]}
-                onPress={() => {
-                  onClose();
-                  onDeleteBundle(bundle);
-                }}
-              >
-                <Text style={s.btnDangerText}>{t('bundle.remove')}</Text>
-              </TouchableOpacity>
-            </View>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ flex: 1 }}
+          >
+            <ScrollView
+              contentContainerStyle={[s.scroll, { paddingBottom: Math.max(24, insets.bottom + 16) }]}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {/* Action bar */}
+              <View style={[s.card, { gap: 8 }]}>
+                <TouchableOpacity
+                  style={[s.btnPrimary, { alignSelf: 'stretch' }]}
+                  onPress={() => onToggleEnabled(bundle, !bundle.enabled)}
+                >
+                  <Text style={s.btnPrimaryText} numberOfLines={1}>
+                    {bundle.enabled ? t('bundle.activeDisable') : t('bundle.inactiveEnable')}
+                  </Text>
+                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    style={[
+                      s.refreshBtn,
+                      { flex: 1, paddingVertical: 11, paddingHorizontal: 14, alignItems: 'center' },
+                      !shizukuReady && { opacity: 0.4 },
+                    ]}
+                    disabled={!shizukuReady}
+                    onPress={() => onRestartPackage(bundle.targetPackage)}
+                  >
+                    <Text style={s.refreshBtnText} numberOfLines={1}>{t('apps.restart')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.btnDangerCompact, { flex: 1, paddingVertical: 11 }]}
+                    onPress={() => {
+                      onClose();
+                      onDeleteBundle(bundle);
+                    }}
+                  >
+                    <Text style={s.btnDangerText} numberOfLines={1}>{t('bundle.remove')}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
 
             {/* Bundle User Options (manifest.options) */}
             {bundle.optionsSchema && bundle.optionsSchema.length > 0 && (
               <View style={s.card}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <Text style={[s.cardTitle, { marginBottom: 0 }]}>{t('bundle.optionsTitle', { count: bundle.optionsSchema.length })}</Text>
+                  <Text style={[s.cardTitle, { marginBottom: 0, flex: 1, marginRight: 8 }]}>{t('bundle.optionsTitle', { count: bundle.optionsSchema.length })}</Text>
                   <TouchableOpacity
                     style={s.refreshBtn}
                     onPress={() => {
@@ -118,6 +139,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                       bundle.optionsSchema?.forEach(opt => {
                         defaults[opt.key] = opt.default ?? (opt.type === 'boolean' ? false : opt.type === 'number' ? 0 : '');
                       });
+                      setNumDrafts({});
                       onUpdateOptions(bundle, defaults);
                     }}
                   >
@@ -147,7 +169,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                     return (
                       <View key={opt.key} style={{ marginTop: 10 }}>
                         <Text style={s.miniLabel}>{opt.label}</Text>
-                        {!!opt.description && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
+                        {Boolean(opt.description) && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                           {(opt.choices || []).map(ch => (
                             <Pill
@@ -161,16 +183,43 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                       </View>
                     );
                   }
+                  const isNum = opt.type === 'number';
+                  const displayVal = isNum && opt.key in numDrafts ? numDrafts[opt.key] : String(curVal ?? '');
                   return (
                     <View key={opt.key} style={{ marginTop: 10 }}>
                       <Text style={s.miniLabel}>{opt.label}</Text>
-                      {!!opt.description && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
+                      {Boolean(opt.description) && <Text style={[s.cardDesc, { marginBottom: 6 }]}>{opt.description}</Text>}
                       <TextInput
                         style={s.input}
-                        value={String(curVal ?? '')}
-                        keyboardType={opt.type === 'number' ? 'numeric' : 'default'}
+                        value={displayVal}
+                        keyboardType={isNum ? 'numbers-and-punctuation' : 'default'}
                         placeholderTextColor={C.outline}
-                        onChangeText={txt => setOpt(opt.type === 'number' ? Number(txt) || 0 : txt)}
+                        onChangeText={txt => {
+                          if (!isNum) {
+                            setOpt(txt);
+                            return;
+                          }
+                          setNumDrafts(prev => ({ ...prev, [opt.key]: txt }));
+                          const trimmed = txt.trim();
+                          if (trimmed !== '' && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.') {
+                            const parsed = Number(trimmed);
+                            if (Number.isFinite(parsed)) {
+                              setOpt(parsed);
+                            }
+                          }
+                        }}
+                        onBlur={() => {
+                          if (!isNum || !(opt.key in numDrafts)) return;
+                          const trimmed = numDrafts[opt.key].trim();
+                          const parsed = trimmed === '' ? Number(opt.default ?? 0) : Number(trimmed);
+                          const finalNum = Number.isFinite(parsed) ? parsed : Number(opt.default ?? 0);
+                          setOpt(finalNum);
+                          setNumDrafts(prev => {
+                            const next = { ...prev };
+                            delete next[opt.key];
+                            return next;
+                          });
+                        }}
                         autoCapitalize="none"
                         autoCorrect={false}
                       />
@@ -186,13 +235,13 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
               <View style={s.aboutRow}><Text style={s.aboutLabel}>ID</Text><Text style={s.aboutValue}>{bundle.id}</Text></View>
               <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('bundle.targetPackage')}</Text><Text style={s.aboutValue}>{bundle.targetPackage}</Text></View>
               <View style={s.aboutRow}><Text style={s.aboutLabel}>{t('bundle.author')}</Text><Text style={s.aboutValue}>{bundle.author || '—'}</Text></View>
-              <View style={s.aboutRow}>
+              <View style={[s.aboutRow, !bundle.description && { borderBottomWidth: 0 }]}>
                 <Text style={s.aboutLabel}>{t('bundle.installedAt')}</Text>
                 <Text style={s.aboutValue}>
                   {bundle.installedAt ? new Date(bundle.installedAt).toLocaleString() : '—'}
                 </Text>
               </View>
-              {!!bundle.description && (
+              {Boolean(bundle.description) && (
                 <Text style={[s.cardDesc, { marginTop: 10, marginBottom: 0 }]}>{bundle.description}</Text>
               )}
             </View>
@@ -203,8 +252,8 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
               {[
                 [t('apps.blockOriginalBundle'), Boolean(bundle.settings?.blockOriginalBundle)],
                 [t('apps.injectWebView'), Boolean(bundle.settings?.injectWebView)],
-                ['WebView Debugging', Boolean(bundle.settings?.enableWebViewDebugging)],
-                ['Hollow Process', Boolean(bundle.settings?.hollowProcess)],
+                [t('apps.webviewDebugging'), Boolean(bundle.settings?.enableWebViewDebugging)],
+                [t('apps.hollowProcess'), Boolean(bundle.settings?.hollowProcess)],
               ].map(([label, on], idx, arr) => (
                 <View
                   key={String(label)}
@@ -219,9 +268,9 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                   </Text>
                 </View>
               ))}
-              {!!bundle.settings?.webViewUrl && (
+              {Boolean(bundle.settings?.webViewUrl) && (
                 <View style={[s.aboutRow, { borderBottomWidth: 0 }]}>
-                  <Text style={s.aboutLabel}>WebView URL</Text>
+                  <Text style={s.aboutLabel}>{t('apps.webviewUrl')}</Text>
                   <Text style={s.aboutValue}>{bundle.settings.webViewUrl}</Text>
                 </View>
               )}
@@ -236,7 +285,11 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                 bundle.libraries.map((bl, idx) => (
                   <View
                     key={`${bl.fileName}-${idx}`}
-                    style={[s.aboutRow, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }]}
+                    style={[
+                      s.aboutRow,
+                      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+                      idx === bundle.libraries.length - 1 && { borderBottomWidth: 0 },
+                    ]}
                   >
                     <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                       <Text style={{ color: C.onSurface, fontWeight: '700', fontSize: 13 }} numberOfLines={1}>
@@ -246,9 +299,9 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
                         {bl.loadStage} · ABI: {bl.abi}
                         {bl.sizeBytes ? ` · ${(bl.sizeBytes / 1024).toFixed(1)} KB` : ''}
                       </Text>
-                      {!!bl.sha256 && (
+                      {Boolean(bl.sha256) && (
                         <Text
-                          style={{ color: C.onSurfaceVar, fontSize: 10, fontFamily: 'monospace' }}
+                          style={{ color: C.onSurfaceVar, fontSize: 10, fontFamily: monoFont }}
                           numberOfLines={1}
                           ellipsizeMode="middle"
                         >
@@ -269,36 +322,41 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             </View>
 
             {/* Pre-Script Preview */}
-            {!!bundle.preScript && (
+            {Boolean(bundle.preScript) && (
               <View style={s.card}>
                 <Text style={s.cardTitle}>{t('bundle.prePreview')}</Text>
                 <ScrollView
-                  horizontal
-                  style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}
+                  nestedScrollEnabled
+                  style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, maxHeight: 220 }}
                 >
-                  <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurface }}>
-                    {bundle.preScript}
-                  </Text>
+                  <ScrollView horizontal nestedScrollEnabled contentContainerStyle={{ padding: 10 }}>
+                    <Text style={{ fontFamily: monoFont, fontSize: 11, color: C.onSurface }}>
+                      {bundle.preScript}
+                    </Text>
+                  </ScrollView>
                 </ScrollView>
               </View>
             )}
 
             {/* Post-Script Preview */}
-            {!!bundle.postScript && (
+            {Boolean(bundle.postScript) && (
               <View style={s.card}>
                 <Text style={s.cardTitle}>{t('bundle.postPreview')}</Text>
                 <ScrollView
-                  horizontal
-                  style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, padding: 10, maxHeight: 220 }}
+                  nestedScrollEnabled
+                  style={{ backgroundColor: C.surfaceLowest, borderRadius: 10, maxHeight: 220 }}
                 >
-                  <Text style={{ fontFamily: 'monospace', fontSize: 11, color: C.onSurface }}>
-                    {bundle.postScript}
-                  </Text>
+                  <ScrollView horizontal nestedScrollEnabled contentContainerStyle={{ padding: 10 }}>
+                    <Text style={{ fontFamily: monoFont, fontSize: 11, color: C.onSurface }}>
+                      {bundle.postScript}
+                    </Text>
+                  </ScrollView>
                 </ScrollView>
               </View>
             )}
-          </ScrollView>
-        </SafeAreaView>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </View>
       )}
     </Modal>
   );

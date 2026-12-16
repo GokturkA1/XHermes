@@ -1,29 +1,61 @@
 package com.xhermes.module
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
-import android.util.Log
+import android.webkit.WebView
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.io.File
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 object LSPatchHookGuard {
-    val isInHook = ThreadLocal.withInitial { false }
+    // Re-entrancy depth counter kept elevated across beforeHookedMethod -> original -> afterHookedMethod
+    val depth: ThreadLocal<Int> = ThreadLocal.withInitial { 0 }
 }
 
 class LSPatchEntry : IXposedHookLoadPackage {
+    @Volatile
     private var applicationAttachHookInstalled = false
+    @Volatile
     private var applicationContextReady = false
+    @Volatile
     private var packageName: String? = null
+    @Volatile
     private var savedAppContext: Context? = null
 
+    private val rnHooksInstalled = AtomicBoolean(false)
+    private val soLoaderHookInstalled = AtomicBoolean(false)
+    private val hookedActivityClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+    private val hookedProviderClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+
+    private val webViewsLock = Any()
+    private val activityWebViews = WeakHashMap<Activity, WebView>()
+
+    private fun getWebViewFor(obj: Any?): WebView? {
+        val activity = (obj as? Activity) ?: try {
+            obj?.javaClass?.getMethod("getActivity")?.invoke(obj) as? Activity
+        } catch (_: Throwable) { null }
+        synchronized(webViewsLock) {
+            if (activity != null) return activityWebViews[activity]
+            return activityWebViews.values.firstOrNull()
+        }
+    }
+
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam?) {
-        if (lpparam == null) return
+        if (lpparam == null || !lpparam.isFirstApplication) return
         val pkg = lpparam.packageName
+
+        // Never hook System Server
+        if (pkg == "android") return
 
         // 1. If loading our own app, hook ModuleStatus self-scope probe AND mark SharedPreferences
         if (pkg == "com.xhermes") {
@@ -54,18 +86,18 @@ class LSPatchEntry : IXposedHookLoadPackage {
             }
             try {
                 XposedHelpers.findAndHookMethod(
-                    android.app.Application::class.java,
+                    Application::class.java,
                     "attach",
-                    android.content.Context::class.java,
+                    Context::class.java,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             try {
-                                val ctx = (param.thisObject as? android.content.Context)
-                                    ?: (param.args[0] as? android.content.Context)
+                                val ctx = (param.thisObject as? Context)
+                                    ?: (param.args.getOrNull(0) as? Context)
                                 ctx?.let {
                                     val appCtx = it.applicationContext ?: it
-                                    val prefs = appCtx.getSharedPreferences("com.xhermes_module_status", android.content.Context.MODE_PRIVATE)
-                                    prefs.edit().putBoolean("module_active", true).putLong("last_active_ts", System.currentTimeMillis()).commit()
+                                    val prefs = appCtx.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
+                                    prefs.edit().putBoolean("module_active", true).putLong("last_active_ts", System.currentTimeMillis()).apply()
                                     XLog.i("Module active flag written to SharedPreferences (LSPatch).")
                                 }
                             } catch (t: Throwable) {
@@ -74,27 +106,18 @@ class LSPatchEntry : IXposedHookLoadPackage {
                         }
                     }
                 )
-                XLog.i("Self-activation hook installed for com.xhermes (LSPatch).")
             } catch (t: Throwable) {
                 XLog.e("Failed to install self-activation hook (LSPatch)", t)
             }
             return
         }
 
-        // 2. Record hooked package marker
-        try {
-            val markerDir = java.io.File("/data/data/com.xhermes/files/hooked_packages")
-            if (!markerDir.exists()) markerDir.mkdirs()
-            val markerFile = java.io.File(markerDir, pkg)
-            if (!markerFile.exists()) markerFile.writeText(System.currentTimeMillis().toString())
-        } catch (_: Throwable) {}
-
         packageName = pkg
-        installApplicationAttachHook(lpparam.classLoader)
+        installApplicationAttachHook()
     }
 
     @Synchronized
-    private fun installApplicationAttachHook(classLoader: ClassLoader) {
+    private fun installApplicationAttachHook() {
         if (applicationAttachHookInstalled) return
         applicationAttachHookInstalled = true
         try {
@@ -130,28 +153,30 @@ class LSPatchEntry : IXposedHookLoadPackage {
         val appContext = context.applicationContext ?: context
         savedAppContext = appContext
         val classLoader = appContext.classLoader
+        val resolvedPkg = appContext.packageName?.takeIf { it.isNotBlank() } ?: (packageName ?: "")
+        packageName = resolvedPkg
 
-        // Load config from provider
-        val enabled = ConfigManager.loadConfig(appContext, packageName ?: "", null)
+        val enabled = ConfigManager.loadConfig(appContext, resolvedPkg, null)
 
-        // Register this package as hooked via XHermes ContentProvider
-        try {
-            val uri = android.net.Uri.parse("content://com.xhermes.provider/register_hook")
-            val values = android.content.ContentValues().apply {
-                put("package_name", packageName ?: "")
+        // Register this package as hooked asynchronously so Application.attach never stalls
+        Thread({
+            try {
+                val uri = android.net.Uri.parse("content://com.xhermes.provider/register_hook")
+                val values = android.content.ContentValues().apply {
+                    put("package_name", resolvedPkg)
+                }
+                appContext.contentResolver.insert(uri, values)
+                XLog.i("Registered hooked package '$resolvedPkg' via ContentProvider (LSPatch).")
+            } catch (t: Throwable) {
+                XLog.w("Could not register hook via ContentProvider in LSPatch", t)
             }
-            appContext.contentResolver.insert(uri, values)
-            XLog.i("Registered hooked package '${packageName}' via ContentProvider (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("Could not register hook via ContentProvider in LSPatch", t)
-        }
+        }, "XHermesRegisterHookLSPatch").apply { isDaemon = true }.start()
 
         if (!enabled) {
             XLog.i("XHermes", "Target app is not enabled in settings. Skipping hooks (LSPatch).")
             return
         }
 
-        // Load early-stage dynamic native libraries (.so) & allow loopback cleartext for REPL/FFI
         try {
             allowLoopbackCleartextForFfi(classLoader)
             ConfigManager.loadLibrariesForStage("early")
@@ -159,7 +184,6 @@ class LSPatchEntry : IXposedHookLoadPackage {
             XLog.e("XHermes", "Early dynamic library loading failed (LSPatch)", t)
         }
 
-        // Aggressive Hollowing: Setup pre-instantiation & ContentProvider hooks ONLY if hollowProcess is active
         if (ConfigManager.hollowProcess) {
             try {
                 XLog.i("XHermes", "Hollow Process enabled - Installing pre-instantiation & ContentProvider hooks (LSPatch)...")
@@ -170,16 +194,18 @@ class LSPatchEntry : IXposedHookLoadPackage {
             }
         }
 
-        // Initialize React Native hooks
         try {
             XLog.i("XHermes", "Initializing React Native hooks (LSPatch)...")
-            hookReactNative(classLoader)
+            val hooked = hookReactNative(classLoader)
+            if (!hooked) {
+                XLog.i("XHermes", "Direct React Native hooks did not match yet (LSPatch). Listening for SoLoader...")
+                setupSoLoaderHook(classLoader)
+            }
         } catch (t: Throwable) {
             XLog.e("XHermes", "Direct React Native hooks failed (LSPatch). Listening for SoLoader...", t)
             setupSoLoaderHook(classLoader)
         }
 
-        // Initialize Application onCreate hook (ONLY for Hollow Shell)
         if (ConfigManager.hollowProcess) {
             try {
                 XLog.i("XHermes", "Initializing Application onCreate hooks for Hollow Process (LSPatch)...")
@@ -190,7 +216,6 @@ class LSPatchEntry : IXposedHookLoadPackage {
             }
         }
 
-        // Initialize Activity WebView hook
         try {
             XLog.i("XHermes", "Initializing Activity WebView hooks (LSPatch)...")
             hookActivityForWebView(classLoader)
@@ -200,24 +225,28 @@ class LSPatchEntry : IXposedHookLoadPackage {
     }
 
     private fun allowLoopbackCleartextForFfi(classLoader: ClassLoader) {
-        try {
-            XposedHelpers.findAndHookMethod(
-                "android.security.NetworkSecurityPolicy",
-                classLoader,
-                "isCleartextTrafficPermitted",
-                String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val host = param.args.getOrNull(0) as? String
-                        if (host == "127.0.0.1" || host == "localhost") {
-                            param.result = true
+        val policyClassNames = arrayOf(
+            "android.security.NetworkSecurityPolicy",
+            "libcore.net.NetworkSecurityPolicy",
+        )
+        for (clsName in policyClassNames) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                    clsName,
+                    classLoader,
+                    "isCleartextTrafficPermitted",
+                    String::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            val host = param.args.getOrNull(0) as? String
+                            if (host == "127.0.0.1" || host == "localhost") {
+                                param.result = true
+                            }
                         }
                     }
-                }
-            )
-            XLog.i("Loopback cleartext permission hook installed for NativeFfiBridge (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("Could not hook NetworkSecurityPolicy (LSPatch): ${t.message}")
+                )
+                XLog.i("Loopback cleartext permission hook installed on $clsName (LSPatch).")
+            } catch (_: Throwable) {}
         }
     }
 
@@ -227,25 +256,17 @@ class LSPatchEntry : IXposedHookLoadPackage {
             for (method in instrumentationClass.declaredMethods) {
                 if (method.name == "newActivity") {
                     try {
-                        XposedHelpers.findAndHookMethod(
-                            instrumentationClass,
-                            "newActivity",
-                            *method.parameterTypes,
-                            object : XC_MethodHook() {
-                                override fun beforeHookedMethod(param: MethodHookParam) {
-                                    val args = param.args
-                                    if (args.size >= 2 && args[0] is ClassLoader && args[1] is String) {
-                                        val cl = args[0] as ClassLoader
-                                        val targetClassName = args[1] as String
-                                        hookActivityHierarchyMethods(cl, targetClassName)
-                                    }
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val args = param.args
+                                if (args.size >= 2 && args[0] is ClassLoader && args[1] is String) {
+                                    hookActivityHierarchyMethods(args[0] as ClassLoader, args[1] as String)
                                 }
                             }
-                        )
+                        })
                     } catch (_: Throwable) {}
                 }
             }
-            XLog.i("XHermes", "Instrumentation.newActivity pre-instantiation hooks installed (LSPatch).")
         } catch (t: Throwable) {
             XLog.w("XHermes", "Failed to hook Instrumentation.newActivity (LSPatch): " + t.message)
         }
@@ -255,25 +276,17 @@ class LSPatchEntry : IXposedHookLoadPackage {
             for (method in appComponentFactoryClass.declaredMethods) {
                 if (method.name == "instantiateActivity") {
                     try {
-                        XposedHelpers.findAndHookMethod(
-                            appComponentFactoryClass,
-                            "instantiateActivity",
-                            *method.parameterTypes,
-                            object : XC_MethodHook() {
-                                override fun beforeHookedMethod(param: MethodHookParam) {
-                                    val args = param.args
-                                    if (args.size >= 2 && args[0] is ClassLoader && args[1] is String) {
-                                        val cl = args[0] as ClassLoader
-                                        val targetClassName = args[1] as String
-                                        hookActivityHierarchyMethods(cl, targetClassName)
-                                    }
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                val args = param.args
+                                if (args.size >= 2 && args[0] is ClassLoader && args[1] is String) {
+                                    hookActivityHierarchyMethods(args[0] as ClassLoader, args[1] as String)
                                 }
                             }
-                        )
+                        })
                     } catch (_: Throwable) {}
                 }
             }
-            XLog.i("XHermes", "AppComponentFactory.instantiateActivity pre-instantiation hooks installed (LSPatch).")
         } catch (t: Throwable) {
             XLog.w("XHermes", "Failed to hook AppComponentFactory.instantiateActivity (LSPatch): " + t.message)
         }
@@ -282,82 +295,93 @@ class LSPatchEntry : IXposedHookLoadPackage {
     private fun hookActivityHierarchyMethods(classLoader: ClassLoader, className: String) {
         try {
             var currentClass: Class<*>? = XposedHelpers.findClass(className, classLoader)
-            while (currentClass != null && currentClass != Any::class.java && currentClass != android.app.Activity::class.java) {
+            while (currentClass != null && currentClass != Any::class.java && currentClass != Activity::class.java) {
+                val cls = currentClass
+                currentClass = cls.superclass
+                val clsName = cls.name
+                if (clsName.startsWith("android.") || clsName.startsWith("androidx.")) continue
+                if (!hookedActivityClasses.add(cls)) continue
+
                 try {
-                    for (m in currentClass.declaredMethods) {
+                    for (m in cls.declaredMethods) {
                         val mName = m.name
-                        if (Modifier.isStatic(m.modifiers) || mName == "<init>" || mName == "<clinit>") {
+                        if (Modifier.isStatic(m.modifiers) || Modifier.isAbstract(m.modifiers) ||
+                            mName == "<init>" || mName == "<clinit>"
+                        ) {
                             continue
                         }
                         if (mName == "createReactActivityDelegate" || mName == "getActivityDelegate" || mName == "getMainComponentName") {
                             try {
-                                XposedHelpers.findAndHookMethod(
-                                    currentClass,
-                                    mName,
-                                    *m.parameterTypes,
-                                    object : XC_MethodHook() {
-                                        override fun beforeHookedMethod(param: MethodHookParam) {
-                                            if (ConfigManager.hollowProcess) {
-                                                XLog.i("XHermes", "Bypassed ${currentClass?.name}.${mName} (LSPatch - Hollow Shell).")
-                                                param.result = handleDelegateBypass(m, param.args, param.thisObject)
-                                            }
+                                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                                    override fun beforeHookedMethod(param: MethodHookParam) {
+                                        if (ConfigManager.hollowProcess) {
+                                            XLog.i("XHermes", "Bypassed $clsName.$mName (LSPatch - Hollow Shell).")
+                                            param.result = handleDelegateBypass(m, param.args, param.thisObject)
                                         }
                                     }
-                                )
+                                })
                             } catch (_: Throwable) {}
                         } else {
                             try {
-                                XposedHelpers.findAndHookMethod(
-                                    currentClass,
-                                    mName,
-                                    *m.parameterTypes,
-                                    object : XC_MethodHook() {
-                                        override fun afterHookedMethod(param: MethodHookParam) {
-                                            if (ConfigManager.hollowProcess && param.hasThrowable()) {
-                                                XLog.w("XHermes", "Suppressed ${currentClass?.name}.${mName} exception in Hollow Mode (LSPatch): " + param.throwable?.message)
-                                                param.throwable = null
-                                                param.result = handleDelegateBypass(m, param.args, param.thisObject)
+                                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                                    override fun afterHookedMethod(param: MethodHookParam) {
+                                        if (ConfigManager.hollowProcess && param.hasThrowable()) {
+                                            XLog.w("XHermes", "Suppressed $clsName.$mName exception in Hollow Mode (LSPatch): " + param.throwable?.message)
+                                            if (mName == "onCreate") {
+                                                HookSharedHelpers.markActivitySuperCalled(param.thisObject)
                                             }
+                                            param.throwable = null
+                                            param.result = handleDelegateBypass(m, param.args, param.thisObject)
                                         }
                                     }
-                                )
+                                })
                             } catch (_: Throwable) {}
                         }
                     }
                 } catch (_: Throwable) {}
-                currentClass = currentClass.superclass
             }
         } catch (_: Throwable) {}
     }
 
     private fun hookContentProvidersForHollowing(classLoader: ClassLoader) {
         try {
+            val cpClass = XposedHelpers.findClass("android.content.ContentProvider", classLoader)
             val providerInfoClass = XposedHelpers.findClass("android.content.pm.ProviderInfo", classLoader)
             XposedHelpers.findAndHookMethod(
-                "android.content.ContentProvider",
-                classLoader,
+                cpClass,
                 "attachInfo",
                 Context::class.java,
                 providerInfoClass,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         if (ConfigManager.hollowProcess) {
-                            val cpObj = param.thisObject
-                            val concreteClass = cpObj?.javaClass
+                            val concreteClass = param.thisObject?.javaClass
                             val pkg = concreteClass?.`package`?.name ?: ""
-                            if (!pkg.startsWith("com.xhermes") && concreteClass != null) {
-                                try {
-                                    XposedHelpers.findAndHookMethod(
-                                        concreteClass,
-                                        "onCreate",
-                                        object : XC_MethodHook() {
-                                            override fun beforeHookedMethod(innerParam: MethodHookParam) {
-                                                XLog.i("Aggressive Hollowing - Bypassed ContentProvider.onCreate (${concreteClass.name} - LSPatch)")
-                                                innerParam.result = true
-                                            }
+                            val isSystemOrWebView = pkg.startsWith("com.xhermes") ||
+                                pkg.startsWith("android.") ||
+                                pkg.startsWith("androidx.") ||
+                                pkg.contains("webview", ignoreCase = true)
+                            if (!isSystemOrWebView && concreteClass != null && hookedProviderClasses.add(concreteClass)) {
+                                var cur: Class<*>? = concreteClass
+                                while (cur != null && cur != cpClass && cur != Any::class.java) {
+                                    try {
+                                        val onCreateMethod = cur.getDeclaredMethod("onCreate")
+                                        if (!Modifier.isAbstract(onCreateMethod.modifiers)) {
+                                            val ownerName = concreteClass.name
+                                            XposedBridge.hookMethod(onCreateMethod, object : XC_MethodHook() {
+                                                override fun beforeHookedMethod(innerParam: MethodHookParam) {
+                                                    XLog.i("Aggressive Hollowing - Bypassed ContentProvider.onCreate ($ownerName - LSPatch)")
+                                                    innerParam.result = true
+                                                }
+                                            })
+                                            break
                                         }
-                                    )
-                                } catch (_: Throwable) {}
+                                    } catch (_: NoSuchMethodException) {
+                                        cur = cur.superclass
+                                    } catch (_: Throwable) {
+                                        break
+                                    }
+                                }
                             }
                         }
                     }
@@ -369,156 +393,92 @@ class LSPatchEntry : IXposedHookLoadPackage {
         }
     }
 
-    private var activeWebViewRef: java.lang.ref.WeakReference<android.webkit.WebView>? = null
-
-    private fun handleDelegateBypass(method: java.lang.reflect.Method, args: Array<out Any>?, thisObj: Any?): Any? {
+    private fun handleDelegateBypass(method: Method, args: Array<out Any?>?, thisObj: Any?): Any? {
         val methodName = method.name
         val returnType = method.returnType
 
-        // Handle Back button key events for WebView navigation
         if ((methodName == "onKeyDown" || methodName == "onKeyUp") && args != null && args.isNotEmpty()) {
             val keyCode = args[0] as? Int ?: 0
             if (keyCode == android.view.KeyEvent.KEYCODE_BACK) {
                 if (methodName == "onKeyDown") {
-                    val webView = activeWebViewRef?.get()
+                    val webView = getWebViewFor(thisObj)
                     if (webView != null && webView.canGoBack()) {
                         webView.post { webView.goBack() }
                     } else {
-                        val activity = (thisObj as? android.app.Activity)
+                        val activity = (thisObj as? Activity)
                             ?: try {
-                                thisObj?.javaClass?.getMethod("getActivity")?.invoke(thisObj) as? android.app.Activity
+                                thisObj?.javaClass?.getMethod("getActivity")?.invoke(thisObj) as? Activity
                             } catch (_: Throwable) { null }
                         activity?.finish()
                     }
                 }
-                return true
+                return if (returnType == java.lang.Boolean.TYPE || returnType == java.lang.Boolean::class.java) true else null
             }
         }
 
         if (methodName == "onBackPressed") {
-            val webView = activeWebViewRef?.get()
+            val webView = getWebViewFor(thisObj)
             if (webView != null && webView.canGoBack()) {
                 webView.post { webView.goBack() }
-            } else {
-                val activity = (thisObj as? android.app.Activity)
-                    ?: try {
-                        thisObj?.javaClass?.getMethod("getActivity")?.invoke(thisObj) as? android.app.Activity
-                    } catch (_: Throwable) { null }
-                activity?.finish()
+                return if (returnType == java.lang.Boolean.TYPE || returnType == java.lang.Boolean::class.java) true else null
             }
-            return true
+            val activity = (thisObj as? Activity)
+                ?: try {
+                    thisObj?.javaClass?.getMethod("getActivity")?.invoke(thisObj) as? Activity
+                } catch (_: Throwable) { null }
+            activity?.finish()
+            return if (returnType == java.lang.Boolean.TYPE || returnType == java.lang.Boolean::class.java) true else null
         }
 
-        // Return primitive defaults for primitive types to avoid NullPointerException on unboxing
-        if (returnType == java.lang.Boolean.TYPE || returnType == java.lang.Boolean::class.java) {
-            return false
-        }
-        if (returnType == java.lang.Integer.TYPE || returnType == java.lang.Integer::class.java) {
-            return 0
-        }
-        if (returnType == java.lang.Long.TYPE || returnType == java.lang.Long::class.java) {
-            return 0L
-        }
-        if (returnType == java.lang.Float.TYPE || returnType == java.lang.Float::class.java) {
-            return 0.0f
-        }
-        if (returnType == java.lang.Double.TYPE || returnType == java.lang.Double::class.java) {
-            return 0.0
-        }
-
-        return null
+        return HookSharedHelpers.safeDefaultForReturnType(returnType)
     }
 
-    private fun hookReactNative(classLoader: ClassLoader) {
-        // Hook com.facebook.react.ReactActivity.createReactActivityDelegate to prevent custom delegate and TTI logger instantiation during Activity.<init>
+    private fun hookReactNative(classLoader: ClassLoader): Boolean {
+        if (rnHooksInstalled.get()) return true
+
         try {
             val reactActivityClass = XposedHelpers.findClass("com.facebook.react.ReactActivity", classLoader)
-            val methods = reactActivityClass.declaredMethods
-            for (method in methods) {
+            for (method in reactActivityClass.declaredMethods) {
                 if (method.name == "createReactActivityDelegate" || method.name == "getMainComponentName") {
                     try {
-                        XposedHelpers.findAndHookMethod(
-                            reactActivityClass,
-                            method.name,
-                            *method.parameterTypes,
-                            object : XC_MethodHook() {
-                                override fun beforeHookedMethod(param: MethodHookParam) {
-                                    if (ConfigManager.hollowProcess) {
-                                        XLog.i("Bypassing ReactActivity.${method.name} (LSPatch - Hollow Shell).")
-                                        param.result = handleDelegateBypass(method, param.args, param.thisObject)
-                                    }
-                                }
-                            }
-                        )
-                    } catch (t: Throwable) {
-                        XLog.w("Failed to hook ReactActivity.${method.name} (LSPatch)", t)
-                    }
-                }
-            }
-            XLog.i("ReactActivity delegate creation hooks installed successfully (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("Failed to hook ReactActivity class (LSPatch)", t)
-        }
-
-        // Hook all methods of ReactActivityDelegate to bypass React Native engine entirely when WebView injection is active
-        try {
-            val delegateClass = XposedHelpers.findClass("com.facebook.react.ReactActivityDelegate", classLoader)
-            val methods = delegateClass.declaredMethods
-            for (method in methods) {
-                if (java.lang.reflect.Modifier.isAbstract(method.modifiers)) continue
-                try {
-                    XposedHelpers.findAndHookMethod(
-                        delegateClass,
-                        method.name,
-                        *method.parameterTypes,
-                        object : XC_MethodHook() {
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
-                                if (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView) {
-                                    XLog.i("Bypassing ReactActivityDelegate.${method.name} to prevent React Native initialization (LSPatch).")
+                                if (ConfigManager.hollowProcess) {
+                                    XLog.i("Bypassing ReactActivity.${method.name} (LSPatch - Hollow Shell).")
                                     param.result = handleDelegateBypass(method, param.args, param.thisObject)
                                 }
                             }
-                        }
-                    )
-                } catch (t: Throwable) {
-                    XLog.w("Failed to hook ReactActivityDelegate method (LSPatch): ${method.name}", t)
+                        })
+                    } catch (_: Throwable) {}
                 }
             }
-            XLog.i("All ReactActivityDelegate methods hooked successfully (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.e("Failed to hook ReactActivityDelegate class (LSPatch)", t)
-        }
+        } catch (_: Throwable) {}
 
-        // Hook expo.modules.ReactActivityDelegateWrapper for Expo-based apps (LSPatch)
-        try {
-            val expoDelegateClass = XposedHelpers.findClass("expo.modules.ReactActivityDelegateWrapper", classLoader)
-            val methods = expoDelegateClass.declaredMethods
-            for (method in methods) {
-                if (java.lang.reflect.Modifier.isAbstract(method.modifiers)) continue
-                try {
-                    XposedHelpers.findAndHookMethod(
-                        expoDelegateClass,
-                        method.name,
-                        *method.parameterTypes,
-                        object : XC_MethodHook() {
+        val delegateClasses = listOf(
+            "com.facebook.react.ReactActivityDelegate",
+            "com.facebook.react.ReactDelegate",
+            "expo.modules.ReactActivityDelegateWrapper",
+        )
+        for (clsName in delegateClasses) {
+            try {
+                val delegateClass = XposedHelpers.findClass(clsName, classLoader)
+                for (method in delegateClass.declaredMethods) {
+                    if (Modifier.isAbstract(method.modifiers) || Modifier.isStatic(method.modifiers)) continue
+                    try {
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
-                                if (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView) {
-                                    XLog.i("Bypassing ReactActivityDelegateWrapper.${method.name} to prevent React Native/Expo initialization (LSPatch).")
+                                if (isWebViewIsolationActive()) {
                                     param.result = handleDelegateBypass(method, param.args, param.thisObject)
                                 }
                             }
-                        }
-                    )
-                } catch (t: Throwable) {
-                    XLog.w("Failed to hook ReactActivityDelegateWrapper method (LSPatch): ${method.name}", t)
+                        })
+                    } catch (_: Throwable) {}
                 }
-            }
-            XLog.i("All ReactActivityDelegateWrapper methods hooked successfully (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("Failed to hook ReactActivityDelegateWrapper class (Not an Expo app - LSPatch)")
+                XLog.i("Guarded $clsName methods for WebView isolation (LSPatch).")
+            } catch (_: Throwable) {}
         }
 
-        // Hook ReactInstanceManager.createReactContextInBackground (LSPatch)
+        // Block ReactInstanceManager.createReactContextInBackground ONLY when WebView isolation is active
         try {
             XposedHelpers.findAndHookMethod(
                 "com.facebook.react.ReactInstanceManager",
@@ -526,19 +486,16 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 "createReactContextInBackground",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (ConfigManager.blockOriginalBundle) {
-                            XLog.i("Blocking ReactInstanceManager.createReactContextInBackground (LSPatch) to prevent C++ crash.")
+                        if (isWebViewIsolationActive()) {
+                            XLog.i("Blocking ReactInstanceManager.createReactContextInBackground (LSPatch - WebView isolation).")
                             param.result = null
                         }
                     }
                 }
             )
-            XLog.i("ReactInstanceManager.createReactContextInBackground hooked successfully (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("ReactInstanceManager hook failed (LSPatch): " + t.message)
-        }
+        } catch (_: Throwable) {}
 
-        // Hook ReactHost.start (LSPatch)
+        // Block ReactHost.start (Bridgeless) ONLY when WebView isolation is active, returning a completed Task
         try {
             XposedHelpers.findAndHookMethod(
                 "com.facebook.react.runtime.ReactHost",
@@ -546,17 +503,14 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 "start",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (ConfigManager.blockOriginalBundle) {
-                            XLog.i("Blocking ReactHost.start (LSPatch) to prevent C++ crash.")
-                            param.result = null
+                        if (isWebViewIsolationActive()) {
+                            XLog.i("Blocking ReactHost.start (LSPatch - WebView isolation).")
+                            param.result = HookSharedHelpers.createCompletedBoltsTask(classLoader)
                         }
                     }
                 }
             )
-            XLog.i("ReactHost.start hooked successfully (LSPatch).")
-        } catch (t: Throwable) {
-            XLog.w("ReactHost hook failed (LSPatch): " + t.message)
-        }
+        } catch (_: Throwable) {}
 
         var hookedAny = false
 
@@ -571,32 +525,34 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 Boolean::class.javaPrimitiveType,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (LSPatchHookGuard.isInHook.get()) return
+                        val curDepth = LSPatchHookGuard.depth.get() ?: 0
+                        if (curDepth > 0) return
+                        LSPatchHookGuard.depth.set(curDepth + 1)
+                        param.setObjectExtra("xh_entered", true)
                         try {
-                            LSPatchHookGuard.isInHook.set(true)
-                            val thisObj = param.thisObject
-                            val loadSynchronously = param.args[2] as Boolean
+                            val thisObj = param.thisObject ?: return
+                            val loadSynchronously = (param.args.getOrNull(2) as? Boolean) ?: false
                             XLog.i("CatalystInstanceImpl.loadScriptFromAssets called. Executing pre-injection (LSPatch)...")
                             doPreInjection(thisObj, loadSynchronously)
                             if (ConfigManager.blockOriginalBundle) {
                                 XLog.i("Blocking original bundle load (LSPatch).")
                                 param.result = null
                             }
-                        } finally {
-                            LSPatchHookGuard.isInHook.set(false)
+                        } catch (t: Throwable) {
+                            XLog.e("Legacy pre-injection wrapper failed (LSPatch)", t)
                         }
                     }
 
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (LSPatchHookGuard.isInHook.get()) return
+                        if (param.getObjectExtra("xh_entered") != true) return
                         try {
-                            LSPatchHookGuard.isInHook.set(true)
-                            val thisObj = param.thisObject
-                            val loadSynchronously = param.args[2] as Boolean
+                            val thisObj = param.thisObject ?: return
+                            val loadSynchronously = (param.args.getOrNull(2) as? Boolean) ?: false
                             XLog.i("CatalystInstanceImpl.loadScriptFromAssets completed. Executing post-injection (LSPatch)...")
                             doPostInjection(thisObj, loadSynchronously)
                         } finally {
-                            LSPatchHookGuard.isInHook.set(false)
+                            val curDepth = LSPatchHookGuard.depth.get() ?: 1
+                            LSPatchHookGuard.depth.set((curDepth - 1).coerceAtLeast(0))
                         }
                     }
                 }
@@ -617,30 +573,32 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 jsBundleLoaderClass,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (LSPatchHookGuard.isInHook.get()) return
+                        val curDepth = LSPatchHookGuard.depth.get() ?: 0
+                        if (curDepth > 0) return
+                        LSPatchHookGuard.depth.set(curDepth + 1)
+                        param.setObjectExtra("xh_entered", true)
                         try {
-                            LSPatchHookGuard.isInHook.set(true)
-                            val thisObj = param.thisObject
+                            val thisObj = param.thisObject ?: return
                             XLog.i("ReactInstance.loadJSBundle called. Executing pre-injection (LSPatch)...")
                             doPreInjectionBridgeless(thisObj, jsBundleLoaderClass)
                             if (ConfigManager.blockOriginalBundle) {
                                 XLog.i("Blocking original bundle load (Bridgeless-LSPatch).")
                                 param.result = null
                             }
-                        } finally {
-                            LSPatchHookGuard.isInHook.set(false)
+                        } catch (t: Throwable) {
+                            XLog.e("Bridgeless pre-injection wrapper failed (LSPatch)", t)
                         }
                     }
 
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (LSPatchHookGuard.isInHook.get()) return
+                        if (param.getObjectExtra("xh_entered") != true) return
                         try {
-                            LSPatchHookGuard.isInHook.set(true)
-                            val thisObj = param.thisObject
+                            val thisObj = param.thisObject ?: return
                             XLog.i("ReactInstance.loadJSBundle completed. Executing post-injection (LSPatch)...")
                             doPostInjectionBridgeless(thisObj, jsBundleLoaderClass)
                         } finally {
-                            LSPatchHookGuard.isInHook.set(false)
+                            val curDepth = LSPatchHookGuard.depth.get() ?: 1
+                            LSPatchHookGuard.depth.set((curDepth - 1).coerceAtLeast(0))
                         }
                     }
                 }
@@ -651,16 +609,16 @@ class LSPatchEntry : IXposedHookLoadPackage {
             XLog.i("ReactInstance.loadJSBundle hook failed (LSPatch): " + t.message)
         }
 
-        if (!hookedAny) {
-            XLog.w("Warning - No React Native loading APIs could be hooked (LSPatch).")
+        if (hookedAny && rnHooksInstalled.compareAndSet(false, true)) {
+            setupUniversalAssetAndUIProtection(classLoader)
+        } else if (!hookedAny) {
+            XLog.w("Warning - No React Native loading APIs could be hooked yet (LSPatch).")
         }
-
-        // Install Universal RN ViewManager & Lottie PropertyManager Exception Guards and Asset Auto-Recovery (LSPatch)
-        setupUniversalAssetAndUIProtection(classLoader)
+        return hookedAny
     }
 
     private fun setupUniversalAssetAndUIProtection(classLoader: ClassLoader) {
-        // 1. Universal Lottie In-Memory Asset Streamer (0 Disk Writes, Split-APK Compatible)
+        // 1. Universal Lottie In-Memory Asset Streamer (URI/URL only)
         try {
             val lottieManagerClasses = listOf(
                 "com.airbnb.android.react.lottie.LottieAnimationViewManagerImpl",
@@ -670,7 +628,7 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 try {
                     val lottieClass = XposedHelpers.findClass(className, classLoader)
                     for (method in lottieClass.declaredMethods) {
-                        if (method.name == "setSourceDotLottieURI" || method.name == "setSourceUrl" || method.name == "setSourceJson") {
+                        if (method.name == "setSourceDotLottieURI" || method.name == "setSourceUrl") {
                             try {
                                 XposedBridge.hookMethod(method, object : XC_MethodHook() {
                                     override fun beforeHookedMethod(param: MethodHookParam) {
@@ -678,7 +636,7 @@ class LSPatchEntry : IXposedHookLoadPackage {
                                         val uriStr = param.args.getOrNull(1) as? String
                                         val appCtx = savedAppContext
 
-                                        if (view != null && !uriStr.isNullOrEmpty() && appCtx != null) {
+                                        if (view != null && !uriStr.isNullOrEmpty() && uriStr.length < 512 && appCtx != null) {
                                             val fileName = uriStr.substringAfterLast('/')
                                             val stream = findAssetStreamInMemory(appCtx.assets, fileName)
                                             if (stream != null) {
@@ -689,10 +647,10 @@ class LSPatchEntry : IXposedHookLoadPackage {
                                                         String::class.java
                                                     )
                                                     setAnimMethod.invoke(view, stream, fileName)
-                                                    XLog.i("In-Memory Lottie streaming successful for '$fileName' (0 disk writes - LSPatch)")
-                                                    param.result = null // Bypass disk FileInputStream completely
+                                                    XLog.i("In-Memory Lottie streaming successful for '$fileName' (LSPatch)")
+                                                    param.result = null
                                                 } catch (_: Throwable) {
-                                                    stream.close()
+                                                    try { stream.close() } catch (_: Throwable) {}
                                                 }
                                             }
                                         }
@@ -711,10 +669,9 @@ class LSPatchEntry : IXposedHookLoadPackage {
                     }
                 } catch (_: Throwable) {}
             }
-            XLog.i("Universal Lottie In-Memory Asset Streamer installed (0 disk writes - LSPatch).")
         } catch (_: Throwable) {}
 
-        // 2. Universal RN ViewManager & PropertyManager Exception Guard
+        // 2. Universal RN ViewManager Exception Guard
         try {
             val viewManagerClass = XposedHelpers.findClass("com.facebook.react.uimanager.ViewManager", classLoader)
             for (method in viewManagerClass.declaredMethods) {
@@ -727,7 +684,13 @@ class LSPatchEntry : IXposedHookLoadPackage {
                                     param.throwable = null
                                     if (method.name == "createView" || method.name == "createViewInstance") {
                                         val ctx = param.args.firstOrNull { it is Context } as? Context
-                                        ctx?.let { param.result = android.view.View(it) }
+                                        ctx?.let {
+                                            param.result = if (HookSharedHelpers.isViewGroupManager(param.thisObject)) {
+                                                android.widget.FrameLayout(it)
+                                            } else {
+                                                android.view.View(it)
+                                            }
+                                        }
                                     } else {
                                         param.result = null
                                     }
@@ -737,10 +700,9 @@ class LSPatchEntry : IXposedHookLoadPackage {
                     } catch (_: Throwable) {}
                 }
             }
-            XLog.i("Universal RN ViewManager exception guard installed (LSPatch).")
         } catch (_: Throwable) {}
 
-        // 2. Universal Lottie PropertyManager & commitChanges Auto-Recovery Guard (LSPatch)
+        // 3. Universal Lottie PropertyManager & commitChanges Auto-Recovery Guard
         try {
             val lottiePropManager = XposedHelpers.findClass("com.airbnb.android.react.lottie.LottieAnimationViewPropertyManager", classLoader)
             for (method in lottiePropManager.declaredMethods) {
@@ -752,12 +714,12 @@ class LSPatchEntry : IXposedHookLoadPackage {
                                     val thiz = param.thisObject
                                     if (thiz != null) {
                                         for (f in thiz.javaClass.declaredFields) {
-                                            if (f.type == String::class.java || f.type == java.io.File::class.java) {
+                                            if (f.type == String::class.java || f.type == File::class.java) {
                                                 f.isAccessible = true
                                                 val valObj = f.get(thiz)
-                                                val path = if (valObj is java.io.File) valObj.absolutePath else valObj as? String
+                                                val path = if (valObj is File) valObj.absolutePath else valObj as? String
                                                 if (!path.isNullOrEmpty() && path.contains("/files/raw/")) {
-                                                    autoExtractRawAssetIfNeeded(java.io.File(path))
+                                                    autoExtractRawAssetIfNeeded(File(path))
                                                 }
                                             }
                                         }
@@ -776,34 +738,35 @@ class LSPatchEntry : IXposedHookLoadPackage {
                     } catch (_: Throwable) {}
                 }
             }
-            XLog.i("Universal Lottie PropertyManager crash guard & auto-extract installed (LSPatch).")
         } catch (_: Throwable) {}
 
-        // 3. Universal FileInputStream Auto-Recovery for missing raw asset files (LSPatch)
+        // 4. Universal FileInputStream Auto-Recovery for missing raw asset files (null-safe)
         try {
             val fileInputClass = java.io.FileInputStream::class.java
             for (ctor in fileInputClass.constructors) {
                 val params = ctor.parameterTypes
-                if (params.size == 1 && (params[0] == java.io.File::class.java || params[0] == String::class.java)) {
+                if (params.size == 1 && (params[0] == File::class.java || params[0] == String::class.java)) {
                     try {
                         XposedBridge.hookMethod(ctor, object : XC_MethodHook() {
                             override fun beforeHookedMethod(param: MethodHookParam) {
-                                val targetFile = if (param.args[0] is java.io.File) {
-                                    param.args[0] as java.io.File
-                                } else {
-                                    java.io.File(param.args[0] as String)
+                                val arg0 = param.args.getOrNull(0)
+                                val targetFile = when (arg0) {
+                                    is File -> arg0
+                                    is String -> if (arg0.contains("/files/raw/")) File(arg0) else null
+                                    else -> null
                                 }
-                                autoExtractRawAssetIfNeeded(targetFile)
+                                if (targetFile != null) {
+                                    autoExtractRawAssetIfNeeded(targetFile)
+                                }
                             }
                         })
                     } catch (_: Throwable) {}
                 }
             }
-            XLog.i("Universal FileInputStream asset recovery hook installed (LSPatch).")
         } catch (_: Throwable) {}
     }
 
-    private fun autoExtractRawAssetIfNeeded(targetFile: java.io.File) =
+    private fun autoExtractRawAssetIfNeeded(targetFile: File) =
         HookSharedHelpers.autoExtractRawAssetIfNeeded(savedAppContext, targetFile)
 
     private fun findAssetStreamInMemory(assets: android.content.res.AssetManager, fileName: String): java.io.InputStream? =
@@ -822,17 +785,18 @@ class LSPatchEntry : IXposedHookLoadPackage {
         HookSharedHelpers.doPostInjectionBridgeless(savedAppContext, reactInstance, jsBundleLoaderClass)
 
     private fun setupSoLoaderHook(classLoader: ClassLoader) {
+        if (!soLoaderHookInstalled.compareAndSet(false, true)) return
         try {
             val soLoaderClass = XposedHelpers.findClass("com.facebook.soloader.SoLoader", classLoader)
-            val methods = soLoaderClass.declaredMethods
             var hooked = false
-            for (method in methods) {
+            for (method in soLoaderClass.declaredMethods) {
                 if (method.name == "init" && method.parameterTypes.isNotEmpty() && method.parameterTypes[0] == Context::class.java) {
-                    XLog.i("Found SoLoader.init, hooking (LSPatch)...")
-                    XposedHelpers.findAndHookMethod(soLoaderClass, "init", method.parameterTypes[0], object : XC_MethodHook() {
+                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            XLog.i("SoLoader.init called. Attempting to hook React Native (LSPatch)...")
-                            hookReactNative(classLoader)
+                            if (!rnHooksInstalled.get()) {
+                                XLog.i("SoLoader.init called. Attempting to hook React Native (LSPatch)...")
+                                hookReactNative(classLoader)
+                            }
                         }
                     })
                     hooked = true
@@ -840,13 +804,13 @@ class LSPatchEntry : IXposedHookLoadPackage {
             }
             if (hooked) {
                 XLog.i("SoLoader init hooks registered successfully (LSPatch).")
-            } else {
-                XLog.i("SoLoader init methods not found in declaredMethods (LSPatch).")
             }
         } catch (t: Throwable) {
             XLog.e("SoLoader init hook setup failed (LSPatch)", t)
         }
     }
+
+    private fun isWebViewIsolationActive(): Boolean = HookSharedHelpers.isWebViewIsolationActive()
 
     private fun hookActivityForWebView(classLoader: ClassLoader) {
         try {
@@ -854,10 +818,13 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 "android.app.Activity",
                 classLoader,
                 "attachBaseContext",
-                android.content.Context::class.java,
+                Context::class.java,
                 object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        // Let original attachBaseContext run but catch exceptions if in Hollow Mode
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (param.hasThrowable() && (ConfigManager.hollowProcess || isWebViewIsolationActive())) {
+                            XLog.w("Suppressed Activity.attachBaseContext exception (LSPatch): " + param.throwable?.message)
+                            param.throwable = null
+                        }
                     }
                 }
             )
@@ -871,62 +838,25 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 android.os.Bundle::class.java,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val isHollow = ConfigManager.hollowProcess || (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView)
-                        val activity = param.thisObject as android.app.Activity
-                        if (isHollow && ConfigManager.injectWebView) {
-                            activity.runOnUiThread {
-                                try {
-                                    XLog.i("Injecting custom WebView layout (LSPatch)...")
-                                    if (ConfigManager.enableWebViewDebugging) {
-                                        android.webkit.WebView.setWebContentsDebuggingEnabled(true)
-                                        XLog.i("WebView debugging enabled (LSPatch).")
-                                    }
-
-                                    val webView = android.webkit.WebView(activity).apply {
-                                        layoutParams = android.view.ViewGroup.LayoutParams(
-                                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                            android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.databaseEnabled = true
-                                        webViewClient = object : android.webkit.WebViewClient() {
-                                            override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                                return false
-                                            }
-                                        }
-                                        settings.setSupportZoom(false)
-                                        settings.builtInZoomControls = false
-                                        settings.displayZoomControls = false
-                                        settings.useWideViewPort = false
-                                        
-                                        setOnTouchListener { _, event ->
-                                            // Consume multi-touch events to block pinch-to-zoom
-                                            event.pointerCount > 1
-                                        }
-                                        
-                                        val url = ConfigManager.webViewUrl.trim()
-                                        if (url.isNotEmpty()) {
-                                            XLog.i("Loading WebView URL (LSPatch): $url")
-                                            loadUrl(url)
-                                        } else {
-                                            val fallbackHtml = """
-                                                <html>
-                                                <body style='background:#1C1B1F;color:#E6E1E5;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;font-family:sans-serif;'>
-                                                    <h2 style='color:#D0BCFF;'>XHermes WebView</h2>
-                                                    <p style='color:#CAC4D0;'>Yönlendirilecek sayfa ayarlanmadı.</p>
-                                                </body>
-                                                </html>
-                                            """.trimIndent()
-                                            loadDataWithBaseURL("file:///android_asset/", fallbackHtml, "text/html", "UTF-8", null)
-                                        }
-                                    }
-                                     activeWebViewRef = java.lang.ref.WeakReference(webView)
-                                     activity.setContentView(webView)
-                                     XLog.i("Layout successfully overridden with custom WebView (LSPatch).")
-                                } catch (e: Exception) {
-                                    XLog.e("Error putting WebView on screen (LSPatch)", e)
+                        val isWebViewMode = isWebViewIsolationActive()
+                        val isHollow = ConfigManager.hollowProcess || isWebViewMode
+                        if (param.hasThrowable() && isHollow) {
+                            XLog.w("Suppressed Activity.onCreate exception (LSPatch): " + param.throwable?.message)
+                            HookSharedHelpers.markActivitySuperCalled(param.thisObject)
+                            param.throwable = null
+                        }
+                        val activity = param.thisObject as? Activity ?: return
+                        if (isWebViewMode) {
+                            try {
+                                XLog.i("Injecting optimized WebView layout (LSPatch) into ${activity.javaClass.name}...")
+                                val webView = HookSharedHelpers.createOptimizedWebView(activity)
+                                synchronized(webViewsLock) {
+                                    activityWebViews[activity] = webView
                                 }
+                                activity.setContentView(webView)
+                                XLog.i("Layout successfully overridden with optimized WebView (LSPatch).")
+                            } catch (t: Throwable) {
+                                XLog.e("Error putting WebView on screen (LSPatch)", t)
                             }
                         }
                     }
@@ -935,6 +865,123 @@ class LSPatchEntry : IXposedHookLoadPackage {
         } catch (t: Throwable) {
             XLog.e("Failed to hook Activity onCreate (LSPatch)", t)
         }
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", classLoader, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                        param.throwable = null
+                    }
+                    if (isWebViewIsolationActive()) {
+                        try {
+                            val activity = param.thisObject as? Activity
+                            val wv = if (activity != null) synchronized(webViewsLock) { activityWebViews[activity] } else null
+                            wv?.onResume()
+                            wv?.resumeTimers()
+                        } catch (_: Throwable) {}
+                    }
+                }
+            })
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", classLoader, "onPause", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (isWebViewIsolationActive()) {
+                        try {
+                            val activity = param.thisObject as? Activity
+                            val wv = if (activity != null) synchronized(webViewsLock) { activityWebViews[activity] } else null
+                            wv?.onPause()
+                        } catch (_: Throwable) {}
+                    }
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                        param.throwable = null
+                    }
+                }
+            })
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", classLoader, "onDestroy", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (isWebViewIsolationActive()) {
+                        try {
+                            val activity = param.thisObject as? Activity
+                            val wv = if (activity != null) synchronized(webViewsLock) { activityWebViews.remove(activity) } else null
+                            if (wv != null) {
+                                (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                                wv.stopLoading()
+                                wv.destroy()
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                        param.throwable = null
+                    }
+                }
+            })
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Activity", classLoader, "onBackPressed", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (isWebViewIsolationActive()) {
+                        val activity = param.thisObject as? Activity
+                        val wv = if (activity != null) synchronized(webViewsLock) { activityWebViews[activity] } else null
+                        if (wv != null && wv.canGoBack()) {
+                            wv.goBack()
+                            param.result = null
+                            return
+                        }
+                        try { activity?.finish() } catch (_: Throwable) {}
+                        param.result = null
+                    }
+                }
+            })
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.Activity", classLoader, "onWindowFocusChanged", Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                            param.throwable = null
+                        }
+                    }
+                }
+            )
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.Activity", classLoader, "onNewIntent", android.content.Intent::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                            param.throwable = null
+                        }
+                    }
+                }
+            )
+        } catch (_: Throwable) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.app.Activity", classLoader, "onConfigurationChanged", android.content.res.Configuration::class.java,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        if (param.hasThrowable() && (isWebViewIsolationActive() || ConfigManager.hollowProcess)) {
+                            param.throwable = null
+                        }
+                    }
+                }
+            )
+        } catch (_: Throwable) {}
     }
 
     private fun hookApplicationOnCreate(classLoader: ClassLoader, targetAppClass: String) {
@@ -946,7 +993,7 @@ class LSPatchEntry : IXposedHookLoadPackage {
                 "onCreate",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView) {
+                        if (ConfigManager.hollowProcess) {
                             XLog.i("Custom Application.onCreate ($targetAppClass) bypassed (Hollow Shell - LSPatch).")
                             param.result = null
                         }
@@ -963,7 +1010,7 @@ class LSPatchEntry : IXposedHookLoadPackage {
                     "onCreate",
                     object : XC_MethodHook() {
                         override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (ConfigManager.blockOriginalBundle && ConfigManager.injectWebView) {
+                            if (ConfigManager.hollowProcess) {
                                 XLog.i("Base Application.onCreate called and bypassed (LSPatch).")
                                 param.result = null
                             }

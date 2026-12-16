@@ -48,14 +48,16 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
         </View>
       ) : (
         bundles.map(b => (
-          <TouchableOpacity
+          <View
             key={b.id}
-            activeOpacity={0.85}
-            onPress={() => onOpenBundleDetail(b)}
             style={[s.card, b.enabled && { borderColor: C.primaryDim }]}
           >
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <View style={{ flex: 1, marginRight: 12 }}>
+              <TouchableOpacity
+                style={{ flex: 1, marginRight: 12 }}
+                activeOpacity={0.75}
+                onPress={() => onOpenBundleDetail(b)}
+              >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <View style={[s.pkgDot, { marginRight: 0, backgroundColor: b.enabled ? C.success : C.outlineVar }]} />
                   <Text style={[s.cardTitle, { marginBottom: 0, flexShrink: 1 }]} numberOfLines={1}>{b.name}</Text>
@@ -75,7 +77,7 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
                 >
                   {b.targetPackage}
                 </Text>
-              </View>
+              </TouchableOpacity>
               <Switch
                 value={b.enabled}
                 onValueChange={val => onToggleBundle(b.id, val)}
@@ -83,41 +85,45 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
                 thumbColor={b.enabled ? C.primary : C.outline}
               />
             </View>
-            {!!b.description && (
-              <Text style={[s.cardDesc, { marginTop: 10, marginBottom: 6 }]}>{b.description}</Text>
-            )}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-              {!!b.preScript && (
-                <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
-                  <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>Pre-Script</Text>
-                </View>
+            <TouchableOpacity activeOpacity={0.75} onPress={() => onOpenBundleDetail(b)}>
+              {Boolean(b.description) && (
+                <Text style={[s.cardDesc, { marginTop: 10, marginBottom: 6 }]} numberOfLines={3}>
+                  {b.description}
+                </Text>
               )}
-              {!!b.postScript && (
-                <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
-                  <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>Post-Script</Text>
-                </View>
-              )}
-              {b.libraries.length > 0 && (
-                <View style={[s.metaChip, { backgroundColor: C.successContainer }]}>
-                  <Text style={[s.metaChipText, { color: C.success }]}>{b.libraries.length} .so</Text>
-                </View>
-              )}
-              {b.settings?.blockOriginalBundle && (
-                <View style={[s.metaChip, { backgroundColor: C.warningContainer }]}>
-                  <Text style={[s.metaChipText, { color: C.warning }]}>Block</Text>
-                </View>
-              )}
-              {b.settings?.injectWebView && (
-                <View style={[s.metaChip, { backgroundColor: C.surfaceHigh }]}>
-                  <Text style={[s.metaChipText, { color: C.onSurface }]}>WebView</Text>
-                </View>
-              )}
-              {b.settings?.hollowProcess && (
-                <View style={[s.metaChip, { backgroundColor: C.tertiaryContainer }]}>
-                  <Text style={[s.metaChipText, { color: C.tertiary }]}>Hollow</Text>
-                </View>
-              )}
-            </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {Boolean(b.preScript) && (
+                  <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
+                    <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>{t('modules.badgePre')}</Text>
+                  </View>
+                )}
+                {Boolean(b.postScript) && (
+                  <View style={[s.metaChip, { backgroundColor: C.primaryContainer }]}>
+                    <Text style={[s.metaChipText, { color: C.onPrimaryContainer }]}>{t('modules.badgePost')}</Text>
+                  </View>
+                )}
+                {b.libraries.length > 0 && (
+                  <View style={[s.metaChip, { backgroundColor: C.successContainer }]}>
+                    <Text style={[s.metaChipText, { color: C.success }]}>{b.libraries.length} .so</Text>
+                  </View>
+                )}
+                {b.settings?.blockOriginalBundle && (
+                  <View style={[s.metaChip, { backgroundColor: C.warningContainer }]}>
+                    <Text style={[s.metaChipText, { color: C.warning }]}>{t('modules.badgeBlock')}</Text>
+                  </View>
+                )}
+                {b.settings?.injectWebView && (
+                  <View style={[s.metaChip, { backgroundColor: C.surfaceHigh }]}>
+                    <Text style={[s.metaChipText, { color: C.onSurface }]}>{t('modules.badgeWebView')}</Text>
+                  </View>
+                )}
+                {b.settings?.hollowProcess && (
+                  <View style={[s.metaChip, { backgroundColor: C.tertiaryContainer }]}>
+                    <Text style={[s.metaChipText, { color: C.tertiary }]}>{t('modules.badgeHollow')}</Text>
+                  </View>
+                )}
+              </View>
+            </TouchableOpacity>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 }}>
               <TouchableOpacity
                 style={[s.refreshBtn, { flex: 1, alignItems: 'center', paddingVertical: 9 }]}
@@ -142,7 +148,7 @@ export const ModulesScreen: React.FC<ModulesScreenProps> = ({
                 <Text style={[s.pkgDelText, { fontSize: 13 }]}>{ICONS.remove}</Text>
               </TouchableOpacity>
             </View>
-          </TouchableOpacity>
+          </View>
         ))
       )}
     </ScrollView>

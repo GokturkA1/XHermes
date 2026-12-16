@@ -86,7 +86,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
           onChangeText={onChangeNewScriptName}
         />
         <View style={s.typeRow}>
-          <Text style={s.miniLabel}>{t('scripts.typeLabel')}</Text>
+          <Text style={[s.miniLabel, { marginBottom: 0, marginRight: 8 }]}>{t('scripts.typeLabel')}</Text>
           <Pill label={t('scripts.typePre')} selected={newScriptType === 'pre'} onPress={() => onChangeNewScriptType('pre')} />
           <Pill label={t('scripts.typePost')} selected={newScriptType === 'post'} onPress={() => onChangeNewScriptType('post')} />
         </View>
@@ -125,6 +125,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
             key={selectedScript.id}
             value={selectedScript.code}
             onChangeText={val => onUpdateScript(selectedScript.id, val)}
+            placeholder={t('scripts.codePlaceholder')}
             minHeight={260}
             title={t('scripts.editTitle', { name: selectedScript.name })}
             onSave={() => onShowToast(t('scripts.scriptSaved'))}
@@ -152,7 +153,7 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
           autoCorrect={false}
         />
         <TextInput
-          style={[s.input, { marginTop: 8 }]}
+          style={s.input}
           placeholder={t('scripts.libExportPlaceholder')}
           placeholderTextColor={C.outline}
           value={newLibExportHint}
@@ -161,19 +162,20 @@ export const ScriptsScreen: React.FC<ScriptsScreenProps> = ({
           autoCorrect={false}
         />
 
-        <Text style={[s.miniLabel, { marginTop: 12, marginBottom: 6 }]}>{t('scripts.loadStage')}</Text>
+        <Text style={[s.miniLabel, { marginTop: 4, marginBottom: 6 }]}>{t('scripts.loadStage')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-          <Pill label="Early" selected={newLibStage === 'early'} onPress={() => onChangeNewLibStage('early')} />
-          <Pill label="Before Bundle" selected={newLibStage === 'before_bundle'} onPress={() => onChangeNewLibStage('before_bundle')} />
-          <Pill label="After Bundle" selected={newLibStage === 'after_bundle'} onPress={() => onChangeNewLibStage('after_bundle')} />
+          <Pill label={t('scripts.stageEarly')} selected={newLibStage === 'early'} onPress={() => onChangeNewLibStage('early')} />
+          <Pill label={t('scripts.stageBefore')} selected={newLibStage === 'before_bundle'} onPress={() => onChangeNewLibStage('before_bundle')} />
+          <Pill label={t('scripts.stageAfter')} selected={newLibStage === 'after_bundle'} onPress={() => onChangeNewLibStage('after_bundle')} />
         </View>
 
         <Text style={[s.miniLabel, { marginTop: 10, marginBottom: 6 }]}>{t('scripts.targetAbi')}</Text>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-          <Pill label="Any" selected={newLibAbi === 'any'} onPress={() => onChangeNewLibAbi('any')} />
+          <Pill label={t('scripts.abiAny')} selected={newLibAbi === 'any'} onPress={() => onChangeNewLibAbi('any')} />
           <Pill label="arm64-v8a" selected={newLibAbi === 'arm64-v8a'} onPress={() => onChangeNewLibAbi('arm64-v8a')} />
           <Pill label="armeabi-v7a" selected={newLibAbi === 'armeabi-v7a'} onPress={() => onChangeNewLibAbi('armeabi-v7a')} />
           <Pill label="x86_64" selected={newLibAbi === 'x86_64'} onPress={() => onChangeNewLibAbi('x86_64')} />
+          <Pill label="x86" selected={newLibAbi === 'x86'} onPress={() => onChangeNewLibAbi('x86')} />
         </View>
 
         <TouchableOpacity

@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Manages Shizuku / Sui / Nightzuku binder lifecycle, instant startup detection,
@@ -28,13 +31,18 @@ class ShizukuManager(
     private var binderAlive: Boolean = false
     @Volatile
     private var userService: IXHermesShizukuService? = null
-    @Volatile
     private var pendingBindLatch: CountDownLatch? = null
     @Volatile
     var keepDaemonAliveOnDestroy: Boolean = true
+    private val isDestroyed = AtomicBoolean(false)
     private val bindLock = Any()
+
+    // Dedicated executors: warmExecutor handles lifecycle/exemptions; rpcExecutor ensures RPC responses never stall
     private val warmExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "XHermesShizukuWarm").apply { isDaemon = true }
+    }
+    private val rpcExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "XHermesShizukuRpc").apply { isDaemon = true }
     }
 
     private val userServiceArgs by lazy {
@@ -56,6 +64,35 @@ class ShizukuManager(
     @Volatile
     private var desiredDaemonRemoteEnabled: Boolean = false
 
+    private fun safeWarm(task: () -> Unit) {
+        if (isDestroyed.get() || warmExecutor.isShutdown) return
+        try {
+            warmExecutor.execute {
+                if (!isDestroyed.get()) {
+                    try { task() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun safeRpc(task: () -> Unit) {
+        if (isDestroyed.get() || rpcExecutor.isShutdown) return
+        try {
+            rpcExecutor.execute {
+                if (!isDestroyed.get()) {
+                    try { task() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releasePendingBindLatch() {
+        synchronized(bindLock) {
+            pendingBindLatch?.countDown()
+            pendingBindLatch = null
+        }
+    }
+
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val svc = if (service != null && service.pingBinder()) {
@@ -64,8 +101,9 @@ class ShizukuManager(
                 null
             }
             userService = svc
+            releasePendingBindLatch()
             if (svc != null) {
-                warmExecutor.execute {
+                safeWarm {
                     try {
                         svc.attachUiClient(uiAliveToken)
                         remoteCallback?.let { svc.registerRemoteCallback(it) }
@@ -73,35 +111,38 @@ class ShizukuManager(
                         if (desiredDaemonRemoteEnabled) {
                             svc.setDaemonRemoteEnabled(true)
                         }
+                        emitStateSync()
                         svc.applyBackgroundExemptions(context.packageName)
                     } catch (_: Throwable) {}
                 }
+            } else {
+                emitStateAsync()
             }
-            pendingBindLatch?.countDown()
-            emitState()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             userService = null
-            emitState()
+            releasePendingBindLatch()
+            emitStateAsync()
         }
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         binderAlive = true
-        emitState()
+        emitStateAsync()
         prewarmIfGrantedAsync()
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         binderAlive = false
         userService = null
-        emitState()
+        releasePendingBindLatch()
+        emitStateAsync()
     }
 
     private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == REQUEST_CODE_SHIZUKU) {
-            emitState()
+            emitStateAsync()
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
                 prewarmIfGrantedAsync()
             }
@@ -115,22 +156,18 @@ class ShizukuManager(
 
         try {
             binderAlive = Shizuku.pingBinder()
+            // Sticky listener invokes binderReceivedListener immediately if binder is already alive
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
-            if (binderAlive) {
-                prewarmIfGrantedAsync()
-            }
         } catch (_: Throwable) {}
     }
 
     private fun prewarmIfGrantedAsync() {
-        warmExecutor.execute {
-            try {
-                if (isPermissionGranted() && !isServiceAlive()) {
-                    ensureServiceBound(2500L)
-                }
-            } catch (_: Throwable) {}
+        safeWarm {
+            if (isPermissionGranted() && !isServiceAlive()) {
+                ensureServiceBound(2500L)
+            }
         }
     }
 
@@ -173,7 +210,7 @@ class ShizukuManager(
             if (Shizuku.isPreV11()) {
                 false
             } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                emitState()
+                emitStateAsync()
                 prewarmIfGrantedAsync()
                 true
             } else {
@@ -226,101 +263,106 @@ class ShizukuManager(
     }
 
     fun ensureServiceBound(timeoutMs: Long = 3000L): IXHermesShizukuService? {
-        if (!isPermissionGranted()) return null
+        if (isDestroyed.get() || !isPermissionGranted()) return null
         if (isServiceAlive()) return userService
 
         val latch: CountDownLatch
+        val shouldBind: Boolean
         synchronized(bindLock) {
             if (isServiceAlive()) return userService
-            latch = CountDownLatch(1)
-            pendingBindLatch = latch
+            val existing = pendingBindLatch
+            if (existing != null) {
+                latch = existing
+                shouldBind = false
+            } else {
+                latch = CountDownLatch(1)
+                pendingBindLatch = latch
+                shouldBind = true
+            }
+        }
+
+        if (shouldBind) {
             try {
                 Shizuku.bindUserService(userServiceArgs, serviceConnection)
             } catch (_: Throwable) {
-                pendingBindLatch = null
+                releasePendingBindLatch()
                 return null
             }
         }
 
         try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {}
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         return if (isServiceAlive()) userService else null
     }
 
-    private fun getSnapshotFile(): java.io.File {
-        return java.io.File(context.filesDir, "xhermes_daemon_snapshot.json")
+    private fun getSnapshotFile(): File {
+        return File(context.filesDir, "xhermes_daemon_snapshot.json")
     }
 
-    private fun pushSnapshotFdToService(svc: IXHermesShizukuService) {
+    private fun pushSnapshotFdToService(svc: IXHermesShizukuService): Boolean {
         val file = getSnapshotFile()
-        if (!file.exists() || file.length() == 0L) return
-        try {
-            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        if (!file.exists() || file.length() == 0L) return false
+        return try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 svc.updateRemoteSnapshotFd(pfd)
             }
-        } catch (_: Throwable) {}
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun setRemoteCallback(cb: IShizukuRemoteCallback?) {
         remoteCallback = cb
-        warmExecutor.execute {
-            try {
-                val svc = userService
-                if (svc != null && svc.asBinder().pingBinder()) {
-                    svc.registerRemoteCallback(cb)
-                }
-            } catch (_: Throwable) {}
+        safeRpc {
+            val svc = userService
+            if (svc != null && svc.asBinder().pingBinder()) {
+                svc.registerRemoteCallback(cb)
+            }
         }
     }
 
     fun setDaemonRemoteEnabled(enabled: Boolean) {
         desiredDaemonRemoteEnabled = enabled
-        warmExecutor.execute {
-            try {
-                val svc = if (enabled) ensureServiceBound(3000L) else userService
-                if (svc != null && svc.asBinder().pingBinder()) {
-                    pushSnapshotFdToService(svc)
-                    svc.setDaemonRemoteEnabled(enabled)
-                }
-            } catch (_: Throwable) {}
+        safeWarm {
+            val svc = if (enabled) ensureServiceBound(3000L) else userService
+            if (svc != null && svc.asBinder().pingBinder()) {
+                pushSnapshotFdToService(svc)
+                svc.setDaemonRemoteEnabled(enabled)
+            }
         }
     }
 
     fun sendDaemonRpcResponse(reqId: String, resultJson: String?, errorCode: Int, errorMessage: String?) {
-        warmExecutor.execute {
-            try {
-                val svc = userService
-                if (svc != null && svc.asBinder().pingBinder()) {
-                    if (resultJson != null && resultJson.length > 120_000) {
-                        val tmp = java.io.File.createTempFile("xh_resp_", ".json", context.cacheDir)
-                        try {
-                            tmp.writeText(resultJson, Charsets.UTF_8)
-                            android.os.ParcelFileDescriptor.open(
-                                tmp,
-                                android.os.ParcelFileDescriptor.MODE_READ_ONLY
-                            ).use { pfd ->
-                                svc.sendRpcResponseFd(reqId, pfd, errorCode, errorMessage)
-                            }
-                        } finally {
-                            tmp.delete()
+        safeRpc {
+            val svc = userService
+            if (svc != null && svc.asBinder().pingBinder()) {
+                if (resultJson != null && resultJson.length > 120_000) {
+                    val tmp = File.createTempFile("xh_resp_", ".json", context.cacheDir)
+                    try {
+                        tmp.writeText(resultJson, Charsets.UTF_8)
+                        ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                            svc.sendRpcResponseFd(reqId, pfd, errorCode, errorMessage)
                         }
-                    } else {
-                        svc.sendRpcResponse(reqId, resultJson, errorCode, errorMessage)
+                    } finally {
+                        tmp.delete()
                     }
+                } else {
+                    svc.sendRpcResponse(reqId, resultJson, errorCode, errorMessage)
                 }
-            } catch (_: Throwable) {}
+            }
         }
     }
 
     fun sendDaemonNotification(method: String, paramsJson: String?) {
-        warmExecutor.execute {
-            try {
-                val svc = userService
-                if (svc != null && svc.asBinder().pingBinder()) {
-                    svc.sendRemoteNotification(method, paramsJson)
-                }
-            } catch (_: Throwable) {}
+        safeRpc {
+            val svc = userService
+            if (svc != null && svc.asBinder().pingBinder()) {
+                svc.sendRemoteNotification(method, paramsJson)
+            }
         }
     }
 
@@ -338,37 +380,38 @@ class ShizukuManager(
     }
 
     fun syncRemoteSnapshot(snapshotJson: String) {
-        // Deduplicate so periodic 5s status polls never spam Binder transactions
         if (snapshotJson == lastRemoteSnapshotJson) return
-        lastRemoteSnapshotJson = snapshotJson
-        warmExecutor.execute {
-            try {
-                val file = getSnapshotFile()
-                val tmp = java.io.File(context.filesDir, "xhermes_daemon_snapshot.json.tmp")
-                tmp.writeText(snapshotJson, Charsets.UTF_8)
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
-                val svc = userService
-                if (svc != null && svc.asBinder().pingBinder()) {
-                    pushSnapshotFdToService(svc)
-                }
-            } catch (_: Throwable) {}
+        safeWarm {
+            val file = getSnapshotFile()
+            val tmp = File(context.filesDir, "xhermes_daemon_snapshot.json.tmp")
+            tmp.writeText(snapshotJson, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            val svc = userService
+            val pushed = if (svc != null && svc.asBinder().pingBinder()) {
+                pushSnapshotFdToService(svc)
+            } else {
+                true // Saved on disk; will be pushed on next onServiceConnected
+            }
+            if (pushed) {
+                lastRemoteSnapshotJson = snapshotJson
+            }
         }
     }
 
     fun startPrivilegedDaemon(): Boolean {
         val svc = ensureServiceBound(3500L) ?: return false
         keepDaemonAliveOnDestroy = true
-        warmExecutor.execute {
+        safeWarm {
             try {
                 svc.attachUiClient(uiAliveToken)
                 pushSnapshotFdToService(svc)
                 svc.applyBackgroundExemptions(context.packageName)
             } catch (_: Throwable) {}
         }
-        emitState()
+        emitStateAsync()
         return try {
             svc.ping()
         } catch (_: Throwable) {
@@ -378,23 +421,24 @@ class ShizukuManager(
 
     fun stopPrivilegedDaemon() {
         keepDaemonAliveOnDestroy = false
-        try {
-            userService?.stopLogcat()
-        } catch (_: Throwable) {}
+        desiredDaemonRemoteEnabled = false
+        val svc = userService
+        try { svc?.setDaemonRemoteEnabled(false) } catch (_: Throwable) {}
+        try { svc?.stopLogcat() } catch (_: Throwable) {}
         try {
             if (isAvailable()) {
                 Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
             }
         } catch (_: Throwable) {}
-        try {
-            userService?.destroy()
-        } catch (_: Throwable) {}
         userService = null
-        emitState()
+        releasePendingBindLatch()
+        emitStateAsync()
     }
 
     fun unbindService(remove: Boolean = false) {
         if (remove) {
+            desiredDaemonRemoteEnabled = false
+            try { userService?.setDaemonRemoteEnabled(false) } catch (_: Throwable) {}
             try { userService?.stopLogcat() } catch (_: Throwable) {}
         }
         try {
@@ -403,9 +447,11 @@ class ShizukuManager(
             }
         } catch (_: Throwable) {}
         userService = null
+        releasePendingBindLatch()
     }
 
     fun destroy() {
+        if (!isDestroyed.compareAndSet(false, true)) return
         // Detach without killing the persistent privileged daemon if keepDaemonAliveOnDestroy is true
         unbindService(remove = !keepDaemonAliveOnDestroy)
         try {
@@ -413,12 +459,18 @@ class ShizukuManager(
             Shizuku.removeBinderDeadListener(binderDeadListener)
             Shizuku.removeRequestPermissionResultListener(permissionResultListener)
         } catch (_: Throwable) {}
-        warmExecutor.shutdownNow()
+        try { warmExecutor.shutdownNow() } catch (_: Throwable) {}
+        try { rpcExecutor.shutdownNow() } catch (_: Throwable) {}
     }
 
-    private fun emitState() {
+    private fun emitStateSync() {
+        if (isDestroyed.get()) return
         try {
             onStateChanged(getStatusJson())
         } catch (_: Throwable) {}
+    }
+
+    private fun emitStateAsync() {
+        safeWarm { emitStateSync() }
     }
 }

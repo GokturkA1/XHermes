@@ -13,8 +13,12 @@ data class ElfSymbolsResult(
 /**
  * Pure Kotlin ELF32 / ELF64 exported dynamic symbol (.dynsym / .dynstr) parser.
  * Reads exported symbols directly from any Android .so without loading it into memory.
+ * Uses 64-bit bounds arithmetic throughout to avoid signed Int overflow / OOB crashes.
  */
 object ElfSymbolParser {
+    private const val MAX_ELF_FILE_BYTES = 128L * 1024L * 1024L
+    private const val MAX_SYMBOLS_PER_TABLE = 250_000L
+
     private const val SHT_DYNSYM = 11
     private const val SHN_UNDEF = 0
     private const val STB_GLOBAL = 1
@@ -26,8 +30,13 @@ object ElfSymbolParser {
         if (!file.exists() || !file.isFile) {
             throw IllegalArgumentException("File not found: ${file.absolutePath}")
         }
+        val fileLen = file.length()
+        if (fileLen > MAX_ELF_FILE_BYTES) {
+            throw IllegalArgumentException("ELF file too large to inspect (${fileLen / (1024 * 1024)} MB > 128 MB)")
+        }
         val bytes = file.readBytes()
-        if (bytes.size < 64 ||
+        val totalLen = bytes.size.toLong()
+        if (totalLen < 64L ||
             bytes[0] != 0x7F.toByte() ||
             bytes[1] != 'E'.code.toByte() ||
             bytes[2] != 'L'.code.toByte() ||
@@ -48,36 +57,43 @@ object ElfSymbolParser {
 
         if (elfClass == 2) {
             // ELF64
-            val eShoff = buf.getLong(40).toInt()
-            val eShentsize = buf.getShort(58).toInt() and 0xFFFF
-            val eShnum = buf.getShort(60).toInt() and 0xFFFF
-            if (eShoff <= 0 || eShentsize <= 0 || eShnum <= 0) {
+            val eShoff = buf.getLong(40)
+            val eShentsize = (buf.getShort(58).toInt() and 0xFFFF).toLong()
+            val eShnum = (buf.getShort(60).toInt() and 0xFFFF).toLong()
+            if (eShoff <= 0L || eShoff >= totalLen || eShentsize < 64L || eShnum <= 0L) {
                 return ElfSymbolsResult(emptyList(), emptyList(), emptyList())
             }
 
-            for (i in 0 until eShnum) {
-                val shBase = eShoff + i * eShentsize
-                if (shBase + 64 > bytes.size) break
+            for (i in 0L until eShnum) {
+                val shBaseL = eShoff + i * eShentsize
+                if (shBaseL < 0L || shBaseL > totalLen - 64L) break
+                val shBase = shBaseL.toInt()
                 val shType = buf.getInt(shBase + 4)
                 if (shType != SHT_DYNSYM) continue
 
-                val symOffset = buf.getLong(shBase + 24).toInt()
-                val symSize = buf.getLong(shBase + 32).toInt()
-                val shLink = buf.getInt(shBase + 40)
-                val symEntSize = buf.getLong(shBase + 56).toInt().let { if (it <= 0) 24 else it }
+                val symOffsetL = buf.getLong(shBase + 24)
+                val symSizeL = buf.getLong(shBase + 32)
+                val shLink = buf.getInt(shBase + 40).toLong()
+                val rawEntSize = buf.getLong(shBase + 56)
+                val symEntSizeL = if (rawEntSize < 24L) 24L else rawEntSize
 
-                if (shLink < 0 || shLink >= eShnum) continue
-                val strShBase = eShoff + shLink * eShentsize
-                if (strShBase < 0 || strShBase + 64 > bytes.size) continue
-                val strOffset = buf.getLong(strShBase + 24).toInt()
-                val strSize = buf.getLong(strShBase + 32).toInt()
-                if (symOffset < 0 || symSize <= 0 || strOffset < 0 || strSize <= 0) continue
+                if (shLink < 0L || shLink >= eShnum) continue
+                val strShBaseL = eShoff + shLink * eShentsize
+                if (strShBaseL < 0L || strShBaseL > totalLen - 64L) continue
+                val strShBase = strShBaseL.toInt()
+                val strOffsetL = buf.getLong(strShBase + 24)
+                val strSizeL = buf.getLong(strShBase + 32)
+                if (symOffsetL < 0L || symOffsetL >= totalLen || symSizeL <= 0L ||
+                    strOffsetL < 0L || strOffsetL >= totalLen || strSizeL <= 0L
+                ) continue
 
-                val count = symSize / symEntSize
-                for (s in 0 until count) {
-                    val entryOff = symOffset + s * symEntSize
-                    if (entryOff < 0 || entryOff + 24 > bytes.size) break
-                    val stName = buf.getInt(entryOff)
+                val maxAvailable = (totalLen - symOffsetL) / symEntSizeL
+                val count = minOf(symSizeL / symEntSizeL, maxAvailable, MAX_SYMBOLS_PER_TABLE)
+                for (s in 0L until count) {
+                    val entryOffL = symOffsetL + s * symEntSizeL
+                    if (entryOffL < 0L || entryOffL > totalLen - 24L) break
+                    val entryOff = entryOffL.toInt()
+                    val stName = buf.getInt(entryOff).toLong() and 0xFFFF_FFFFL
                     val stInfo = bytes[entryOff + 4].toInt() and 0xFF
                     val stShndx = buf.getShort(entryOff + 6).toInt() and 0xFFFF
 
@@ -86,7 +102,7 @@ object ElfSymbolParser {
                     if (stShndx == SHN_UNDEF) continue
                     if (bind != STB_GLOBAL && bind != STB_WEAK) continue
 
-                    val name = readCString(bytes, strOffset, strSize, stName)
+                    val name = readCString(bytes, strOffsetL, strSizeL, stName)
                     if (name.isEmpty()) continue
 
                     when (type) {
@@ -98,36 +114,43 @@ object ElfSymbolParser {
             }
         } else if (elfClass == 1) {
             // ELF32
-            val eShoff = buf.getInt(32)
-            val eShentsize = buf.getShort(46).toInt() and 0xFFFF
-            val eShnum = buf.getShort(48).toInt() and 0xFFFF
-            if (eShoff <= 0 || eShentsize <= 0 || eShnum <= 0) {
+            val eShoff = buf.getInt(32).toLong() and 0xFFFF_FFFFL
+            val eShentsize = (buf.getShort(46).toInt() and 0xFFFF).toLong()
+            val eShnum = (buf.getShort(48).toInt() and 0xFFFF).toLong()
+            if (eShoff <= 0L || eShoff >= totalLen || eShentsize < 40L || eShnum <= 0L) {
                 return ElfSymbolsResult(emptyList(), emptyList(), emptyList())
             }
 
-            for (i in 0 until eShnum) {
-                val shBase = eShoff + i * eShentsize
-                if (shBase + 40 > bytes.size) break
+            for (i in 0L until eShnum) {
+                val shBaseL = eShoff + i * eShentsize
+                if (shBaseL < 0L || shBaseL > totalLen - 40L) break
+                val shBase = shBaseL.toInt()
                 val shType = buf.getInt(shBase + 4)
                 if (shType != SHT_DYNSYM) continue
 
-                val symOffset = buf.getInt(shBase + 16)
-                val symSize = buf.getInt(shBase + 20)
-                val shLink = buf.getInt(shBase + 24)
-                val symEntSize = buf.getInt(shBase + 36).let { if (it <= 0) 16 else it }
+                val symOffsetL = buf.getInt(shBase + 16).toLong() and 0xFFFF_FFFFL
+                val symSizeL = buf.getInt(shBase + 20).toLong() and 0xFFFF_FFFFL
+                val shLink = buf.getInt(shBase + 24).toLong() and 0xFFFF_FFFFL
+                val rawEntSize = buf.getInt(shBase + 36).toLong() and 0xFFFF_FFFFL
+                val symEntSizeL = if (rawEntSize < 16L) 16L else rawEntSize
 
-                if (shLink < 0 || shLink >= eShnum) continue
-                val strShBase = eShoff + shLink * eShentsize
-                if (strShBase < 0 || strShBase + 40 > bytes.size) continue
-                val strOffset = buf.getInt(strShBase + 16)
-                val strSize = buf.getInt(strShBase + 20)
-                if (symOffset < 0 || symSize <= 0 || strOffset < 0 || strSize <= 0) continue
+                if (shLink < 0L || shLink >= eShnum) continue
+                val strShBaseL = eShoff + shLink * eShentsize
+                if (strShBaseL < 0L || strShBaseL > totalLen - 40L) continue
+                val strShBase = strShBaseL.toInt()
+                val strOffsetL = buf.getInt(strShBase + 16).toLong() and 0xFFFF_FFFFL
+                val strSizeL = buf.getInt(strShBase + 20).toLong() and 0xFFFF_FFFFL
+                if (symOffsetL < 0L || symOffsetL >= totalLen || symSizeL <= 0L ||
+                    strOffsetL < 0L || strOffsetL >= totalLen || strSizeL <= 0L
+                ) continue
 
-                val count = symSize / symEntSize
-                for (s in 0 until count) {
-                    val entryOff = symOffset + s * symEntSize
-                    if (entryOff < 0 || entryOff + 16 > bytes.size) break
-                    val stName = buf.getInt(entryOff)
+                val maxAvailable = (totalLen - symOffsetL) / symEntSizeL
+                val count = minOf(symSizeL / symEntSizeL, maxAvailable, MAX_SYMBOLS_PER_TABLE)
+                for (s in 0L until count) {
+                    val entryOffL = symOffsetL + s * symEntSizeL
+                    if (entryOffL < 0L || entryOffL > totalLen - 16L) break
+                    val entryOff = entryOffL.toInt()
+                    val stName = buf.getInt(entryOff).toLong() and 0xFFFF_FFFFL
                     val stInfo = bytes[entryOff + 12].toInt() and 0xFF
                     val stShndx = buf.getShort(entryOff + 14).toInt() and 0xFFFF
 
@@ -136,7 +159,7 @@ object ElfSymbolParser {
                     if (stShndx == SHN_UNDEF) continue
                     if (bind != STB_GLOBAL && bind != STB_WEAK) continue
 
-                    val name = readCString(bytes, strOffset, strSize, stName)
+                    val name = readCString(bytes, strOffsetL, strSizeL, stName)
                     if (name.isEmpty()) continue
 
                     when (type) {
@@ -155,11 +178,15 @@ object ElfSymbolParser {
         )
     }
 
-    private fun readCString(bytes: ByteArray, strTableOffset: Int, strTableSize: Int, index: Int): String {
-        if (index <= 0 || index >= strTableSize) return ""
-        val start = strTableOffset + index
-        val limit = minOf(bytes.size, strTableOffset + strTableSize)
-        if (start < 0 || start >= limit) return ""
+    private fun readCString(bytes: ByteArray, strTableOffset: Long, strTableSize: Long, index: Long): String {
+        if (index <= 0L || index >= strTableSize) return ""
+        val totalLen = bytes.size.toLong()
+        val startL = strTableOffset + index
+        val tableEndL = strTableOffset + strTableSize
+        val limitL = if (tableEndL < 0L || tableEndL > totalLen) totalLen else tableEndL
+        if (startL < 0L || startL >= limitL) return ""
+        val start = startL.toInt()
+        val limit = limitL.toInt()
         var end = start
         while (end < limit && bytes[end] != 0.toByte()) {
             end++

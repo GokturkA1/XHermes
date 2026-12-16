@@ -26,7 +26,19 @@ import java.util.TimeZone
  * React Native UI when reopened.
  */
 object HeadlessRpcHandler {
-    private val stateLock = Any()
+    private val stateLock get() = SettingsProvider.CONFIGS_LOCK
+    private const val MAX_LIB_UPLOAD_BYTES = 128 * 1024 * 1024
+
+    private val ALLOWED_TOGGLE_FIELDS = setOf(
+        "enabled",
+        "preScriptEnabled",
+        "postScriptEnabled",
+        "blockOriginalBundle",
+        "injectWebView",
+        "enableWebViewDebugging",
+        "hollowProcess",
+        "dynamicLibrariesEnabled",
+    )
 
     private data class PersistedState(
         var scripts: JSONArray,
@@ -57,13 +69,14 @@ object HeadlessRpcHandler {
                 val id = script.optString("id", "").trim()
                 if (id.isEmpty()) throw IllegalArgumentException("Missing script.id")
                 val st = loadState(context)
-                st.scripts = upsertById(st.scripts, script)
+                val (nextArr, merged) = upsertById(st.scripts, script)
+                st.scripts = nextArr
                 persistState(context, st)
-                JSONObject().put("ok", true).put("script", script)
+                JSONObject().put("ok", true).put("script", merged)
             }
             "scripts.delete" -> synchronized(stateLock) {
                 val id = params.optString("id", "").trim()
-                if (id.startsWith("default-")) {
+                if (id.isEmpty() || id.startsWith("default-")) {
                     return JSONObject().put("ok", false)
                 }
                 val st = loadState(context)
@@ -84,9 +97,10 @@ object HeadlessRpcHandler {
                 var gadgetLib: JSONObject? = null
                 for (i in 0 until st.libraries.length()) {
                     val lib = st.libraries.optJSONObject(i) ?: continue
-                    val fn = lib.optString("fileName", "").lowercase()
-                    val nm = lib.optString("name", "").lowercase()
-                    if (fn.contains("frida") || nm.contains("frida")) {
+                    if (!lib.optBoolean("enabled", true)) continue
+                    val fn = lib.optString("fileName", "").lowercase(Locale.ROOT)
+                    val nm = lib.optString("name", "").lowercase(Locale.ROOT)
+                    if (fn.contains("frida") || nm.contains("frida") || nm.contains("gadget")) {
                         gadgetLib = lib
                         break
                     }
@@ -97,11 +111,15 @@ object HeadlessRpcHandler {
                     val fg = cfg.optJSONObject("fridaGadget") ?: continue
                     val pkg = cfg.optString("targetPackage", cfg.optString("packageName", ""))
                     if (pkg.isNotEmpty()) {
+                        val addr = fg.optString("address", "").trim()
+                            .ifEmpty { fg.optString("host", "").trim() }
+                            .ifEmpty { "127.0.0.1" }
                         configured.put(JSONObject().apply {
                             put("packageName", pkg)
                             put("enabled", fg.optBoolean("enabled", false))
                             put("mode", fg.optString("mode", "listen"))
-                            put("host", fg.optString("host", "127.0.0.1"))
+                            put("host", addr)
+                            put("address", addr)
                             put("port", fg.optInt("port", 27042))
                         })
                     }
@@ -119,13 +137,16 @@ object HeadlessRpcHandler {
                 val pkg = params.optString("packageName", "").trim()
                 val fgCfg = params.optJSONObject("config")
                     ?: throw IllegalArgumentException("Missing config object for frida.configure")
-                if (pkg.isEmpty()) throw IllegalArgumentException("Missing packageName for frida.configure")
+                if (pkg.isEmpty() || pkg == "__xhermes_metadata__") {
+                    throw IllegalArgumentException("Invalid packageName for frida.configure")
+                }
                 val st = loadState(context)
+                val pkgLower = pkg.lowercase(Locale.ROOT)
                 var target: JSONObject? = null
                 for (i in 0 until st.configs.length()) {
                     val c = st.configs.optJSONObject(i) ?: continue
-                    val p = c.optString("targetPackage", c.optString("packageName", ""))
-                    if (p == pkg) {
+                    val p = c.optString("targetPackage", c.optString("packageName", "")).trim().lowercase(Locale.ROOT)
+                    if (p == pkgLower) {
                         target = c
                         break
                     }
@@ -134,12 +155,36 @@ object HeadlessRpcHandler {
                     target = JSONObject().apply {
                         put("id", "cfg-${System.currentTimeMillis()}")
                         put("targetPackage", pkg)
-                        put("packageName", pkg)
                         put("enabled", true)
+                        put("preScriptId", JSONObject.NULL)
+                        put("postScriptId", JSONObject.NULL)
+                        put("preScriptEnabled", false)
+                        put("postScriptEnabled", false)
+                        put("blockOriginalBundle", false)
+                        put("injectWebView", false)
+                        put("enableWebViewDebugging", false)
+                        put("webViewUrl", "")
+                        put("hollowProcess", false)
+                        put("dynamicLibrariesEnabled", false)
+                        put("dynamicLibraryIds", JSONArray())
                     }
                     st.configs.put(target)
                 }
-                target.put("fridaGadget", fgCfg)
+                // Merge incoming fridaGadget fields into existing config so partial updates never wipe existing settings
+                val mergedFg = JSONObject((target.optJSONObject("fridaGadget") ?: JSONObject()).toString())
+                val fgKeys = fgCfg.keys()
+                while (fgKeys.hasNext()) {
+                    val k = fgKeys.next()
+                    mergedFg.put(k, fgCfg.get(k))
+                }
+                val resolvedAddr = fgCfg.optString("address", "").trim()
+                    .ifEmpty { fgCfg.optString("host", "").trim() }
+                    .ifEmpty { mergedFg.optString("address", "").trim() }
+                    .ifEmpty { mergedFg.optString("host", "").trim() }
+                    .ifEmpty { "127.0.0.1" }
+                mergedFg.put("address", resolvedAddr)
+                mergedFg.put("host", resolvedAddr)
+                target.put("fridaGadget", mergedFg)
                 persistState(context, st)
                 JSONObject().put("ok", true).put("config", target)
             }
@@ -160,11 +205,16 @@ object HeadlessRpcHandler {
                 val config = params.optJSONObject("config")
                     ?: throw IllegalArgumentException("Missing config object")
                 val id = config.optString("id", "").trim()
+                val targetPkg = config.optString("targetPackage", "").trim()
                 if (id.isEmpty()) throw IllegalArgumentException("Missing config.id")
+                if (id == "__metadata__" || targetPkg == "__xhermes_metadata__") {
+                    throw IllegalArgumentException("Reserved config identifier")
+                }
                 val st = loadState(context)
-                st.configs = upsertById(st.configs, config)
+                val (nextArr, merged) = upsertById(st.configs, config)
+                st.configs = nextArr
                 persistState(context, st)
-                JSONObject().put("ok", true).put("config", config)
+                JSONObject().put("ok", true).put("config", merged)
             }
             "configs.delete" -> synchronized(stateLock) {
                 val id = params.optString("id", "").trim()
@@ -180,12 +230,21 @@ object HeadlessRpcHandler {
                 if (id.isEmpty() || field.isEmpty()) {
                     throw IllegalArgumentException("Missing id or field for configs.toggle")
                 }
+                if (!ALLOWED_TOGGLE_FIELDS.contains(field)) {
+                    throw IllegalArgumentException("Unsupported toggle field: $field")
+                }
                 val st = loadState(context)
                 val matched = findById(st.configs, id)
                 if (matched == null) {
                     JSONObject().put("ok", false).put("config", JSONObject.NULL)
                 } else {
                     matched.put(field, value)
+                    // Keep injectWebView <-> blockOriginalBundle invariants aligned with App.tsx
+                    if (field == "injectWebView" && value) {
+                        matched.put("blockOriginalBundle", true)
+                    } else if (field == "blockOriginalBundle" && !value) {
+                        matched.put("injectWebView", false)
+                    }
                     persistState(context, st)
                     JSONObject().put("ok", true).put("config", matched)
                 }
@@ -226,40 +285,69 @@ object HeadlessRpcHandler {
                     ?: throw IllegalArgumentException("Missing lib metadata")
                 val base64Data = params.optString("base64Data", "")
                 if (base64Data.isEmpty()) throw IllegalArgumentException("Missing base64Data")
-                val rawName = lib.optString("fileName", "").trim().ifEmpty {
-                    "${lib.optString("id", "lib_${System.currentTimeMillis()}")}.so"
-                }
+                val libId = lib.optString("id", "").trim().ifEmpty { "lib_${System.currentTimeMillis()}" }
+                val rawName = lib.optString("fileName", "").trim().ifEmpty { "$libId.so" }
                 val safeName = File(rawName).name
-                if (safeName.isEmpty() || safeName.contains("..")) {
+                if (safeName.isEmpty() || safeName == "." || safeName == ".." || safeName.contains("..")) {
                     throw IllegalArgumentException("Invalid library filename: $rawName")
                 }
+
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                if (bytes.size > MAX_LIB_UPLOAD_BYTES) {
+                    throw IllegalArgumentException("Library binary exceeds maximum allowed size (128 MB)")
+                }
+                if (bytes.size < 4 ||
+                    bytes[0] != 0x7F.toByte() ||
+                    bytes[1] != 'E'.code.toByte() ||
+                    bytes[2] != 'L'.code.toByte() ||
+                    bytes[3] != 'F'.code.toByte()
+                ) {
+                    throw IllegalArgumentException("Uploaded file is not a valid ELF (.so) binary")
+                }
+
                 val libsDir = File(context.filesDir, "xhermes_libs")
                 if (!libsDir.exists()) libsDir.mkdirs()
 
-                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
                 val outFile = File(libsDir, safeName)
-                outFile.writeBytes(bytes)
+                val tmpFile = File.createTempFile("upload_lib_", ".tmp", libsDir)
+                try {
+                    tmpFile.writeBytes(bytes)
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } catch (t: Throwable) {
+                    tmpFile.delete()
+                    throw t
+                }
+
                 val sha256 = MessageDigest.getInstance("SHA-256")
                     .digest(bytes)
                     .joinToString("") { "%02x".format(it) }
 
                 val storedLib = JSONObject(lib.toString()).apply {
+                    put("id", libId)
                     put("fileName", safeName)
+                    put("sourcePath", outFile.absolutePath)
                     put("sizeBytes", bytes.size)
                     put("sha256", sha256)
                 }
                 val st = loadState(context)
-                st.libraries = upsertById(st.libraries, storedLib)
+                val (nextArr, merged) = upsertById(st.libraries, storedLib)
+                st.libraries = nextArr
                 persistState(context, st)
-                JSONObject().put("ok", true).put("lib", storedLib)
+                JSONObject().put("ok", true).put("lib", merged)
             }
             "libs.upsert" -> synchronized(stateLock) {
                 val lib = params.optJSONObject("lib")
                     ?: throw IllegalArgumentException("Missing lib object")
+                val id = lib.optString("id", "").trim()
+                if (id.isEmpty()) throw IllegalArgumentException("Missing lib.id")
                 val st = loadState(context)
-                st.libraries = upsertById(st.libraries, lib)
+                val (nextArr, merged) = upsertById(st.libraries, lib)
+                st.libraries = nextArr
                 persistState(context, st)
-                JSONObject().put("ok", true).put("lib", lib)
+                JSONObject().put("ok", true).put("lib", merged)
             }
             "libs.delete" -> synchronized(stateLock) {
                 val id = params.optString("id", "").trim()
@@ -269,19 +357,25 @@ object HeadlessRpcHandler {
                 if (fileName.isNotEmpty()) {
                     try {
                         val f = resolveSafeLibFile(context, fileName)
-                        if (f.exists()) f.delete()
+                        if (f.exists() && f.isFile) f.delete()
                     } catch (_: Throwable) {}
                 }
                 st.libraries = removeById(st.libraries, id)
                 for (i in 0 until st.configs.length()) {
                     val cfg = st.configs.optJSONObject(i) ?: continue
-                    val libIds = cfg.optJSONArray("dynamicLibraryIds") ?: continue
-                    val nextIds = JSONArray()
-                    for (j in 0 until libIds.length()) {
-                        val lid = libIds.optString(j, "")
-                        if (lid != id) nextIds.put(lid)
+                    val libIds = cfg.optJSONArray("dynamicLibraryIds")
+                    if (libIds != null) {
+                        val nextIds = JSONArray()
+                        for (j in 0 until libIds.length()) {
+                            val lid = libIds.optString(j, "")
+                            if (lid != id) nextIds.put(lid)
+                        }
+                        cfg.put("dynamicLibraryIds", nextIds)
                     }
-                    cfg.put("dynamicLibraryIds", nextIds)
+                    val fg = cfg.optJSONObject("fridaGadget")
+                    if (fg != null && fg.optString("libraryId", "") == id) {
+                        fg.put("libraryId", JSONObject.NULL)
+                    }
                 }
                 persistState(context, st)
                 JSONObject().put("ok", true)
@@ -319,9 +413,10 @@ object HeadlessRpcHandler {
                 }
                 installedRaw.put("optionValues", mergedOptionValues)
 
-                st.bundles = upsertById(st.bundles, installedRaw)
+                val (nextArr, merged) = upsertById(st.bundles, installedRaw)
+                st.bundles = nextArr
                 persistState(context, st)
-                JSONObject().put("ok", true).put("bundle", installedRaw)
+                JSONObject().put("ok", true).put("bundle", merged)
             }
             "bundles.toggle" -> synchronized(stateLock) {
                 val id = params.optString("id", "").trim()
@@ -357,9 +452,11 @@ object HeadlessRpcHandler {
             }
             "bundles.delete" -> synchronized(stateLock) {
                 val id = params.optString("id", "").trim()
-                try {
-                    BundlePackageManager.deleteBundleFiles(context, id)
-                } catch (_: Throwable) {}
+                if (id.isNotEmpty()) {
+                    try {
+                        BundlePackageManager.deleteBundleFiles(context, id)
+                    } catch (_: Throwable) {}
+                }
                 val st = loadState(context)
                 st.bundles = removeById(st.bundles, id)
                 persistState(context, st)
@@ -373,7 +470,9 @@ object HeadlessRpcHandler {
             }
             "apps.hooked" -> {
                 val pkgs = getHookedPackagesArray(context)
-                JSONObject().put("packages", pkgs)
+                JSONObject()
+                    .put("packages", pkgs)
+                    .put("hooked", pkgs)
             }
 
             // --- Live Hermes REPL ---
@@ -424,35 +523,53 @@ object HeadlessRpcHandler {
                 val incomingScripts = payload.optJSONArray("scripts") ?: JSONArray()
                 val st = loadState(context)
 
+                var importedScripts = 0
                 for (i in 0 until incomingScripts.length()) {
                     val sc = incomingScripts.optJSONObject(i) ?: continue
                     val id = sc.optString("id", "").trim()
                     if (id.isEmpty() || id.startsWith("default-")) continue
-                    st.scripts = upsertById(st.scripts, sc)
+                    val (nextScripts, _) = upsertById(st.scripts, sc)
+                    st.scripts = nextScripts
+                    importedScripts++
                 }
+                var importedConfigs = 0
                 for (i in 0 until incomingConfigs.length()) {
-                    val cfg = incomingConfigs.optJSONObject(i) ?: continue
-                    val targetPkg = cfg.optString("targetPackage", "").trim()
-                    if (targetPkg.isEmpty()) continue
-                    val id = cfg.optString("id", "").trim()
+                    val rawCfg = incomingConfigs.optJSONObject(i) ?: continue
+                    val targetPkg = rawCfg.optString("targetPackage", "").trim()
+                    if (targetPkg.isEmpty() || targetPkg == "__xhermes_metadata__") continue
+                    val cfg = JSONObject(rawCfg.toString())
+                    val rawId = cfg.optString("id", "").trim()
+                    val safeId = if (rawId.isEmpty() || rawId == "__metadata__") {
+                        "cfg-imp-${System.currentTimeMillis()}-$i"
+                    } else {
+                        rawId
+                    }
+                    cfg.put("id", safeId)
+
+                    val pkgLower = targetPkg.lowercase(Locale.ROOT)
                     var replaced = false
                     for (j in 0 until st.configs.length()) {
                         val existing = st.configs.optJSONObject(j) ?: continue
-                        if (existing.optString("id", "") == id ||
-                            existing.optString("targetPackage", "") == targetPkg
-                        ) {
+                        if (existing.optString("targetPackage", "").trim().lowercase(Locale.ROOT) == pkgLower) {
                             st.configs.put(j, cfg)
                             replaced = true
                             break
                         }
                     }
-                    if (!replaced) st.configs.put(cfg)
+                    if (!replaced) {
+                        // Ensure no ID collision with a different package's config
+                        if (findById(st.configs, safeId) != null) {
+                            cfg.put("id", "cfg-imp-${System.currentTimeMillis()}-$i")
+                        }
+                        st.configs.put(cfg)
+                    }
+                    importedConfigs++
                 }
                 persistState(context, st)
                 JSONObject().apply {
                     put("ok", true)
-                    put("configsCount", incomingConfigs.length())
-                    put("scriptsCount", incomingScripts.length())
+                    put("configsCount", importedConfigs)
+                    put("scriptsCount", importedScripts)
                 }
             }
 
@@ -511,10 +628,23 @@ object HeadlessRpcHandler {
             if (s.isBlank()) JSONArray() else JSONArray(s)
         } catch (_: Throwable) { JSONArray() }
 
-        val configs = try {
-            val c = metaObj?.optString("postScript", "[]") ?: "[]"
-            if (c.isBlank()) JSONArray() else JSONArray(c)
-        } catch (_: Throwable) { JSONArray() }
+        val configs = if (metaObj != null) {
+            try {
+                val c = metaObj.optString("postScript", "[]")
+                if (c.isBlank()) JSONArray() else JSONArray(c)
+            } catch (_: Throwable) { JSONArray() }
+        } else {
+            // Preserve legacy non-metadata configs instead of silently wiping them on first headless write
+            val legacy = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val pkg = item.optString("targetPackage", "").trim()
+                if (pkg.isNotEmpty() && pkg != "__xhermes_metadata__") {
+                    legacy.put(item)
+                }
+            }
+            legacy
+        }
 
         val extra = try {
             val w = metaObj?.optString("webViewUrl", "{}") ?: "{}"
@@ -536,6 +666,9 @@ object HeadlessRpcHandler {
         )
     }
 
+    private fun sanitizeCommentHeader(raw: String): String =
+        raw.replace("*/", "* /").replace("\r", "").replace("\n", " ")
+
     /**
      * Exact Kotlin counterpart of `buildNativeConfigsPayload()` in `src/utils/settingsSerializer.ts`.
      */
@@ -543,14 +676,14 @@ object HeadlessRpcHandler {
         val targetPackages = linkedSetOf<String>()
         for (i in 0 until st.configs.length()) {
             val c = st.configs.optJSONObject(i) ?: continue
-            val pkg = c.optString("targetPackage", "").trim().lowercase(Locale.US)
-            if (pkg.isNotEmpty()) targetPackages.add(pkg)
+            val pkg = c.optString("targetPackage", "").trim().lowercase(Locale.ROOT)
+            if (pkg.isNotEmpty() && pkg != "__xhermes_metadata__") targetPackages.add(pkg)
         }
         for (i in 0 until st.bundles.length()) {
             val b = st.bundles.optJSONObject(i) ?: continue
             if (b.optBoolean("enabled", false)) {
-                val pkg = b.optString("targetPackage", "").trim().lowercase(Locale.US)
-                if (pkg.isNotEmpty()) targetPackages.add(pkg)
+                val pkg = b.optString("targetPackage", "").trim().lowercase(Locale.ROOT)
+                if (pkg.isNotEmpty() && pkg != "__xhermes_metadata__") targetPackages.add(pkg)
             }
         }
 
@@ -559,7 +692,7 @@ object HeadlessRpcHandler {
             var manual: JSONObject? = null
             for (i in 0 until st.configs.length()) {
                 val c = st.configs.optJSONObject(i) ?: continue
-                if (c.optString("targetPackage", "").trim().lowercase(Locale.US) == pkgLower) {
+                if (c.optString("targetPackage", "").trim().lowercase(Locale.ROOT) == pkgLower) {
                     manual = c
                     break
                 }
@@ -568,7 +701,7 @@ object HeadlessRpcHandler {
             for (i in 0 until st.bundles.length()) {
                 val b = st.bundles.optJSONObject(i) ?: continue
                 if (b.optBoolean("enabled", false) &&
-                    b.optString("targetPackage", "").trim().lowercase(Locale.US) == pkgLower
+                    b.optString("targetPackage", "").trim().lowercase(Locale.ROOT) == pkgLower
                 ) {
                     matchingBundles.add(b)
                 }
@@ -585,7 +718,8 @@ object HeadlessRpcHandler {
             for (b in matchingBundles) {
                 val code = b.optString("preScript", "")
                 if (code.trim().isNotEmpty()) {
-                    preParts.add("/* [XHermes Bundle Pre: ${b.optString("name", "")} v${b.optString("version", "")}] */\n$code")
+                    val hdr = sanitizeCommentHeader("${b.optString("name", "")} v${b.optString("version", "")}")
+                    preParts.add("/* [XHermes Bundle Pre: $hdr] */\n$code")
                 }
             }
             if (manual != null && manualEnabled && manual.optBoolean("preScriptEnabled", false)) {
@@ -604,7 +738,8 @@ object HeadlessRpcHandler {
             for (b in matchingBundles) {
                 val code = b.optString("postScript", "")
                 if (code.trim().isNotEmpty()) {
-                    postParts.add("/* [XHermes Bundle Post: ${b.optString("name", "")} v${b.optString("version", "")}] */\n$code")
+                    val hdr = sanitizeCommentHeader("${b.optString("name", "")} v${b.optString("version", "")}")
+                    postParts.add("/* [XHermes Bundle Post: $hdr] */\n$code")
                 }
             }
 
@@ -641,7 +776,11 @@ object HeadlessRpcHandler {
             val hollowProcess = (manualEnabled && (manual?.optBoolean("hollowProcess", false) ?: false)) ||
                 matchingBundles.any { it.optJSONObject("settings")?.optBoolean("hollowProcess", false) == true }
 
-            var webViewUrl = if (manualEnabled) (manual?.optString("webViewUrl", "")?.trim() ?: "") else ""
+            var webViewUrl = if (manualEnabled && (manual?.optBoolean("injectWebView", false) == true)) {
+                manual.optString("webViewUrl", "").trim()
+            } else {
+                ""
+            }
             if (webViewUrl.isEmpty()) {
                 for (b in matchingBundles) {
                     val url = b.optJSONObject("settings")?.optString("webViewUrl", "")?.trim() ?: ""
@@ -664,13 +803,14 @@ object HeadlessRpcHandler {
             var resolvedFridaGadget: Any = JSONObject.NULL
             val fg = manual?.optJSONObject("fridaGadget")
             if (manualEnabled && fg != null && fg.optBoolean("enabled", false)) {
-                val fgLibId = fg.optString("libraryId", "")
-                var fgLib = findById(st.libraries, fgLibId)
-                if (fgLib == null) {
+                val fgLibId = fg.optString("libraryId", "").trim()
+                var fgLib = if (fgLibId.isNotEmpty()) findById(st.libraries, fgLibId)?.takeIf { it.optBoolean("enabled", true) } else null
+                if (fgLib == null && fgLibId.isEmpty()) {
                     for (i in 0 until st.libraries.length()) {
                         val l = st.libraries.optJSONObject(i) ?: continue
-                        val n = l.optString("name", "").lowercase(Locale.US)
-                        val fn = l.optString("fileName", "").lowercase(Locale.US)
+                        if (!l.optBoolean("enabled", true)) continue
+                        val n = l.optString("name", "").lowercase(Locale.ROOT)
+                        val fn = l.optString("fileName", "").lowercase(Locale.ROOT)
                         if (n.contains("frida") || fn.contains("frida") || n.contains("gadget")) {
                             fgLib = l
                             break
@@ -679,6 +819,9 @@ object HeadlessRpcHandler {
                 }
                 if (fgLib != null) {
                     val port = fg.optInt("port", 27042).let { if (it in 1..65535) it else 27042 }
+                    val addr = fg.optString("address", "").trim()
+                        .ifEmpty { fg.optString("host", "").trim() }
+                        .ifEmpty { "127.0.0.1" }
                     resolvedFridaGadget = JSONObject().apply {
                         put("enabled", true)
                         put("libraryId", fgLib.optString("id", ""))
@@ -687,7 +830,7 @@ object HeadlessRpcHandler {
                         put("abi", fgLib.optString("abi", "any").ifBlank { "any" })
                         put("sourcePath", fgLib.optString("sourcePath", ""))
                         put("mode", fg.optString("mode", "listen").ifBlank { "listen" })
-                        put("address", fg.optString("address", "127.0.0.1").trim().ifEmpty { "127.0.0.1" })
+                        put("address", addr)
                         put("port", port)
                         put("scriptCode", fg.optString("scriptCode", ""))
                         put("loadStage", fg.optString("loadStage", "early").ifBlank { "early" })
@@ -742,7 +885,8 @@ object HeadlessRpcHandler {
 
     private fun resolveSafeLibFile(context: Context, rawRelPath: String): File {
         val relPath = rawRelPath.replace('\\', '/').trimStart('/')
-        if (relPath.isEmpty() || relPath.contains("..")) {
+        val segments = relPath.split("/")
+        if (relPath.isEmpty() || segments.any { it.isEmpty() || it == "." || it == ".." }) {
             throw IllegalArgumentException("Invalid library path: $rawRelPath")
         }
         val libsRoot = File(context.filesDir, "xhermes_libs").canonicalFile
@@ -761,9 +905,10 @@ object HeadlessRpcHandler {
         return null
     }
 
-    private fun upsertById(arr: JSONArray, item: JSONObject): JSONArray {
+    private fun upsertById(arr: JSONArray, item: JSONObject): Pair<JSONArray, JSONObject> {
         val id = item.optString("id", "")
         val out = JSONArray()
+        var mergedResult: JSONObject = item
         var replaced = false
         for (i in 0 until arr.length()) {
             val existing = arr.optJSONObject(i)
@@ -775,13 +920,14 @@ object HeadlessRpcHandler {
                     merged.put(k, item.get(k))
                 }
                 out.put(merged)
+                mergedResult = merged
                 replaced = true
             } else if (existing != null) {
                 out.put(existing)
             }
         }
         if (!replaced) out.put(item)
-        return out
+        return Pair(out, mergedResult)
     }
 
     private fun removeById(arr: JSONArray, id: String): JSONArray {
@@ -806,22 +952,45 @@ object HeadlessRpcHandler {
     }
 
     private fun getHookedPackagesArray(context: Context): JSONArray {
-        val prefs = context.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-        val set = prefs.getStringSet("hooked_packages", emptySet()) ?: emptySet()
-        val now = System.currentTimeMillis()
-        val ttlMs = 24L * 60L * 60L * 1000L
-        val active = set.filter { pkg ->
-            val ts = prefs.getLong("ts_$pkg", 0L)
-            ts == 0L || (now - ts) < ttlMs
-        }.sorted()
+        val active = synchronized(SettingsProvider.HOOKED_LOCK) {
+            val prefs = context.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+            val set = prefs.getStringSet("hooked_packages", emptySet())?.toSet() ?: emptySet()
+            val now = System.currentTimeMillis()
+            val ttlMs = 24L * 60L * 60L * 1000L
+            set.filter { pkg ->
+                val ts = prefs.getLong("ts_$pkg", 0L)
+                ts > 0L && (now - ts) < ttlMs
+            }.sorted()
+        }
         return JSONArray(active)
+    }
+
+    private fun isXposedMapsDetected(): Boolean {
+        return try {
+            val maps = File("/proc/self/maps")
+            if (!maps.exists() || !maps.canRead()) return false
+            maps.useLines { seq ->
+                seq.any { line ->
+                    val l = line.lowercase(Locale.ROOT)
+                    l.contains("liblspd") || l.contains("lsposed") || l.contains("libxposed") ||
+                        l.contains("lspatch") || l.contains("libpine.so") || l.contains("libwhale.so") ||
+                        l.contains("libdobby.so")
+                }
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun isModuleActive(context: Context): Boolean {
         if (ModuleStatus.isSelfHooked()) return true
-        val prefs = context.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("module_active", false)) return true
+        val hookedActive = synchronized(SettingsProvider.HOOKED_LOCK) {
+            context.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
+                .getBoolean("module_active", false)
+        }
+        if (hookedActive) return true
         val lspPrefs = context.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
-        return lspPrefs.getBoolean("module_active", false)
+        if (lspPrefs.getBoolean("module_active", false)) return true
+        return isXposedMapsDetected()
     }
 }

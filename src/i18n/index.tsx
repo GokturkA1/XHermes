@@ -43,13 +43,16 @@ export function translate(
   params?: Record<string, string | number>,
 ): string {
   const dict = DICTS[locale] || DICTS.en;
-  let template = dict[key] ?? DICTS.en[key] ?? key;
-  if (params) {
-    for (const [k, v] of Object.entries(params)) {
-      template = template.split(`{${k}}`).join(String(v));
-    }
-  }
-  return template;
+  const template = Object.prototype.hasOwnProperty.call(dict, key)
+    ? dict[key]
+    : Object.prototype.hasOwnProperty.call(DICTS.en, key)
+      ? DICTS.en[key]
+      : key;
+  if (!params) return template;
+  // Single-pass substitution prevents earlier param values containing "{other}" from re-interpolating
+  return template.replace(/\{([^{}]+)\}/g, (match, k) =>
+    Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : match,
+  );
 }
 
 export interface I18nContextValue {

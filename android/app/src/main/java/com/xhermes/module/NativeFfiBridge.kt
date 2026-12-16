@@ -10,11 +10,20 @@ import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.ArrayDeque
+import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 object NativeFfiBridge {
+    private const val MAX_HEADER_BYTES = 16384
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+
     @Volatile
     var isNativeLoaded: Boolean = false
         private set
@@ -43,6 +52,7 @@ object NativeFfiBridge {
         SecureRandom().nextBytes(bytes)
         bytes.joinToString("") { "%02x".format(it) }
     }
+    private val authKeyBytes: ByteArray = authKey.toByteArray(Charsets.UTF_8)
 
     @Volatile
     private var serverStarted = false
@@ -57,27 +67,32 @@ object NativeFfiBridge {
         retType: String,
         argTypes: Array<String>,
         argValues: Array<String>,
-    ): String
+    ): String?
 
     @JvmStatic
     external fun nativeEmitEvent(topic: String, payload: String)
 
     @JvmStatic
-    external fun nativeDrainEvents(afterId: Long): String
+    external fun nativeDrainEvents(afterId: Long): String?
 
     @JvmStatic
     external fun nativeInstallJsi(runtimePtr: Long): Boolean
+
+    fun resetJsiState() {
+        isJsiInstalled = false
+    }
 
     fun installJsiOnRuntime(runtimePtr: Long): Boolean {
         if (!isNativeLoaded || runtimePtr == 0L) return false
         return try {
             val ok = nativeInstallJsi(runtimePtr)
+            isJsiInstalled = ok
             if (ok) {
-                isJsiInstalled = true
                 XLog.i("NativeFfiBridge: Synchronous JSI HostFunctions installed (ptr=0x${runtimePtr.toString(16)}).")
             }
             ok
         } catch (t: Throwable) {
+            isJsiInstalled = false
             XLog.w("NativeFfiBridge: nativeInstallJsi failed (loopback fallback active): ${t.message}")
             false
         }
@@ -109,7 +124,8 @@ object NativeFfiBridge {
     private fun drainEventsJson(afterId: Long): String {
         if (isNativeLoaded) {
             try {
-                return nativeDrainEvents(afterId)
+                val nativeRes = nativeDrainEvents(afterId)
+                if (!nativeRes.isNullOrBlank()) return nativeRes
             } catch (_: Throwable) {}
         }
         val arr = JSONArray()
@@ -143,6 +159,13 @@ object NativeFfiBridge {
                 System.load(ffiLibraryPath)
                 isNativeLoaded = true
                 XLog.i("NativeFfiBridge: libxhermes_ffi.so loaded successfully from $ffiLibraryPath")
+                // Migrate any pre-init fallback events into the Rust queue so none are lost
+                synchronized(fallbackEventsLock) {
+                    while (fallbackEvents.isNotEmpty()) {
+                        val ev = fallbackEvents.pollFirst() ?: break
+                        try { nativeEmitEvent(ev.topic, ev.payload) } catch (_: Throwable) {}
+                    }
+                }
             } catch (t: Throwable) {
                 XLog.e("NativeFfiBridge: Failed to load libxhermes_ffi.so", t)
                 return false
@@ -155,21 +178,34 @@ object NativeFfiBridge {
     }
 
     private fun startLoopbackServer() {
-        try {
-            val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-            port = serverSocket.localPort
-            serverStarted = true
-            XLog.i("NativeFfiBridge: Loopback FFI server listening on 127.0.0.1:$port")
+        val boundLatch = CountDownLatch(1)
+        thread(isDaemon = true, name = "XHermes-FFI-Loopback") {
+            var serverSocket: ServerSocket? = null
+            // Bounded pool + bounded queue prevents FD exhaustion if FFI calls block
+            val workerPool = ThreadPoolExecutor(
+                4,
+                12,
+                30L,
+                TimeUnit.SECONDS,
+                ArrayBlockingQueue(64),
+                { r -> Thread(r, "XHermes-FFI-Worker").apply { isDaemon = true } }
+            )
+            try {
+                // Bind on background thread so StrictMode NetworkOnMainThread never fires in Application.attach
+                serverSocket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+                port = serverSocket.localPort
+                serverStarted = true
+                XLog.i("NativeFfiBridge: Loopback FFI server listening on 127.0.0.1:$port")
+                boundLatch.countDown()
 
-            val workerPool = java.util.concurrent.Executors.newFixedThreadPool(8) { r ->
-                Thread(r, "XHermes-FFI-Worker").apply { isDaemon = true }
-            }
-            thread(isDaemon = true, name = "XHermes-FFI-Loopback") {
                 while (!serverSocket.isClosed) {
                     try {
                         val client = serverSocket.accept()
-                        workerPool.execute {
-                            handleClient(client)
+                        try {
+                            workerPool.execute { handleClient(client) }
+                        } catch (_: Throwable) {
+                            try { writeResponse(client, 503, """{"ok":false,"error":"Server busy"}""") } catch (_: Throwable) {}
+                            try { client.close() } catch (_: Throwable) {}
                         }
                     } catch (t: Throwable) {
                         if (!serverSocket.isClosed) {
@@ -177,10 +213,65 @@ object NativeFfiBridge {
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                XLog.e("NativeFfiBridge: Failed to start loopback server", t)
+                boundLatch.countDown()
+            } finally {
+                try { serverSocket?.close() } catch (_: Throwable) {}
                 workerPool.shutdownNow()
             }
-        } catch (t: Throwable) {
-            XLog.e("NativeFfiBridge: Failed to start loopback server", t)
+        }
+        try {
+            boundLatch.await(1500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun readChunkedBody(input: BufferedInputStream): String? {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readCrLfLine(input) ?: return null
+            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: return null
+            if (chunkSize < 0) return null
+            if (chunkSize == 0) {
+                // Consume trailing headers until empty line
+                while (true) {
+                    val trailer = readCrLfLine(input) ?: break
+                    if (trailer.isEmpty()) break
+                }
+                break
+            }
+            if (out.size() + chunkSize > MAX_BODY_BYTES) return null
+            val buf = ByteArray(chunkSize)
+            var off = 0
+            while (off < chunkSize) {
+                val n = input.read(buf, off, chunkSize - off)
+                if (n == -1) return null
+                off += n
+            }
+            out.write(buf)
+            // Consume CRLF after chunk payload
+            val r = input.read()
+            val lf = input.read()
+            if (r == -1 || lf == -1) return null
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun readCrLfLine(input: BufferedInputStream): String? {
+        val baos = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) return null
+            if (prev == '\r'.code && b == '\n'.code) {
+                val bytes = baos.toByteArray()
+                return String(bytes, 0, (bytes.size - 1).coerceAtLeast(0), Charsets.UTF_8)
+            }
+            if (baos.size() > 4096) return null
+            baos.write(b)
+            prev = b
         }
     }
 
@@ -202,7 +293,11 @@ object NativeFfiBridge {
                         state == 3 && b == '\n'.code -> 4
                         else -> 0
                     }
-                    if (state == 4 || headerBytes.size() > 16384) break
+                    if (state == 4) break
+                    if (headerBytes.size() > MAX_HEADER_BYTES) {
+                        writeResponse(sock, 431, """{"ok":false,"error":"Request header fields too large"}""")
+                        return
+                    }
                 }
 
                 val headerText = headerBytes.toString("UTF-8")
@@ -211,40 +306,52 @@ object NativeFfiBridge {
 
                 val requestLine = lines[0].split(" ")
                 val method = requestLine.getOrNull(0) ?: return
-                val path = requestLine.getOrNull(1) ?: "/"
+                val rawTarget = requestLine.getOrNull(1) ?: "/"
+                val path = rawTarget.substringBefore('?')
 
                 val headers = mutableMapOf<String, String>()
                 for (i in 1 until lines.size) {
                     val idx = lines[i].indexOf(':')
                     if (idx > 0) {
-                        headers[lines[i].substring(0, idx).trim().lowercase()] =
+                        headers[lines[i].substring(0, idx).trim().lowercase(Locale.ROOT)] =
                             lines[i].substring(idx + 1).trim()
                     }
                 }
 
-                if (method == "OPTIONS") {
-                    writeResponse(sock, 204, "")
-                    return
-                }
-
                 val providedKey = headers["x-xhermes-key"] ?: ""
-                if (providedKey != authKey) {
+                if (!MessageDigest.isEqual(providedKey.toByteArray(Charsets.UTF_8), authKeyBytes)) {
                     writeResponse(sock, 401, """{"ok":false,"error":"Unauthorized"}""")
                     return
                 }
 
-                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-                val body = if (contentLength > 0 && contentLength <= 2 * 1024 * 1024) {
-                    val buf = ByteArray(contentLength)
-                    var offset = 0
-                    while (offset < contentLength) {
-                        val read = input.read(buf, offset, contentLength - offset)
-                        if (read == -1) break
-                        offset += read
+                val transferEncoding = headers["transfer-encoding"]?.lowercase(Locale.ROOT) ?: ""
+                val body: String = if (transferEncoding.contains("chunked")) {
+                    readChunkedBody(input) ?: run {
+                        writeResponse(sock, 400, """{"ok":false,"error":"Malformed or oversized chunked body"}""")
+                        return
                     }
-                    String(buf, 0, offset, Charsets.UTF_8)
                 } else {
-                    ""
+                    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                    if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                        writeResponse(sock, 413, """{"ok":false,"error":"Payload too large"}""")
+                        return
+                    }
+                    if (contentLength > 0) {
+                        val buf = ByteArray(contentLength)
+                        var offset = 0
+                        while (offset < contentLength) {
+                            val read = input.read(buf, offset, contentLength - offset)
+                            if (read == -1) break
+                            offset += read
+                        }
+                        if (offset < contentLength) {
+                            writeResponse(sock, 400, """{"ok":false,"error":"Truncated request body"}""")
+                            return
+                        }
+                        String(buf, 0, offset, Charsets.UTF_8)
+                    } else {
+                        ""
+                    }
                 }
 
                 when {
@@ -312,6 +419,10 @@ object NativeFfiBridge {
                         writeResponse(sock, 200, """{"ok":true}""")
                     }
                     path == "/ffi/has" && method == "POST" -> {
+                        if (!isNativeLoaded) {
+                            writeResponse(sock, 200, """{"ok":false,"error":"Native FFI library not loaded"}""")
+                            return
+                        }
                         val req = JSONObject(body)
                         val libRef = req.optString("lib", "")
                         val symbol = req.optString("symbol", "")
@@ -325,6 +436,10 @@ object NativeFfiBridge {
                         }
                     }
                     path == "/ffi/call" && method == "POST" -> {
+                        if (!isNativeLoaded) {
+                            writeResponse(sock, 200, """{"ok":false,"error":"Native FFI library not loaded"}""")
+                            return
+                        }
                         val req = JSONObject(body)
                         val libRef = req.optString("lib", "")
                         val symbol = req.optString("symbol", "")
@@ -346,6 +461,7 @@ object NativeFfiBridge {
                         }
 
                         val resultJson = nativeCallSymbol(libPath, symbol, retType, argTypes, argValues)
+                            ?: """{"ok":false,"error":"Native FFI returned null"}"""
                         writeResponse(sock, 200, resultJson)
                     }
                     else -> {
@@ -379,16 +495,18 @@ object NativeFfiBridge {
         val statusText = when (status) {
             200 -> "OK"
             204 -> "No Content"
+            400 -> "Bad Request"
             401 -> "Unauthorized"
             404 -> "Not Found"
+            413 -> "Payload Too Large"
+            431 -> "Request Header Fields Too Large"
+            503 -> "Service Unavailable"
             else -> "Error"
         }
         val headers = buildString {
             append("HTTP/1.1 $status $statusText\r\n")
             append("Content-Type: application/json; charset=utf-8\r\n")
             append("Content-Length: ${bodyBytes.size}\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, X-XHermes-Key\r\n")
             append("Connection: close\r\n\r\n")
         }
         val out = socket.getOutputStream()
