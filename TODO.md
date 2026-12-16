@@ -67,7 +67,13 @@ This document tracks completed milestones, upcoming features, and experimental r
 - ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Refactored backend into Hexagonal (Ports & Adapters) architecture with canonical `xhermes-remote-server/protocol` exports, rebuilt Web Studio in React + TypeScript + Vite, added Zod MCP validation (27 tools), fixed security/leak bugs, and expanded test suites.~~
 - ~~**`XHermes-VSCode` (VS Code Extension):** Modularized commands, `DeviceSessionStore` sequence guard, CSP/nonce-hardened WebViews, full XHMP v1 parity (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, per-app `.so` & WebView config), and unit tests.~~
 
-### 13. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Repository Distribution
+### 13. 🧰 `__XHermes` FFI Helper & Introspection API
+- Add ergonomic runtime inspection, pointer, and memory helpers under `globalThis.__XHermes` (Rust FFI core + JSI / loopback bridge):
+  - **Library & Environment Introspection:** `getSymbols(lib)` / `getSymbolsSync(lib)`, `isLoaded(lib)`, `isJNI(lib)` (detects `JNI_OnLoad` / `Java_*` exports), `isFrida()` (checks active Frida Gadget), `getBaseAddress(lib)` / `getModuleInfo(lib)`, `getFfiInfo()`.
+  - **Pointer & Memory Helpers:** `getPtr(lib, symbol)` (resolve raw symbol address via `dlsym`), `convertPtr(ptr)` / `ptrToHex(ptr)` / `isNullPtr(ptr)`, `readCString(ptr, maxLen?)`, `allocCString(str)` / `freePtr(ptr)`, `readBytes(ptr, len)` / `writeBytes(ptr, bytes)`.
+  - **Binding Ergonomics:** `bindAll(lib, spec)` to bind multiple native functions in a single call, plus updated FFI documentation & tests.
+
+### 14. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Repository Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
 - Ensure Reproducible Builds compliance and submit metadata (`com.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
 - Submit and maintain XHermes in the **LSPosed / Vector Xposed Module Repository** (`Xposed-Modules-Repo`).
@@ -87,6 +93,6 @@ This document tracks completed milestones, upcoming features, and experimental r
 
 ## ⚡ EXPERIMENTAL / EXTREME RESEARCH
 
-### 14. 🛠️ External `libhermestooling.so` Injection / Production Metro Debugger Unlock
+### 15. 🛠️ External `libhermestooling.so` Injection / Production Metro Debugger Unlock
 - **Metro Debugger Unlocking**:
   - Experiment with unlocking disabled C++ Hermes Debugger / Inspector capabilities in release-built (production) React Native apps by injecting `libhermestooling.so` or a custom-built Hermes runtime for Chrome DevTools / Flipper / Metro attachment.
