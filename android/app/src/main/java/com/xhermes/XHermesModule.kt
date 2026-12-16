@@ -1233,10 +1233,11 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         }
         try {
             val options = com.journeyapps.barcodescanner.ScanOptions().apply {
+                setCaptureActivity(PortraitCaptureActivity::class.java)
                 setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
                 setPrompt("Scan XHermes Web Studio QR code")
                 setBeepEnabled(false)
-                setOrientationLocked(false)
+                setOrientationLocked(true)
             }
             val intent = options.createScanIntent(activity)
             activity.startActivityForResult(intent, REQUEST_SCAN_QR)
