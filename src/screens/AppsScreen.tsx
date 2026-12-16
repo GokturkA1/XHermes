@@ -28,6 +28,7 @@ import {
 
 interface AppsScreenProps {
   installedApps: InstalledApp[];
+  installedAppsLoading: boolean;
   searchQuery: string;
   onChangeSearchQuery: (q: string) => void;
   filterRNOnly: boolean;
@@ -57,6 +58,7 @@ interface AppsScreenProps {
 
 export const AppsScreen: React.FC<AppsScreenProps> = ({
   installedApps,
+  installedAppsLoading,
   searchQuery,
   onChangeSearchQuery,
   filterRNOnly,
@@ -153,7 +155,14 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
             initialNumToRender={12}
             maxToRenderPerBatch={16}
             ListEmptyComponent={
-              <Text style={s.emptyText}>{t('apps.noAppsFound')}</Text>
+              installedAppsLoading && installedApps.length === 0 ? (
+                <View style={{ paddingVertical: 28, alignItems: 'center', gap: 8 }}>
+                  <ActivityIndicator size="small" color={C.primary} />
+                  <Text style={[s.emptyText, { paddingVertical: 0 }]}>{t('common.loading')}</Text>
+                </View>
+              ) : (
+                <Text style={s.emptyText}>{t('apps.noAppsFound')}</Text>
+              )
             }
             renderItem={({ item: app }) => (
               <TouchableOpacity

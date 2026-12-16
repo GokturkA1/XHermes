@@ -13,7 +13,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppShell } from './src/components/AppShell';
 import { BundleDetailModal } from './src/components/BundleDetailModal';
 import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/ConfirmDialog';
@@ -119,6 +119,7 @@ export default function App() {
 
   // Installed apps
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [installedAppsLoading, setInstalledAppsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRNOnly, setFilterRNOnly] = useState(true);
 
@@ -1029,6 +1030,7 @@ export default function App() {
   };
 
   const fetchInstalledApps = async () => {
+    setInstalledAppsLoading(true);
     try {
       if (XHermesModule?.getInstalledApps) {
         const json = await XHermesModule.getInstalledApps();
@@ -1042,6 +1044,8 @@ export default function App() {
       }
     } catch (e) {
       console.warn('Failed to fetch installed apps:', e);
+    } finally {
+      setInstalledAppsLoading(false);
     }
   };
 
@@ -1805,21 +1809,24 @@ export default function App() {
               : t('nav.settings');
 
   // ── Render ──────────────────────────────────────────────────────────────────
-  if (loading && configs.length === 0) {
-    return (
-      <View style={s.loadingWrap}>
-        <StatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} backgroundColor={C.bg} />
-        <ActivityIndicator size="large" color={C.primary} />
-        <Text style={s.loadingText}>{t('common.loading')}</Text>
-      </View>
-    );
-  }
-
   return (
-    <SafeAreaProvider>
-    <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
-    <ThemeCtx.Provider value={themeCtxValue}>
-    <AppShell
+    <SafeAreaProvider
+      initialMetrics={initialWindowMetrics}
+      style={{ flex: 1, backgroundColor: C.bg }}
+    >
+      {loading && configs.length === 0 ? (
+        <View style={s.loadingWrap}>
+          <StatusBar
+            barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'}
+            backgroundColor={C.bg}
+          />
+          <ActivityIndicator size="large" color={C.primary} />
+          <Text style={s.loadingText}>{t('common.loading')}</Text>
+        </View>
+      ) : (
+        <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
+        <ThemeCtx.Provider value={themeCtxValue}>
+        <AppShell
       themeMode={themeMode}
       navLayout={navLayout}
       uiOffset={uiOffset}
@@ -1911,6 +1918,7 @@ export default function App() {
           {currentTab === 'apps' && (
             <AppsScreen
               installedApps={installedApps}
+              installedAppsLoading={installedAppsLoading}
               searchQuery={searchQuery}
               onChangeSearchQuery={setSearchQuery}
               filterRNOnly={filterRNOnly}
@@ -2050,9 +2058,10 @@ export default function App() {
               onResetAllData={resetAllData}
             />
           )}
-    </AppShell>
-    </ThemeCtx.Provider>
-    </I18nProvider>
+        </AppShell>
+        </ThemeCtx.Provider>
+        </I18nProvider>
+      )}
     </SafeAreaProvider>
   );
 }
