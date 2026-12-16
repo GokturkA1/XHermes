@@ -30,6 +30,7 @@ object BundlePackageManager {
     private val VALID_STAGES = setOf("early", "before_bundle", "after_bundle")
     private val VALID_OPT_TYPES = setOf("boolean", "string", "number", "select")
 
+    @Synchronized
     fun installFromBytes(context: Context, zipBytes: ByteArray): JSONObject {
         if (zipBytes.size < 4 ||
             zipBytes[0] != 0x50.toByte() ||
@@ -369,6 +370,7 @@ object BundlePackageManager {
         }
     }
 
+    @Synchronized
     fun deleteBundleFiles(context: Context, bundleId: String) {
         val trimmed = bundleId.trim()
         if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." || trimmed.contains("..") || !ID_REGEX.matches(trimmed)) {

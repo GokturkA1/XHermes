@@ -325,18 +325,57 @@ object HeadlessRpcHandler {
                     .digest(bytes)
                     .joinToString("") { "%02x".format(it) }
 
+                val st = loadState(context)
+                val safeNameLower = safeName.lowercase(Locale.ROOT)
+                var canonicalId = libId
+                for (i in 0 until st.libraries.length()) {
+                    val existing = st.libraries.optJSONObject(i) ?: continue
+                    val exId = existing.optString("id", "").trim()
+                    val exFile = existing.optString("fileName", "").trim().lowercase(Locale.ROOT)
+                    if (exId == libId || exFile == safeNameLower) {
+                        if (exId.isNotEmpty()) canonicalId = exId
+                        break
+                    }
+                }
+
                 val storedLib = JSONObject(lib.toString()).apply {
-                    put("id", libId)
+                    put("id", canonicalId)
                     put("fileName", safeName)
                     put("sourcePath", outFile.absolutePath)
                     put("sizeBytes", bytes.size)
                     put("sha256", sha256)
                 }
-                val st = loadState(context)
-                val (nextArr, merged) = upsertById(st.libraries, storedLib)
-                st.libraries = nextArr
+
+                // Deduplicate by both id and fileName so double/repeated uploads update in-place
+                val nextLibs = JSONArray()
+                var inserted = false
+                var mergedResult = storedLib
+                for (i in 0 until st.libraries.length()) {
+                    val existing = st.libraries.optJSONObject(i) ?: continue
+                    val exId = existing.optString("id", "").trim()
+                    val exFile = existing.optString("fileName", "").trim().lowercase(Locale.ROOT)
+                    val isSame = exId == canonicalId || exId == libId || exFile == safeNameLower
+                    if (isSame) {
+                        if (!inserted) {
+                            val merged = JSONObject(existing.toString())
+                            val keys = storedLib.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                merged.put(k, storedLib.get(k))
+                            }
+                            nextLibs.put(merged)
+                            mergedResult = merged
+                            inserted = true
+                        }
+                    } else {
+                        nextLibs.put(existing)
+                    }
+                }
+                if (!inserted) nextLibs.put(storedLib)
+
+                st.libraries = nextLibs
                 persistState(context, st)
-                JSONObject().put("ok", true).put("lib", merged)
+                JSONObject().put("ok", true).put("lib", mergedResult)
             }
             "libs.upsert" -> synchronized(stateLock) {
                 val lib = params.optJSONObject("lib")
@@ -354,13 +393,25 @@ object HeadlessRpcHandler {
                 val st = loadState(context)
                 val target = findById(st.libraries, id)
                 val fileName = target?.optString("fileName", "")?.trim() ?: ""
-                if (fileName.isNotEmpty()) {
+                val fileNameLower = fileName.lowercase(Locale.ROOT)
+                st.libraries = removeById(st.libraries, id)
+                // Only remove physical file if no remaining library entry still references it
+                var stillReferenced = false
+                if (fileNameLower.isNotEmpty()) {
+                    for (i in 0 until st.libraries.length()) {
+                        val other = st.libraries.optJSONObject(i) ?: continue
+                        if (other.optString("fileName", "").trim().lowercase(Locale.ROOT) == fileNameLower) {
+                            stillReferenced = true
+                            break
+                        }
+                    }
+                }
+                if (fileName.isNotEmpty() && !stillReferenced) {
                     try {
                         val f = resolveSafeLibFile(context, fileName)
                         if (f.exists() && f.isFile) f.delete()
                     } catch (_: Throwable) {}
                 }
-                st.libraries = removeById(st.libraries, id)
                 for (i in 0 until st.configs.length()) {
                     val cfg = st.configs.optJSONObject(i) ?: continue
                     val libIds = cfg.optJSONArray("dynamicLibraryIds")
@@ -913,15 +964,17 @@ object HeadlessRpcHandler {
         for (i in 0 until arr.length()) {
             val existing = arr.optJSONObject(i)
             if (existing != null && existing.optString("id", "") == id) {
-                val merged = JSONObject(existing.toString())
-                val keys = item.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    merged.put(k, item.get(k))
+                if (!replaced) {
+                    val merged = JSONObject(existing.toString())
+                    val keys = item.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        merged.put(k, item.get(k))
+                    }
+                    out.put(merged)
+                    mergedResult = merged
+                    replaced = true
                 }
-                out.put(merged)
-                mergedResult = merged
-                replaced = true
             } else if (existing != null) {
                 out.put(existing)
             }

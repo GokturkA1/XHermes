@@ -53,8 +53,15 @@ export interface UseXhmpRemoteOptions {
 export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const mutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
+    const enqueueMutation = <T,>(fn: () => Promise<T>): Promise<T> => {
+      const next = mutationQueueRef.current.then(fn, fn);
+      mutationQueueRef.current = next.catch(() => undefined);
+      return next;
+    };
+
     const client = new XhmpDeviceClient(
       {
         getScripts: () => optsRef.current.scriptsRef.current,
@@ -141,126 +148,171 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           const resJson = await XHermesModule.listLibrarySymbols(fileName);
           return JSON.parse(resJson);
         },
-        uploadLibrary: async (lib: DynamicLibrary, base64Data: string) => {
-          if (!XHermesModule?.saveDynamicLibrary) {
-            throw new Error('Native saveDynamicLibrary unsupported');
-          }
-          const o = optsRef.current;
-          const libId = typeof lib.id === 'string' && lib.id.trim() ? lib.id.trim() : `lib_${Date.now()}`;
-          const fileName = lib.fileName || `${libId}.so`;
-          const resJson = await XHermesModule.saveDynamicLibrary(fileName, base64Data);
-          const meta = JSON.parse(resJson);
-          const storedLib: DynamicLibrary = {
-            ...lib,
-            id: libId,
-            fileName: meta.fileName,
-            sourcePath: meta.path || lib.sourcePath || '',
-            sizeBytes: meta.sizeBytes,
-            sha256: meta.sha256,
-          };
-          const current = o.dynamicLibrariesRef.current;
-          const exists = current.some(l => l.id === storedLib.id);
-          const updated = exists
-            ? current.map(l => (l.id === storedLib.id ? storedLib : l))
-            : [...current, storedLib];
-          o.dynamicLibrariesRef.current = updated;
-          o.setDynamicLibraries(updated);
-          await o.saveStateToNative(
-            o.configsRef.current,
-            o.scriptsRef.current,
-            o.remoteSettingsRef.current,
-            true,
-            updated,
-          );
-          o.showToast(o.t('toast.remoteLibUploaded', { name: storedLib.name }));
-          return storedLib;
-        },
-        upsertLibrary: async (lib: DynamicLibrary) => {
-          const o = optsRef.current;
-          const current = o.dynamicLibrariesRef.current;
-          const existing = current.find(l => l.id === lib.id);
-          const merged: DynamicLibrary = existing ? { ...existing, ...lib } : lib;
-          const updated = existing
-            ? current.map(l => (l.id === lib.id ? merged : l))
-            : [...current, merged];
-          o.dynamicLibrariesRef.current = updated;
-          o.setDynamicLibraries(updated);
-          await o.saveStateToNative(
-            o.configsRef.current,
-            o.scriptsRef.current,
-            o.remoteSettingsRef.current,
-            true,
-            updated,
-          );
-          return merged;
-        },
-        deleteLibrary: async (id: string) => {
-          const o = optsRef.current;
-          const target = o.dynamicLibrariesRef.current.find(l => l.id === id);
-          if (target?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
-            try {
-              await XHermesModule.deleteDynamicLibraryFile(target.fileName);
-            } catch {}
-          }
-          const filteredLibs = o.dynamicLibrariesRef.current.filter(l => l.id !== id);
-          const updatedConfigs = o.configsRef.current.map(c => ({
-            ...c,
-            dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
-            fridaGadget:
-              c.fridaGadget && c.fridaGadget.libraryId === id
-                ? { ...c.fridaGadget, libraryId: null }
-                : c.fridaGadget,
-          }));
-          o.dynamicLibrariesRef.current = filteredLibs;
-          o.configsRef.current = updatedConfigs;
-          o.setDynamicLibraries(filteredLibs);
-          o.setConfigs(updatedConfigs);
-          await o.saveStateToNative(
-            updatedConfigs,
-            o.scriptsRef.current,
-            o.remoteSettingsRef.current,
-            true,
-            filteredLibs,
-            o.bundlesRef.current,
-          );
-          return true;
-        },
-        getBundles: () => optsRef.current.bundlesRef.current,
-        installBundle: async (base64Data: string) => {
-          if (!XHermesModule?.installBundleFromBase64) {
-            throw new Error('Native bundle installer unsupported');
-          }
-          const o = optsRef.current;
-          const resJson = await XHermesModule.installBundleFromBase64(base64Data);
-          const installedRaw: InstalledBundle = JSON.parse(resJson);
-          const current = o.bundlesRef.current;
-          const prevBundle = current.find(b => b.id === installedRaw.id);
-          const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
-          if (prevBundle?.optionValues && installedRaw.optionsSchema) {
-            for (const opt of installedRaw.optionsSchema) {
-              if (opt.key in prevBundle.optionValues) {
-                mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
+        uploadLibrary: (lib: DynamicLibrary, base64Data: string) =>
+          enqueueMutation(async () => {
+            if (!XHermesModule?.saveDynamicLibrary) {
+              throw new Error('Native saveDynamicLibrary unsupported');
+            }
+            const o = optsRef.current;
+            const requestedId = typeof lib.id === 'string' && lib.id.trim() ? lib.id.trim() : `lib_${Date.now()}`;
+            const rawFileName = lib.fileName || `${requestedId}.so`;
+            const resJson = await XHermesModule.saveDynamicLibrary(rawFileName, base64Data);
+            const meta = JSON.parse(resJson);
+            const storedFileName = String(meta.fileName || rawFileName);
+            const fileNameLower = storedFileName.toLowerCase();
+
+            const current = o.dynamicLibrariesRef.current;
+            const matchedExisting = current.find(
+              l => l.id === requestedId || String(l.fileName || '').toLowerCase() === fileNameLower,
+            );
+            const canonicalId = matchedExisting?.id || requestedId;
+
+            const storedLib: DynamicLibrary = {
+              ...(matchedExisting || {}),
+              ...lib,
+              id: canonicalId,
+              fileName: storedFileName,
+              sourcePath: meta.path || lib.sourcePath || '',
+              sizeBytes: meta.sizeBytes,
+              sha256: meta.sha256,
+            };
+
+            // Deduplicate by both id and fileName so repeated/double uploads never create duplicates
+            let inserted = false;
+            const updated: DynamicLibrary[] = [];
+            for (const entry of current) {
+              const isSame =
+                entry.id === canonicalId ||
+                entry.id === requestedId ||
+                String(entry.fileName || '').toLowerCase() === fileNameLower;
+              if (isSame) {
+                if (!inserted) {
+                  updated.push(storedLib);
+                  inserted = true;
+                }
+              } else {
+                updated.push(entry);
               }
             }
-          }
-          const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
-          const exists = Boolean(prevBundle);
-          const updated = exists
-            ? current.map(b => (b.id === installed.id ? installed : b))
-            : [...current, installed];
-          o.bundlesRef.current = updated;
-          o.setBundles(updated);
-          await o.saveStateToNative(
-            o.configsRef.current,
-            o.scriptsRef.current,
-            o.remoteSettingsRef.current,
-            true,
-            o.dynamicLibrariesRef.current,
-            updated,
-          );
-          o.showToast(o.t('toast.remoteBundleInstalled', { name: installed.name }));
-          return installed;
-        },
+            if (!inserted) updated.push(storedLib);
+
+            o.dynamicLibrariesRef.current = updated;
+            o.setDynamicLibraries(updated);
+            await o.saveStateToNative(
+              o.configsRef.current,
+              o.scriptsRef.current,
+              o.remoteSettingsRef.current,
+              true,
+              updated,
+            );
+            o.showToast(o.t('toast.remoteLibUploaded', { name: storedLib.name }));
+            return storedLib;
+          }),
+        upsertLibrary: (lib: DynamicLibrary) =>
+          enqueueMutation(async () => {
+            const o = optsRef.current;
+            const current = o.dynamicLibrariesRef.current;
+            const existing = current.find(l => l.id === lib.id);
+            const merged: DynamicLibrary = existing ? { ...existing, ...lib } : lib;
+            const updated = existing
+              ? current.map(l => (l.id === lib.id ? merged : l))
+              : [...current, merged];
+            o.dynamicLibrariesRef.current = updated;
+            o.setDynamicLibraries(updated);
+            await o.saveStateToNative(
+              o.configsRef.current,
+              o.scriptsRef.current,
+              o.remoteSettingsRef.current,
+              true,
+              updated,
+            );
+            return merged;
+          }),
+        deleteLibrary: (id: string) =>
+          enqueueMutation(async () => {
+            const o = optsRef.current;
+            const current = o.dynamicLibrariesRef.current;
+            const target = current.find(l => l.id === id);
+            const filteredLibs = current.filter(l => l.id !== id);
+            const targetFileLower = String(target?.fileName || '').toLowerCase();
+            const stillReferenced =
+              targetFileLower.length > 0 &&
+              filteredLibs.some(l => String(l.fileName || '').toLowerCase() === targetFileLower);
+
+            if (target?.fileName && !stillReferenced && XHermesModule?.deleteDynamicLibraryFile) {
+              try {
+                await XHermesModule.deleteDynamicLibraryFile(target.fileName);
+              } catch {}
+            }
+            const updatedConfigs = o.configsRef.current.map(c => ({
+              ...c,
+              dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
+              fridaGadget:
+                c.fridaGadget && c.fridaGadget.libraryId === id
+                  ? { ...c.fridaGadget, libraryId: null }
+                  : c.fridaGadget,
+            }));
+            o.dynamicLibrariesRef.current = filteredLibs;
+            o.configsRef.current = updatedConfigs;
+            o.setDynamicLibraries(filteredLibs);
+            o.setConfigs(updatedConfigs);
+            await o.saveStateToNative(
+              updatedConfigs,
+              o.scriptsRef.current,
+              o.remoteSettingsRef.current,
+              true,
+              filteredLibs,
+              o.bundlesRef.current,
+            );
+            return true;
+          }),
+        getBundles: () => optsRef.current.bundlesRef.current,
+        installBundle: (base64Data: string) =>
+          enqueueMutation(async () => {
+            if (!XHermesModule?.installBundleFromBase64) {
+              throw new Error('Native bundle installer unsupported');
+            }
+            const o = optsRef.current;
+            const resJson = await XHermesModule.installBundleFromBase64(base64Data);
+            const installedRaw: InstalledBundle = JSON.parse(resJson);
+            const current = o.bundlesRef.current;
+            const prevBundle = current.find(b => b.id === installedRaw.id);
+            const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
+            if (prevBundle?.optionValues && installedRaw.optionsSchema) {
+              for (const opt of installedRaw.optionsSchema) {
+                if (opt.key in prevBundle.optionValues) {
+                  mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
+                }
+              }
+            }
+            const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
+            // Replace first matching id and drop any historical duplicates with the same id
+            let inserted = false;
+            const updated: InstalledBundle[] = [];
+            for (const b of current) {
+              if (b.id === installed.id) {
+                if (!inserted) {
+                  updated.push(installed);
+                  inserted = true;
+                }
+              } else {
+                updated.push(b);
+              }
+            }
+            if (!inserted) updated.push(installed);
+            o.bundlesRef.current = updated;
+            o.setBundles(updated);
+            await o.saveStateToNative(
+              o.configsRef.current,
+              o.scriptsRef.current,
+              o.remoteSettingsRef.current,
+              true,
+              o.dynamicLibrariesRef.current,
+              updated,
+            );
+            o.showToast(o.t('toast.remoteBundleInstalled', { name: installed.name }));
+            return installed;
+          }),
         toggleBundle: async (id: string, enabled: boolean) => {
           const o = optsRef.current;
           let matched: InstalledBundle | null = null;
@@ -307,26 +359,27 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           );
           return matched;
         },
-        deleteBundle: async (id: string) => {
-          const o = optsRef.current;
-          if (XHermesModule?.deleteBundleFiles) {
-            try {
-              await XHermesModule.deleteBundleFiles(id);
-            } catch {}
-          }
-          const filtered = o.bundlesRef.current.filter(b => b.id !== id);
-          o.bundlesRef.current = filtered;
-          o.setBundles(filtered);
-          await o.saveStateToNative(
-            o.configsRef.current,
-            o.scriptsRef.current,
-            o.remoteSettingsRef.current,
-            true,
-            o.dynamicLibrariesRef.current,
-            filtered,
-          );
-          return true;
-        },
+        deleteBundle: (id: string) =>
+          enqueueMutation(async () => {
+            const o = optsRef.current;
+            const filtered = o.bundlesRef.current.filter(b => b.id !== id);
+            if (XHermesModule?.deleteBundleFiles) {
+              try {
+                await XHermesModule.deleteBundleFiles(id);
+              } catch {}
+            }
+            o.bundlesRef.current = filtered;
+            o.setBundles(filtered);
+            await o.saveStateToNative(
+              o.configsRef.current,
+              o.scriptsRef.current,
+              o.remoteSettingsRef.current,
+              true,
+              o.dynamicLibrariesRef.current,
+              filtered,
+            );
+            return true;
+          }),
         getDeviceAbi: () => optsRef.current.deviceAbiRef.current,
         getInstalledApps: async () => optsRef.current.installedAppsRef.current,
         getHookedPackages: async () => optsRef.current.hookedPackagesRef.current,

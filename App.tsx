@@ -1367,8 +1367,13 @@ export default function App() {
       }
       const resJson = await XHermesModule.pickAndImportDynamicLibrary(newLibName.trim());
       const meta = JSON.parse(resJson);
-      const id = `lib-${Math.random().toString(36).substring(2, 9)}`;
+      const fileLower = String(meta.fileName || '').toLowerCase();
+      const existing = dynamicLibrariesRef.current.find(
+        l => String(l.fileName || '').toLowerCase() === fileLower,
+      );
+      const id = existing?.id || `lib-${Math.random().toString(36).substring(2, 9)}`;
       const newLib: DynamicLibrary = {
+        ...(existing || {}),
         id,
         name: meta.name || meta.fileName,
         fileName: meta.fileName,
@@ -1380,7 +1385,19 @@ export default function App() {
         sha256: meta.sha256,
         hermesExportHint: newLibExportHint.trim() || undefined,
       };
-      const updated = [...dynamicLibrariesRef.current, newLib];
+      let inserted = false;
+      const updated: DynamicLibrary[] = [];
+      for (const l of dynamicLibrariesRef.current) {
+        if (l.id === id || String(l.fileName || '').toLowerCase() === fileLower) {
+          if (!inserted) {
+            updated.push(newLib);
+            inserted = true;
+          }
+        } else {
+          updated.push(l);
+        }
+      }
+      if (!inserted) updated.push(newLib);
       dynamicLibrariesRef.current = updated;
       setDynamicLibraries(updated);
       setNewLibName('');
@@ -1437,10 +1454,14 @@ export default function App() {
       tone: 'danger',
       onConfirm: async () => {
         const lib = dynamicLibrariesRef.current.find(l => l.id === id);
-        if (lib?.fileName && XHermesModule?.deleteDynamicLibraryFile) {
+        const filtered = dynamicLibrariesRef.current.filter(l => l.id !== id);
+        const targetFileLower = String(lib?.fileName || '').toLowerCase();
+        const stillReferenced =
+          targetFileLower.length > 0 &&
+          filtered.some(l => String(l.fileName || '').toLowerCase() === targetFileLower);
+        if (lib?.fileName && !stillReferenced && XHermesModule?.deleteDynamicLibraryFile) {
           try { await XHermesModule.deleteDynamicLibraryFile(lib.fileName); } catch {}
         }
-        const filtered = dynamicLibrariesRef.current.filter(l => l.id !== id);
         const updatedConfigs = configsRef.current.map(c => ({
           ...c,
           dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
