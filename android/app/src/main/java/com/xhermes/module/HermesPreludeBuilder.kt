@@ -1,6 +1,7 @@
 package com.xhermes.module
 
 import android.content.Context
+import com.xhermes.util.AtomicFileUtil
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -35,18 +36,8 @@ object HermesPreludeBuilder {
 
     private fun writeFileAtomically(dir: File, targetName: String, content: String): String {
         val targetFile = File(dir, targetName)
-        val tmpFile = File.createTempFile("xh_js_", ".tmp", dir)
-        try {
-            tmpFile.writeText(content, Charsets.UTF_8)
-            if (!tmpFile.renameTo(targetFile)) {
-                tmpFile.copyTo(targetFile, overwrite = true)
-                tmpFile.delete()
-            }
-            return targetFile.absolutePath
-        } catch (t: Throwable) {
-            tmpFile.delete()
-            throw t
-        }
+        AtomicFileUtil.writeText(targetFile, content, prefix = "xh_js_")
+        return targetFile.absolutePath
     }
 
     fun writePostBootstrapFile(

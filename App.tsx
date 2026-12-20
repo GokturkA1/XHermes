@@ -19,13 +19,15 @@ import { BundleDetailModal } from './src/components/BundleDetailModal';
 import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/ConfirmDialog';
 import { NavTabKey } from './src/components/NavIcons';
 import { SymbolsModal } from './src/components/SymbolsModal';
-import { compareSemver, createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
+import { createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
+import { useLiveLogs } from './src/hooks/useLiveLogs';
+import { fetchWithTimeout, useUpdateChecker } from './src/hooks/useUpdateChecker';
 import { useXhmpRemote } from './src/hooks/useXhmpRemote';
 import { I18nProvider, LanguageMode, resolveLocale, translate } from './src/i18n';
 import { XhmpDeviceClient } from './src/remote/xhmpClient';
 import { AppsScreen } from './src/screens/AppsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
-import { LogFilterCategory, LogsScreen } from './src/screens/LogsScreen';
+import { LogsScreen } from './src/screens/LogsScreen';
 import { ModulesScreen } from './src/screens/ModulesScreen';
 import { ScriptsScreen } from './src/screens/ScriptsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
@@ -48,14 +50,12 @@ import {
   LibraryAbi,
   LibraryLoadStage,
   LibrarySymbolsData,
-  LiveLogItem,
   ModuleStatusDetail,
   PackageConfig,
   RemoteConnectionState,
   RemoteSettings,
   SavedScript,
   ShizukuStatus,
-  UpdateCheckState,
 } from './src/types/xhermes';
 import pkgJson from './package.json';
 
@@ -82,7 +82,6 @@ export default function App() {
   const pendingPairingUrlRef = useRef<string | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const symbolsReqIdRef = useRef<number>(0);
-  const logSeqRef = useRef<number>(1);
   const toastAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
   const navLayoutRef = useRef<NavLayoutMode>('floating');
@@ -132,15 +131,6 @@ export default function App() {
   // Remote XHMP v1 connection state
   const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>(createDefaultRemoteSettings);
   const [remoteState, setRemoteState] = useState<RemoteConnectionState>('disconnected');
-
-  // Live Logcat Stream state
-  const [liveLogs, setLiveLogs] = useState<LiveLogItem[]>([]);
-  const [logStreaming, setLogStreaming] = useState(false);
-  const [logFilterCat, setLogFilterCat] = useState<LogFilterCategory>('all');
-
-  // GitHub Release Update Checker state
-  const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({ checking: false });
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   // Styled MD3 Confirm Dialog state
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
@@ -235,6 +225,27 @@ export default function App() {
   // Toast
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const [toastMessage, setToastMessage] = useState('');
+
+  // Extracted focused hooks (Live Logs & GitHub Update Checker)
+  const {
+    liveLogs,
+    logStreaming,
+    setLogStreaming,
+    logFilterCat,
+    setLogFilterCat,
+    appendLiveLog,
+    hydrateRecentLogs,
+    handleToggleLogStream,
+    handleClearLogs,
+    handleExportLogs,
+  } = useLiveLogs({ showToast: msg => showToast(msg), showNotice, t });
+
+  const {
+    updateCheck,
+    updateBannerDismissed,
+    setUpdateBannerDismissed,
+    handleCheckForUpdates,
+  } = useUpdateChecker({ appVersionRef, showToast: msg => showToast(msg), t });
 
   // Status pulse animation
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -340,23 +351,6 @@ export default function App() {
       }
     } catch {}
   }, [setDaemonBackendSync]);
-
-  const hydrateRecentLogs = useCallback(async () => {
-    try {
-      if (XHermesModule?.getRecentLogs) {
-        const raw = await XHermesModule.getRecentLogs(250);
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setLiveLogs(
-            parsed.map((item: LiveLogItem) => ({
-              ...item,
-              _uid: item._uid || `log-${logSeqRef.current++}`,
-            })),
-          );
-        }
-      }
-    } catch {}
-  }, []);
 
   const handleToggleDaemon = async (
     enable: boolean,
@@ -485,11 +479,7 @@ export default function App() {
     const emitter = new NativeEventEmitter(XHermesModule);
     const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
-      const stamped: LiveLogItem = { ...entry, _uid: `log-${logSeqRef.current++}` };
-      setLiveLogs(prev => {
-        const next = prev.length >= 250 ? prev.slice(prev.length - 249) : prev;
-        return [...next, stamped];
-      });
+      appendLiveLog(entry);
       xhmpClientRef.current?.notify('logs.entry', entry);
     });
     const shizukuSub = emitter.addListener('XHermesShizukuStateChanged', (raw: string) => {
@@ -555,7 +545,7 @@ export default function App() {
       daemonRpcSub.remove();
       appStateSub.remove();
     };
-  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs]);
+  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs, appendLiveLog]);
 
   const buildDaemonSnapshot = useCallback(() => ({
     enabled: remoteSettingsRef.current.enabled,
@@ -698,48 +688,6 @@ export default function App() {
     }
   };
 
-  const handleToggleLogStream = async () => {
-    try {
-      if (logStreaming) {
-        if (XHermesModule?.stopLogStream) {
-          await XHermesModule.stopLogStream();
-        }
-        setLogStreaming(false);
-        showToast(t('toast.logsStopped'));
-      } else {
-        if (!XHermesModule?.startLogStream) {
-          throw new Error(t('notice.logsErrorMsg'));
-        }
-        const ok = await XHermesModule.startLogStream(null);
-        if (!ok) {
-          throw new Error(t('notice.logsErrorMsg'));
-        }
-        setLogStreaming(true);
-        showToast(t('toast.logsStarted'));
-      }
-    } catch (e: any) {
-      showNotice(t('notice.logsErrorTitle'), e?.message || t('notice.logsErrorMsg'), 'danger');
-    }
-  };
-
-  const handleClearLogs = async () => {
-    setLiveLogs([]);
-    try { await XHermesModule?.clearRecentLogs?.(); } catch {}
-  };
-
-  const handleExportLogs = async () => {
-    if (liveLogs.length === 0) {
-      showToast(t('toast.logsEmpty'));
-      return;
-    }
-    const text = liveLogs
-      .map(l => `[${l.timestamp || ''}] [${String(l.level).toUpperCase()}] [${l.tag}] ${l.message}`)
-      .join('\n');
-    try {
-      await Share.share({ message: text, title: t('logs.shareTitle') });
-    } catch {}
-  };
-
   const handleExportBackup = async () => {
     const payload = {
       schemaVersion: 1,
@@ -842,51 +790,6 @@ export default function App() {
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
       showNotice(t('notice.restoreErrorTitle'), e?.message || t('notice.restoreErrorMsg'), 'danger');
-    }
-  };
-
-  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> => {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-    try {
-      return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  };
-
-  const handleCheckForUpdates = async (silent = false, currentVersionOverride?: string) => {
-    if (!silent) setUpdateCheck({ checking: true, error: null });
-    try {
-      const res = await fetchWithTimeout('https://api.github.com/repos/GokturkA1/XHermes/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-      const data = await res.json();
-      const latestTag = String(data.tag_name || '').replace(/^v/i, '');
-      const releaseUrl = String(data.html_url || 'https://github.com/GokturkA1/XHermes/releases');
-      const currentVer = currentVersionOverride || appVersionRef.current.versionName;
-      const hasUpdate = latestTag ? compareSemver(latestTag, currentVer) > 0 : false;
-      setUpdateCheck({
-        checking: false,
-        latestVersion: latestTag,
-        releaseUrl,
-        hasUpdate,
-        error: null,
-      });
-      if (hasUpdate) {
-        setUpdateBannerDismissed(false);
-        if (!silent) showToast(t('toast.updateAvailable', { version: latestTag }));
-      } else if (!silent) {
-        showToast(t('toast.upToDate'));
-      }
-    } catch (e: any) {
-      if (!silent) {
-        setUpdateCheck({
-          checking: false,
-          error: e?.message || t('notice.updateCheckFailed'),
-        });
-      }
     }
   };
 

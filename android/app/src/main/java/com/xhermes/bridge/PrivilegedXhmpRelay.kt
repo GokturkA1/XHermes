@@ -3,6 +3,7 @@ package com.xhermes.bridge
 import android.os.DeadObjectException
 import android.os.ParcelFileDescriptor
 import com.xhermes.IShizukuRemoteCallback
+import com.xhermes.util.TempDirUtil
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -97,18 +98,7 @@ class PrivilegedXhmpRelay(
     private val pendingUiRpcs = ConcurrentHashMap<String, PendingUiRpc>()
     private var reconnectTask: ScheduledFuture<*>? = null
 
-    private fun resolveTempDir(): File {
-        val candidates = listOfNotNull(
-            File("/data/local/tmp"),
-            System.getProperty("java.io.tmpdir")?.let { File(it) },
-        )
-        for (dir in candidates) {
-            if (dir.exists() && dir.isDirectory && dir.canWrite()) {
-                return dir
-            }
-        }
-        return File("/data/local/tmp")
-    }
+    private fun resolveTempDir(): File = TempDirUtil.resolveWritableTempDir()
 
     fun setRemoteCallback(cb: IShizukuRemoteCallback?) {
         remoteCallback = cb

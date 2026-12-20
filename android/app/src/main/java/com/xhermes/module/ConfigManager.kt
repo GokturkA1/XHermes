@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Process
+import com.xhermes.util.AtomicFileUtil
+import com.xhermes.util.LibraryStorageUtil
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -99,23 +101,7 @@ object ConfigManager {
         return builder.build()
     }
 
-    private fun sha256File(file: File): String? {
-        if (!file.exists() || !file.isFile) return null
-        return try {
-            val md = MessageDigest.getInstance("SHA-256")
-            FileInputStream(file).use { fis ->
-                val buf = ByteArray(16384)
-                while (true) {
-                    val n = fis.read(buf)
-                    if (n <= 0) break
-                    md.update(buf, 0, n)
-                }
-            }
-            md.digest().joinToString("") { "%02x".format(it) }
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    private fun sha256File(file: File): String? = LibraryStorageUtil.sha256File(file)
 
     /**
      * Stages a binary file atomically using temp + rename (never truncates an existing mmap'd .so inode
@@ -181,23 +167,7 @@ object ConfigManager {
     }
 
     private fun writeTextAtomically(destFile: File, content: String) {
-        val parent = destFile.parentFile ?: return
-        if (!parent.exists()) parent.mkdirs()
-        val tmpFile = File.createTempFile("xh_txt_", ".tmp", parent)
-        try {
-            tmpFile.writeText(content, Charsets.UTF_8)
-            tmpFile.setReadable(true, true)
-            if (!tmpFile.renameTo(destFile)) {
-                destFile.delete()
-                if (!tmpFile.renameTo(destFile)) {
-                    tmpFile.copyTo(destFile, overwrite = true)
-                    tmpFile.delete()
-                }
-            }
-        } catch (t: Throwable) {
-            tmpFile.delete()
-            throw t
-        }
+        AtomicFileUtil.writeText(destFile, content, prefix = "xh_txt_", ownerReadableOnly = true)
     }
 
     fun loadConfig(context: Context, packageName: String, @Suppress("UNUSED_PARAMETER") moduleAppInfo: android.content.pm.ApplicationInfo?): Boolean {

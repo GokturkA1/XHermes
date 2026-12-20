@@ -2,6 +2,7 @@ package com.xhermes.module
 
 import android.content.Context
 import android.content.res.AssetManager
+import com.xhermes.util.AtomicFileUtil
 import java.io.File
 import java.io.InputStream
 import java.lang.reflect.Method
@@ -139,19 +140,7 @@ object HookSharedHelpers {
     }
 
     private fun writeStreamAtomically(targetFile: File, input: InputStream) {
-        val parent = targetFile.parentFile ?: return
-        if (!parent.exists()) parent.mkdirs()
-        val tmp = File.createTempFile("xh_asset_", ".tmp", parent)
-        try {
-            tmp.outputStream().use { output -> input.copyTo(output) }
-            if (!tmp.renameTo(targetFile)) {
-                tmp.copyTo(targetFile, overwrite = true)
-                tmp.delete()
-            }
-        } catch (t: Throwable) {
-            tmp.delete()
-            throw t
-        }
+        AtomicFileUtil.writeStream(targetFile, input, prefix = "xh_asset_")
     }
 
     fun autoExtractRawAssetIfNeeded(appCtx: Context?, targetFile: File) {

@@ -12,6 +12,7 @@ import androidx.annotation.Keep
 import com.xhermes.bridge.ExternalProviderClient
 import com.xhermes.bridge.LogcatParser
 import com.xhermes.bridge.PrivilegedXhmpRelay
+import com.xhermes.util.TempDirUtil
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -34,18 +35,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     @Keep
     constructor(@Suppress("UNUSED_PARAMETER") context: Context) : this()
 
-    private fun resolveTempDir(): File {
-        val candidates = listOfNotNull(
-            File("/data/local/tmp"),
-            System.getProperty("java.io.tmpdir")?.let { File(it) },
-        )
-        for (dir in candidates) {
-            if (dir.exists() && dir.isDirectory && dir.canWrite()) {
-                return dir
-            }
-        }
-        return File("/data/local/tmp")
-    }
+    private fun resolveTempDir(): File = TempDirUtil.resolveWritableTempDir()
 
     @Suppress("DEPRECATION")
     private fun callSettingsProviderRpc(method: String, params: JSONObject): Pair<JSONObject?, Pair<Int, String>?> {

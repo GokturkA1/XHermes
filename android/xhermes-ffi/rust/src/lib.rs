@@ -1,5 +1,6 @@
 pub mod ctl;
 pub mod dl;
+pub mod elf_parser;
 pub mod events;
 pub mod ffi_call;
 pub mod introspect;
