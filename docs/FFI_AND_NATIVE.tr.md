@@ -255,7 +255,61 @@ unsub();
 
 ---
 
-### 4.6. React Native NativeModule / TurboModule Yardımcıları
+### 4.6. Kütüphane İnceleme & Çalışma Zamanı Yardımcıları
+
+Tüm inceleme metotları hem evrensel `Promise` (JSI aktifse HTTP'siz, yoksa Loopback) hem de `jsiReady === true` iken senkron `*Sync` karşılığıyla sunulur. `lib` parametresi XHermes tarafından enjekte edilen `.so` adlarını/kimliklerini **ve** süreçte yüklü sistem/uygulama kütüphanelerini (`"libc.so"`, `"libreactnative.so"`, `"libhermesvm.so"` vb.) kabul eder.
+
+| Metot (Async / Sync) | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `getSymbols(lib)` / `getSymbolsSync(lib)` | `lib: string` | `{ functions, objects, other, total }` | Yüklü bir `.so` kütüphanesinin dışa aktarılan ELF sembollerini (bellek içi `PT_DYNAMIC` + disk `.dynsym` yedeğiyle) listeler. |
+| `getPtr(lib, symbol)` / `getPtrSync(lib, symbol)` | `lib: string \| "*"`, `symbol: string` | `NativePointer` | Sembolün çalışma zamanı native bellek adresini (`dlsym` + namespace-bağımsız `PT_DYNAMIC` yedeği) güvenli `NativePointer` olarak döndürür (yoksa `0x0`). |
+| `getBaseAddress(lib)` / `getBaseAddressSync(lib)` | `lib: string` | `NativePointer` | Yüklü kütüphanenin bellekteki taban adresini (`dl_iterate_phdr` / `/proc/self/maps`) `NativePointer` olarak döndürür. |
+| `isLoaded(lib)` / `isLoadedSync(lib)` | `lib: string` | `boolean` | Belirtilen `.so` kütüphanesinin hedef süreçte yüklü olup olmadığını (`dlopen` çağırmadan) kontrol eder. |
+| `isJNI(lib)` / `isJNISync(lib)` | `lib: string` | `boolean` | Kütüphanenin `JNI_OnLoad`, `JNI_OnUnload` veya `Java_*` JNI giriş noktalarını dışa aktarıp aktarmadığını tespit eder. |
+| `isFrida()` / `isFridaSync()` | — | `boolean` | Süreçte Frida Gadget veya Frida Agent çalışma zamanının aktif olup olmadığını ağ bağlantısı açmadan kontrol eder. |
+
+---
+
+### 4.7. Pointer & Bellek Dönüştürme Araç Seti (`NativePointer`)
+
+| Metot (Async / Sync) | Parametreler | Dönüş | Açıklama |
+| :--- | :--- | :--- | :--- |
+| `wrapPtr(addr)` *(her zaman senkron)* | `addr: string \| number \| bigint \| NativePointer \| null` | `NativePointer` | Ham adresi 64-bit ARM64 TBI güvenli `NativePointer` nesnesine sarar. |
+| `unwrapPtr(ptr)` *(her zaman senkron)* | `ptr: any` | `string` (`"0x..."`) | `NativePointer` veya ham adresi kanonik `"0x..."` hex adresine açar. |
+| `isNullPtr(ptr)` *(her zaman senkron)* | `ptr: any` | `boolean` | Adresin `null` / `0x0` olup olmadığını kontrol eder. |
+| `alloc(size)` / `allocSync(size)` | `size: number` | `NativePointer` | Yönetilen, sıfırlanmış native bellek bloğu ayırır (`free` ile güvenli serbest bırakılır). |
+| `free(ptr)` / `freeSync(ptr)` | `ptr: NativePointer \| string \| number` | `boolean` | `alloc` / `convertPtr` ile ayrılan bloğu serbest bırakır (double-free ve geçersiz adreslerde çökmez, `false` döner). |
+| `convertPtr(value, type?)` / `convertPtrSync(value, type?)` | `value: string \| TypedArray \| ArrayBuffer \| any[] \| object \| number`, `type?: string \| object` | `NativePointer` | JS değerini (UTF-8 / `"utf16"` string, `TypedArray`/`ArrayBuffer`, tipli dizi `"i32"`/`"f64"`, ABI hizalı C `struct` şeması veya JSON nesnesi) yönetilen native tampona yazıp `NativePointer` döndürür. |
+
+#### `NativePointer` Nesne Metotları
+- **Senkron (her modda):** `isNull()`, `add(offset)`, `sub(offset)`, `equals(other)`, `toHex()`, `toString()`, `toJSON()` (doğrudan `callSymbol` / `bind` `"ptr"` argümanı olarak geçilebilir).
+- **Bellek Okuma / Yazma (Async + `*Sync`):** `readUtf8(maxLen?)`, `readBytes(len)` (`Uint8Array`), `writeBytes(buf)`, `writeUtf8(str)`, `free()`.
+
+```js
+const xh = globalThis.__XHermes;
+
+// Kütüphane ve çalışma zamanı inceleme
+const loaded = await xh.isLoaded("libreactnative.so");
+const base = await xh.getBaseAddress("libc.so");
+const getpidPtr = await xh.getPtr("libc.so", "getpid");
+console.log("RN loaded:", loaded, "libc:", base.toHex(), "getpid:", getpidPtr.toHex(), "frida:", await xh.isFrida());
+
+// Yönetilen bellek, C struct paketleme ve güvenli okuma/yazma
+const strPtr = await xh.convertPtr("Merhaba Hermes!");
+console.log("UTF-8:", await strPtr.readUtf8());
+await strPtr.free();
+
+const structPtr = await xh.convertPtr(
+  { flags: 1, scale: 2.5, target: base },
+  { flags: "u8", scale: "f64", target: "ptr" }
+);
+const rawBytes = await structPtr.readBytes(24);
+await xh.free(structPtr);
+```
+
+---
+
+### 4.8. React Native NativeModule / TurboModule Yardımcıları
 
 | Metot | Parametreler | Dönüş | Açıklama |
 | :--- | :--- | :--- | :--- |

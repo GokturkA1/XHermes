@@ -261,10 +261,11 @@ object ConfigManager {
             dynamicLibrariesEnabled = matchedConfig.optBoolean("dynamicLibrariesEnabled", false)
             bundleOptionsJson = matchedConfig.optJSONObject("bundleOptions") ?: JSONObject()
 
-            // Always configure loopback server for Live Hermes REPL & Event Queue
+            // Always configure loopback server & built-in FFI/introspection bridge for active targets
             NativeFfiBridge.configureRepl(resolver, packageName)
+            stageAndInitFfiBridge(context, resolver)
 
-            // Parse & stage dynamic libraries (.so) + built-in FFI bridge + Frida Gadget Ready Mode
+            // Parse & stage user dynamic libraries (.so) + Frida Gadget Ready Mode
             dynamicLibraries.clear()
             loadedLibraryIds.clear()
             fridaGadgetMeta = null
@@ -280,7 +281,6 @@ object ConfigManager {
             }
 
             if (dynamicLibrariesEnabled) {
-                stageAndInitFfiBridge(context, resolver)
                 if (fridaActive && fgJson != null) {
                     stageFridaGadget(context, resolver, fgJson)
                 }

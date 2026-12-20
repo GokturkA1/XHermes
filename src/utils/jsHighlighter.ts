@@ -40,11 +40,13 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
 ]);
 
 const BUILTINS = new Set([
-  'Array', 'Boolean', 'Date', 'Error', 'Function', 'HermesInternal', 'JSON',
-  'Java', 'Map', 'Math', 'NativeModules', 'Number', 'Object', 'Promise',
-  'Proxy', 'Reflect', 'RegExp', 'Set', 'String', 'Symbol', 'clearInterval',
-  'clearTimeout', 'console', 'exports', 'fetch', 'global', 'globalThis',
-  'module', 'require', 'setInterval', 'setTimeout', 'window',
+  'Array', 'ArrayBuffer', 'BigInt', 'Boolean', 'DataView', 'Date', 'Error',
+  'Float32Array', 'Float64Array', 'Function', 'HermesInternal', 'Int32Array',
+  'JSON', 'Java', 'Map', 'Math', 'NativeModules', 'Number', 'Object', 'Promise',
+  'Proxy', 'Reflect', 'RegExp', 'Set', 'String', 'Symbol', 'Uint8Array',
+  '__XHermes', 'clearInterval', 'clearTimeout', 'console', 'exports', 'fetch',
+  'global', 'globalThis', 'module', 'require', 'setInterval', 'setTimeout',
+  'window',
 ]);
 
 const isIdentStart = (ch: string) => /[A-Za-z_$]/.test(ch);

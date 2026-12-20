@@ -25,6 +25,7 @@ char* xhermes_rs_call_symbol_json(
     const char* arg_values_json
 );
 char* xhermes_rs_drain_events(uint64_t after_id);
+char* xhermes_rs_ffi_control(const char* op, const char* payload_json);
 void xhermes_rs_free_string(char* ptr);
 }
 
@@ -280,7 +281,32 @@ extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
         );
         global.setProperty(*rt, emitName, std::move(emitFn));
 
-        LOGI("Installed Rust-backed synchronous JSI HostFunctions (__xhermesJsiCall/Has/Events/Emit) on Hermes runtime.");
+        // 5. __xhermesJsiCtl(op, payloadJson) -> string (JSON)
+        auto ctlName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiCtl");
+        auto ctlFn = facebook::jsi::Function::createFromHostFunction(
+            *rt,
+            ctlName,
+            2,
+            [](facebook::jsi::Runtime& r,
+               const facebook::jsi::Value&,
+               const facebook::jsi::Value* args,
+               size_t count) -> facebook::jsi::Value {
+                if (count < 1 || !args[0].isString()) {
+                    return facebook::jsi::String::createFromUtf8(
+                        r, "{\"ok\":false,\"error\":\"Invalid JSI control operation\"}"
+                    );
+                }
+                std::string op = args[0].asString(r).utf8(r);
+                std::string payloadJson = (count >= 2 && args[1].isString())
+                    ? args[1].asString(r).utf8(r)
+                    : "{}";
+                RustOwnedString res(xhermes_rs_ffi_control(op.c_str(), payloadJson.c_str()));
+                return facebook::jsi::String::createFromUtf8(r, res.c_str());
+            }
+        );
+        global.setProperty(*rt, ctlName, std::move(ctlFn));
+
+        LOGI("Installed Rust-backed synchronous JSI HostFunctions (__xhermesJsiCall/Has/Events/Emit/Ctl) on Hermes runtime.");
         return 1;
     } catch (const std::exception& e) {
         LOGE("xhermes_jsi_install_cpp exception: %s", e.what());

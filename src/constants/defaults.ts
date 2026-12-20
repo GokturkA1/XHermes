@@ -93,6 +93,13 @@ export const DEFAULT_SCRIPTS: SavedScript[] = [
   console.log("[+] XHermes v" + globalThis.__XHermes.version + " | ABI: " + globalThis.__XHermes.abi + " | FFI: " + globalThis.__XHermes.ffiReady);
   console.log("[+] Enjekte edilen kütüphaneler:", JSON.stringify(globalThis.__XHermes.libs));
 
+  // Örnek: Kütüphane inceleme ve pointer araç seti
+  // console.log("[+] libc yüklü mü?", await globalThis.__XHermes.isLoaded("libc.so"));
+  // console.log("[+] Frida aktif mi?", await globalThis.__XHermes.isFrida());
+  // const buf = await globalThis.__XHermes.convertPtr("Merhaba XHermes");
+  // console.log("[+] Buffer:", buf.toHex(), "->", await buf.readUtf8());
+  // await buf.free();
+
   // Örnek: libsum.so içindeki extern "C" int sum(int a, int b) fonksiyonunu bağla ve çağır
   // if (globalThis.__XHermes.hasLib("libsum.so")) {
   //   const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);

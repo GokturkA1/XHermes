@@ -32,6 +32,7 @@
     const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
     const asyncResult = await sum(3, 5); // 8
     ```
+  - **Library Introspection & Pointer Toolkit (`__XHermes`):** Inspect loaded libraries and runtime state directly from JS with `getSymbols`, `getPtr`, `getBaseAddress`, `isLoaded`, `isJNI`, and `isFrida`, alongside ARM64 TBI-safe `wrapPtr` / `unwrapPtr` / `isNullPtr` / `alloc` / `free` / `convertPtr` (strings, `TypedArray`/`ArrayBuffer`, typed arrays, ABI-aligned C `struct`s) with both universal async and synchronous `*Sync` JSI variants.
   - **Native → JS Event / Callback Queue (`xhermes_emit_event` / `onEvent`)**: Injected native `.so` libraries can push asynchronous events from any native thread via `xhermes_emit_event(topic, jsonPayload)`, and Hermes JS listens via `globalThis.__XHermes.onEvent(topic, fn)`.
   - **Live Hermes REPL (`repl.eval`)**: Evaluate live JavaScript expressions inside the running target app's Hermes VM from Web Studio, VS Code (`XHermes: Evaluate JS in Target App`), or MCP (`xhermes_eval`).
   - **ELF Exported Symbol Inspector**: Parses `.dynsym` tables directly on-device, in Web Studio, and in VS Code to search and inspect exported functions/objects of any `.so` (including `.so` files embedded inside `.xhermes` bundles).

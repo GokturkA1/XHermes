@@ -412,14 +412,12 @@ pub fn call_symbol(
     arg_types: &[String],
     arg_values: &[String],
 ) -> String {
-    let handle = match dl::open_lib(lib_path) {
-        Ok(h) => h,
-        Err(e) => return make_error_json(&format!("dlopen failed: {e}")),
-    };
-
-    let fn_ptr = match dl::resolve_symbol(handle, sym_name) {
+    let fn_ptr: *mut c_void = match dl::open_lib(lib_path).and_then(|h| dl::resolve_symbol(h, sym_name)) {
         Ok(p) => p,
-        Err(e) => return make_error_json(&e),
+        Err(dl_err) => match crate::introspect::get_symbol_ptr(lib_path, sym_name) {
+            Ok(addr) if addr != 0 => addr as *mut c_void,
+            _ => return make_error_json(&dl_err),
+        },
     };
 
     invoke_fn_ptr(fn_ptr, ret_type, arg_types, arg_values)

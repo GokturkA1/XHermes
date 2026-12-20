@@ -1,4 +1,4 @@
-use crate::{dl, events, ffi_call};
+use crate::{ctl, dl, events, ffi_call};
 use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -159,6 +159,23 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeCallSymbol<
         ffi_call::call_symbol(&lib_path, &sym_name, &ret_type, &arg_types, &arg_values)
     }))
     .unwrap_or_else(|_| ffi_call::make_error_json("Rust panic in nativeCallSymbol"));
+
+    string_to_jstring(&mut env, &result_json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeFfiControl<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    j_op: JString<'local>,
+    j_payload_json: JString<'local>,
+) -> jstring {
+    let result_json = catch_unwind(AssertUnwindSafe(|| {
+        let op = jstring_to_string(&mut env, &j_op);
+        let payload_json = jstring_to_string(&mut env, &j_payload_json);
+        ctl::dispatch_control(&op, &payload_json)
+    }))
+    .unwrap_or_else(|_| ffi_call::make_error_json("Rust panic in nativeFfiControl"));
 
     string_to_jstring(&mut env, &result_json)
 }

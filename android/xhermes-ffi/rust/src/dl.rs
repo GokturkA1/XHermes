@@ -1,6 +1,6 @@
 use libc::c_void;
 #[cfg(unix)]
-use libc::{dlerror, dlopen, dlsym, RTLD_GLOBAL, RTLD_NOW};
+use libc::{dlerror, dlopen, dlsym, RTLD_DEFAULT, RTLD_GLOBAL, RTLD_NOLOAD, RTLD_NOW};
 #[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -114,10 +114,60 @@ pub fn resolve_symbol(_handle: *mut c_void, sym_name: &str) -> Result<*mut c_voi
     Err("dlsym is only supported on Unix/Android targets".to_owned())
 }
 
-pub fn has_symbol(lib_path: &str, sym_name: &str) -> bool {
-    let handle = match open_lib(lib_path) {
-        Ok(h) => h,
-        Err(_) => return false,
+#[cfg(unix)]
+pub fn open_lib_noload(path: &str) -> Result<*mut c_void, String> {
+    if path.is_empty() {
+        return Err("Library path is empty".to_owned());
+    }
+    {
+        let guard = match lib_cache().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(&addr) = guard.get(path) {
+            if addr != 0 {
+                return Ok(addr as *mut c_void);
+            }
+        }
+    }
+    let c_path =
+        CString::new(path).map_err(|_| "Library path contains interior NUL byte".to_owned())?;
+    let handle = unsafe {
+        dlerror();
+        dlopen(c_path.as_ptr(), RTLD_NOW | RTLD_NOLOAD)
     };
-    resolve_symbol(handle, sym_name).is_ok()
+    if handle.is_null() {
+        return Err(format!("Library not loaded: {path}"));
+    }
+    Ok(handle)
+}
+
+#[cfg(not(unix))]
+pub fn open_lib_noload(path: &str) -> Result<*mut c_void, String> {
+    if path.is_empty() {
+        return Err("Library path is empty".to_owned());
+    }
+    Err("dlopen is only supported on Unix/Android targets".to_owned())
+}
+
+#[cfg(unix)]
+pub fn resolve_default_symbol(sym_name: &str) -> Result<*mut c_void, String> {
+    resolve_symbol(RTLD_DEFAULT, sym_name)
+}
+
+#[cfg(not(unix))]
+pub fn resolve_default_symbol(sym_name: &str) -> Result<*mut c_void, String> {
+    if sym_name.is_empty() {
+        return Err("Symbol name is empty".to_owned());
+    }
+    Err("dlsym is only supported on Unix/Android targets".to_owned())
+}
+
+pub fn has_symbol(lib_path: &str, sym_name: &str) -> bool {
+    if let Ok(handle) = open_lib(lib_path) {
+        if resolve_symbol(handle, sym_name).is_ok() {
+            return true;
+        }
+    }
+    matches!(crate::introspect::get_symbol_ptr(lib_path, sym_name), Ok(addr) if addr != 0)
 }

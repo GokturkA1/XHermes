@@ -32,6 +32,7 @@
     const sum = globalThis.__XHermes.bind("libsum.so", "sum", "i32", ["i32", "i32"]);
     const asyncResult = await sum(3, 5); // 8
     ```
+  - **Kütüphane İnceleme & Pointer Araç Seti (`__XHermes`):** Yüklü kütüphaneleri ve çalışma zamanını doğrudan JS içinden incelemek için `getSymbols`, `getPtr`, `getBaseAddress`, `isLoaded`, `isJNI`, `isFrida` ile ARM64 TBI güvenli `wrapPtr` / `unwrapPtr` / `isNullPtr` / `alloc` / `free` / `convertPtr` (string, `TypedArray`/`ArrayBuffer`, tipli dizi, ABI hizalı C `struct`) ve `*Sync` karşılıkları.
   - **Native → JS Olay / Callback Kuyruğu (`xhermes_emit_event` / `onEvent`)**: Enjekte edilen native `.so` kütüphaneleri kendi thread'lerinden `xhermes_emit_event(topic, jsonPayload)` çağırabilir; Hermes JS tarafı `globalThis.__XHermes.onEvent(topic, fn)` ile asenkron olayları dinleyebilir.
   - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.

@@ -76,6 +76,9 @@ object NativeFfiBridge {
     external fun nativeDrainEvents(afterId: Long): String?
 
     @JvmStatic
+    external fun nativeFfiControl(op: String, payloadJson: String): String?
+
+    @JvmStatic
     external fun nativeInstallJsi(runtimePtr: Long): Boolean
 
     fun resetJsiState() {
@@ -464,6 +467,29 @@ object NativeFfiBridge {
                             ?: """{"ok":false,"error":"Native FFI returned null"}"""
                         writeResponse(sock, 200, resultJson)
                     }
+                    path == "/ffi/ctl" && method == "POST" -> {
+                        if (!isNativeLoaded) {
+                            writeResponse(sock, 200, """{"ok":false,"error":"Native FFI library not loaded"}""")
+                            return
+                        }
+                        val req = if (body.isNotBlank()) JSONObject(body) else JSONObject()
+                        val op = req.optString("op", "").trim()
+                        val payloadObj = req.optJSONObject("payload") ?: JSONObject()
+                        if (op.isEmpty()) {
+                            writeResponse(sock, 400, """{"ok":false,"error":"Missing control operation"}""")
+                            return
+                        }
+                        val libRef = payloadObj.optString("lib", "")
+                        if (libRef.isNotBlank()) {
+                            val resolved = resolveLibraryPath(libRef)
+                            if (resolved != null) {
+                                payloadObj.put("lib", resolved)
+                            }
+                        }
+                        val resultJson = nativeFfiControl(op, payloadObj.toString())
+                            ?: """{"ok":false,"error":"Native FFI control returned null"}"""
+                        writeResponse(sock, 200, resultJson)
+                    }
                     else -> {
                         writeResponse(sock, 404, """{"ok":false,"error":"Not found"}""")
                     }
@@ -481,13 +507,17 @@ object NativeFfiBridge {
     }
 
     private fun resolveLibraryPath(libRef: String): String? {
-        if (libRef.isBlank()) return null
-        if (libRef.startsWith("/")) return libRef
+        val trimmed = libRef.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("/")) return trimmed
         val matched = ConfigManager.dynamicLibraries.firstOrNull {
             val base = it.fileName.substringAfterLast('/')
-            it.id == libRef || it.name == libRef || it.fileName == libRef || base == libRef
+            it.id == trimmed || it.name == trimmed || it.fileName == trimmed || base == trimmed
         }
-        return matched?.stagedPath
+        if (matched?.stagedPath != null) return matched.stagedPath
+        // Allow bare system/app library SONAMEs (e.g. "libc.so", "libreactnative.so") to pass through
+        if (!trimmed.contains("..") && !trimmed.contains('/')) return trimmed
+        return null
     }
 
     private fun writeResponse(socket: Socket, status: Int, body: String) {

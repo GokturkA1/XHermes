@@ -69,17 +69,17 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 - ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Backend kanonik `xhermes-remote-server/protocol` tiplemesiyle Hexagonal (Ports & Adapters) mimariye geçirildi; Web Studio React + TypeScript + Vite ile yeniden yazıldı; 27 Zod doğrulamalı MCP aracı, güvenlik/sızıntı düzeltmeleri ve testler eklendi.~~
 - ~~**`XHermes-VSCode` (VS Code Eklentisi):** Komutlar modülerleştirildi, `DeviceSessionStore` sequence guard, CSP/nonce korumalı WebView'lar, tam XHMP v1 paritesi (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, uygulama bazlı `.so` & WebView ayarları) ve birim testleri eklendi.~~
 
-### 13. 🧰 `__XHermes` FFI Yardımcı Fonksiyonları & Pointer Araç Seti
-- **Kütüphane & Çalışma Zamanı İnceleme Yardımcıları:**
-  - `getSymbols(lib)` — yüklü bir `.so` kütüphanesinin dışa aktarılan ELF sembollerini (fonksiyon/nesne) doğrudan JS içinden listeleme.
-  - `getPtr(lib, symbol)` / `getBaseAddress(lib)` — hedef kütüphanedeki bir sembolün (`dlsym`) veya kütüphanenin taban adresinin native bellek adresini alma.
-  - `isLoaded(lib)` — belirtilen `.so` kütüphanesinin hedef süreçte yüklü olup olmadığını kontrol etme.
-  - `isJNI(lib)` — kütüphanenin `JNI_OnLoad` veya `Java_*` JNI giriş noktalarını dışa aktarıp aktarmadığını tespit etme.
-  - `isFrida()` — süreçte Frida Gadget / Frida çalışma zamanının aktif olup olmadığını kontrol etme.
-- **Pointer & Bellek Dönüştürme Yardımcıları:**
-  - `convertPtr(value, type?)` — JS veri tiplerini (string, `TypedArray`/`ArrayBuffer`, dizi veya nesne/struct) yönetilen native bellek bloğuna dönüştürüp pointer olarak döndürme.
-  - `wrapPtr(addr)` / `unwrapPtr(ptr)` — ham adresleri güvenli pointer nesnesine sarma (`isNull()`, `add(offset)`, `toHex()`, `readUtf8()`, `readBytes(len)`, `writeBytes(buf)`) ve tekrar ham adrese açma.
-  - `alloc(size)` / `free(ptr)` / `isNullPtr(ptr)` — JSI ve loopback FFI çağrıları için güvenli native tampon ayırma ve serbest bırakma yardımcıları.
+### ~~13. 🧰 `__XHermes` FFI Yardımcı Fonksiyonları & Pointer Araç Seti~~ *(Tamamlandı)*
+- ~~**Kütüphane & Çalışma Zamanı İnceleme Yardımcıları:**~~
+  - ~~`getSymbols(lib)` — yüklü bir `.so` kütüphanesinin dışa aktarılan ELF sembollerini (fonksiyon/nesne) doğrudan JS içinden listeleme.~~
+  - ~~`getPtr(lib, symbol)` / `getBaseAddress(lib)` — hedef kütüphanedeki bir sembolün (`dlsym`) veya kütüphanenin taban adresinin native bellek adresini alma.~~
+  - ~~`isLoaded(lib)` — belirtilen `.so` kütüphanesinin hedef süreçte yüklü olup olmadığını kontrol etme.~~
+  - ~~`isJNI(lib)` — kütüphanenin `JNI_OnLoad` veya `Java_*` JNI giriş noktalarını dışa aktarıp aktarmadığını tespit etme.~~
+  - ~~`isFrida()` — süreçte Frida Gadget / Frida çalışma zamanının aktif olup olmadığını kontrol etme.~~
+- ~~**Pointer & Bellek Dönüştürme Yardımcıları:**~~
+  - ~~`convertPtr(value, type?)` — JS veri tiplerini (string, `TypedArray`/`ArrayBuffer`, dizi veya nesne/struct) yönetilen native bellek bloğuna dönüştürüp pointer olarak döndürme.~~
+  - ~~`wrapPtr(addr)` / `unwrapPtr(ptr)` — ham adresleri güvenli pointer nesnesine sarma (`isNull()`, `add(offset)`, `toHex()`, `readUtf8()`, `readBytes(len)`, `writeBytes(buf)`) ve tekrar ham adrese açma.~~
+  - ~~`alloc(size)` / `free(ptr)` / `isNullPtr(ptr)` — JSI ve loopback FFI çağrıları için güvenli native tampon ayırma ve serbest bırakma yardımcıları.~~
 
 ### 14. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Deposu Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.

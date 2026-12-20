@@ -1,7 +1,10 @@
+pub mod ctl;
 pub mod dl;
 pub mod events;
 pub mod ffi_call;
+pub mod introspect;
 pub mod jni_bridge;
+pub mod memory;
 
 use libc::c_char;
 use std::ffi::{CStr, CString};
@@ -91,6 +94,20 @@ pub extern "C" fn xhermes_rs_call_symbol_json(
 pub extern "C" fn xhermes_rs_drain_events(after_id: u64) -> *mut c_char {
     let out = catch_unwind(AssertUnwindSafe(|| events::drain_events_json(after_id)))
         .unwrap_or_else(|_| r#"{"ok":false,"error":"Rust panic in xhermes_rs_drain_events"}"#.to_owned());
+    string_into_raw_c(out)
+}
+
+#[no_mangle]
+pub extern "C" fn xhermes_rs_ffi_control(
+    op: *const c_char,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let op_str = unsafe { cstr_to_lossy(op) };
+        let payload_str = unsafe { cstr_to_lossy(payload_json) };
+        ctl::dispatch_control(&op_str, &payload_str)
+    }))
+    .unwrap_or_else(|_| ffi_call::make_error_json("Rust panic in xhermes_rs_ffi_control"));
     string_into_raw_c(out)
 }
 

@@ -255,7 +255,61 @@ unsub();
 
 ---
 
-### 4.6. React Native NativeModule / TurboModule Helpers
+### 4.6. Library & Runtime Introspection Helpers
+
+All introspection helpers are available as universal `Promise`-returning methods (zero-HTTP via JSI when active, Loopback fallback otherwise) **and** synchronous `*Sync` counterparts when `jsiReady === true`. The `lib` argument accepts XHermes-injected `.so` names/IDs **as well as** system and target-app libraries already loaded in the process (`"libc.so"`, `"libreactnative.so"`, `"libhermesvm.so"`, etc.).
+
+| Method (Async / Sync) | Parameters | Returns | Description |
+| :--- | :--- | :--- | :--- |
+| `getSymbols(lib)` / `getSymbolsSync(lib)` | `lib: string` | `{ functions, objects, other, total }` | Lists exported ELF dynamic symbols of a loaded `.so` (via in-memory `PT_DYNAMIC` + on-disk `.dynsym` fallback). |
+| `getPtr(lib, symbol)` / `getPtrSync(lib, symbol)` | `lib: string \| "*"`, `symbol: string` | `NativePointer` | Resolves a symbol's native runtime address (`dlsym` + namespace-independent `PT_DYNAMIC` fallback) as a safe `NativePointer` (`0x0` if not found). |
+| `getBaseAddress(lib)` / `getBaseAddressSync(lib)` | `lib: string` | `NativePointer` | Returns the in-memory base address of a loaded library (`dl_iterate_phdr` / `/proc/self/maps`) as a `NativePointer`. |
+| `isLoaded(lib)` / `isLoadedSync(lib)` | `lib: string` | `boolean` | Checks whether a `.so` library is currently loaded in the target process (never triggers `dlopen`). |
+| `isJNI(lib)` / `isJNISync(lib)` | `lib: string` | `boolean` | Detects whether a library exports `JNI_OnLoad`, `JNI_OnUnload`, or any `Java_*` JNI entry points. |
+| `isFrida()` / `isFridaSync()` | — | `boolean` | Checks whether Frida Gadget or Frida Agent runtime is active in the current process without blocking network probes. |
+
+---
+
+### 4.7. Pointer & Memory Marshalling Toolkit (`NativePointer`)
+
+| Method (Async / Sync) | Parameters | Returns | Description |
+| :--- | :--- | :--- | :--- |
+| `wrapPtr(addr)` *(always sync)* | `addr: string \| number \| bigint \| NativePointer \| null` | `NativePointer` | Wraps a raw address into an ARM64 TBI-safe 64-bit `NativePointer` handle. |
+| `unwrapPtr(ptr)` *(always sync)* | `ptr: any` | `string` (`"0x..."`) | Unwraps a `NativePointer` or raw address to its canonical `"0x..."` hex string. |
+| `isNullPtr(ptr)` *(always sync)* | `ptr: any` | `boolean` | Returns `true` if `ptr` represents `null` / `0x0`. |
+| `alloc(size)` / `allocSync(size)` | `size: number` | `NativePointer` | Allocates a zero-initialized managed native buffer (safely released with `free`). |
+| `free(ptr)` / `freeSync(ptr)` | `ptr: NativePointer \| string \| number` | `boolean` | Releases a buffer allocated by `alloc` / `convertPtr` (safe against double-free and invalid pointers, returning `false`). |
+| `convertPtr(value, type?)` / `convertPtrSync(value, type?)` | `value: string \| TypedArray \| ArrayBuffer \| any[] \| object \| number`, `type?: string \| object` | `NativePointer` | Marshals JS values (UTF-8 / `"utf16"` strings, `TypedArray`/`ArrayBuffer`, typed arrays `"i32"`/`"f64"`, ABI-aligned C `struct` schemas, or JSON objects) into a managed native buffer and returns its `NativePointer`. |
+
+#### `NativePointer` Handle Methods
+- **Always Synchronous:** `isNull()`, `add(offset)`, `sub(offset)`, `equals(other)`, `toHex()`, `toString()`, `toJSON()` (can be passed directly as a `"ptr"` argument to `callSymbol` / `bind`).
+- **Memory Read / Write (Async + `*Sync`):** `readUtf8(maxLen?)`, `readBytes(len)` (`Uint8Array`), `writeBytes(buf)`, `writeUtf8(str)`, `free()`.
+
+```js
+const xh = globalThis.__XHermes;
+
+// Library & runtime introspection
+const loaded = await xh.isLoaded("libreactnative.so");
+const base = await xh.getBaseAddress("libc.so");
+const getpidPtr = await xh.getPtr("libc.so", "getpid");
+console.log("RN loaded:", loaded, "libc:", base.toHex(), "getpid:", getpidPtr.toHex(), "frida:", await xh.isFrida());
+
+// Managed buffers, C struct packing, and safe memory I/O
+const strPtr = await xh.convertPtr("Hello Hermes!");
+console.log("UTF-8:", await strPtr.readUtf8());
+await strPtr.free();
+
+const structPtr = await xh.convertPtr(
+  { flags: 1, scale: 2.5, target: base },
+  { flags: "u8", scale: "f64", target: "ptr" }
+);
+const rawBytes = await structPtr.readBytes(24);
+await xh.free(structPtr);
+```
+
+---
+
+### 4.8. React Native NativeModule / TurboModule Helpers
 
 | Method | Parameters | Returns | Description |
 | :--- | :--- | :--- | :--- |

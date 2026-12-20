@@ -67,17 +67,17 @@ This document tracks completed milestones, upcoming features, and experimental r
 - ~~**`XHermes-Remote-Server` (Node.js / TypeScript / Web Studio):** Refactored backend into Hexagonal (Ports & Adapters) architecture with canonical `xhermes-remote-server/protocol` exports, rebuilt Web Studio in React + TypeScript + Vite, added Zod MCP validation (27 tools), fixed security/leak bugs, and expanded test suites.~~
 - ~~**`XHermes-VSCode` (VS Code Extension):** Modularized commands, `DeviceSessionStore` sequence guard, CSP/nonce-hardened WebViews, full XHMP v1 parity (`status.read`, `logs.recent`, `apps.forceStop`, `frida.*`, per-app `.so` & WebView config), and unit tests.~~
 
-### 13. 🧰 `__XHermes` FFI Helper Utilities & Pointer Toolkit
-- **Library & Runtime Introspection Helpers:**
-  - `getSymbols(lib)` — return exported ELF symbols (functions/objects) of a loaded `.so` library directly from JS.
-  - `getPtr(lib, symbol)` / `getBaseAddress(lib)` — resolve the native memory address of a symbol (`dlsym`) or loaded library base address.
-  - `isLoaded(lib)` — check whether a specific native `.so` library is currently loaded in the target process.
-  - `isJNI(lib)` — detect whether a library exports `JNI_OnLoad` or `Java_*` JNI entry points.
-  - `isFrida()` — check whether Frida Gadget / Frida runtime is active in the current process.
-- **Pointer & Memory Marshalling Helpers:**
-  - `convertPtr(value, type?)` — convert JS values (strings, `TypedArray`/`ArrayBuffer`, arrays, or structured objects) into a managed native memory buffer and return its pointer.
-  - `wrapPtr(addr)` / `unwrapPtr(ptr)` — wrap raw addresses into a safe pointer handle (`isNull()`, `add(offset)`, `toHex()`, `readUtf8()`, `readBytes(len)`, `writeBytes(buf)`) and unwrap back to a raw address.
-  - `alloc(size)` / `free(ptr)` / `isNullPtr(ptr)` — allocate and release native scratch buffers safely across JSI & loopback FFI calls.
+### ~~13. 🧰 `__XHermes` FFI Helper Utilities & Pointer Toolkit~~ *(Completed)*
+- ~~**Library & Runtime Introspection Helpers:**~~
+  - ~~`getSymbols(lib)` — return exported ELF symbols (functions/objects) of a loaded `.so` library directly from JS.~~
+  - ~~`getPtr(lib, symbol)` / `getBaseAddress(lib)` — resolve the native memory address of a symbol (`dlsym`) or loaded library base address.~~
+  - ~~`isLoaded(lib)` — check whether a specific native `.so` library is currently loaded in the target process.~~
+  - ~~`isJNI(lib)` — detect whether a library exports `JNI_OnLoad` or `Java_*` JNI entry points.~~
+  - ~~`isFrida()` — check whether Frida Gadget / Frida runtime is active in the current process.~~
+- ~~**Pointer & Memory Marshalling Helpers:**~~
+  - ~~`convertPtr(value, type?)` — convert JS values (strings, `TypedArray`/`ArrayBuffer`, arrays, or structured objects) into a managed native memory buffer and return its pointer.~~
+  - ~~`wrapPtr(addr)` / `unwrapPtr(ptr)` — wrap raw addresses into a safe pointer handle (`isNull()`, `add(offset)`, `toHex()`, `readUtf8()`, `readBytes(len)`, `writeBytes(buf)`) and unwrap back to a raw address.~~
+  - ~~`alloc(size)` / `free(ptr)` / `isNullPtr(ptr)` — allocate and release native scratch buffers safely across JSI & loopback FFI calls.~~
 
 ### 14. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Repository Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
