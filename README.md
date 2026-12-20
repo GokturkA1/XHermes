@@ -4,7 +4,7 @@
 
 # XHermes
 
-**XHermes** is an **Xposed / LSPosed / Vector / [NPatch](https://github.com/7723mod/NPatch)** module for Android designed to intercept React Native (**Hermes**, **Static Hermes**, and **JSC**) JavaScript bundle loading, inject custom pre/post scripts, load native `.so` libraries and invoke them synchronously from Hermes via **Rust + `libffi` + JSI**, block original JS bundles, inject an isolated full-screen WebView, manage **Frida Gadget**, and control everything remotely via Web Studio, VS Code, or MCP.
+**XHermes** is an **Xposed / LSPosed / [Vector](https://github.com/JingMatrix/Vector) / [NPatch](https://github.com/7723mod/NPatch)** module for Android designed to intercept React Native (**Hermes**, **Static Hermes**, and **JSC**) JavaScript bundle loading, inject custom pre/post scripts, load native `.so` libraries and invoke them synchronously from Hermes via **Rust + `libffi` + JSI**, block original JS bundles, inject an isolated full-screen WebView, manage **Frida Gadget**, and control everything remotely via Web Studio, VS Code, or MCP.
 
 ---
 
@@ -99,7 +99,7 @@ XHermes hooks into target app runtimes at a low level; depending on the target a
 
 - **Android Version**: Android 7.0 (API 24) or higher.
 - **Xposed Framework**:
-  - **Vector / LSPosed** (rooted devices — LibXposed API 101/102; optionally scope `com.xhermes` for self-scope status detection)
+  - **[Vector](https://github.com/JingMatrix/Vector) / LSPosed** (rooted devices — LibXposed API 101/102; optionally scope `com.xhermes` for self-scope status detection)
   - **[NPatch](https://github.com/7723mod/NPatch)** (rootless APK patching with LibXposed API 101/102 support)
 - **Scope**: Add the target React Native app to XHermes's scope in your Xposed manager.
 - **Shizuku / Sui (Optional)**: Required only for one-tap target app restart and live logcat streaming (core injection works without it).
@@ -110,7 +110,7 @@ XHermes hooks into target app runtimes at a low level; depending on the target a
 ## 🛠️ Installation & Usage
 
 1. **Install APK**: Download and install the latest `XHermes-v*-release.apk` (or `debug.apk`) from [Releases](https://github.com/GokturkA1/XHermes/releases).
-2. **Enable Module**: Enable XHermes in Vector / LSPosed (rooted) or patch the target APK with **[NPatch](https://github.com/7723mod/NPatch)** (rootless), and add your target app to scope.
+2. **Enable Module**: Enable XHermes in **[Vector](https://github.com/JingMatrix/Vector)** / LSPosed (rooted) or patch the target APK with **[NPatch](https://github.com/7723mod/NPatch)** (rootless), and add your target app to scope.
 3. **Configure**: Open XHermes:
    - **Apps**: Add target apps and configure Pre/Post scripts, Dynamic Libraries (`.so`), Frida Gadget, WebView, or Hollow Process.
    - **Scripts**: Write JS with the syntax-highlighted editor and attach `.so` files via **Pick File** to inspect exported symbols.

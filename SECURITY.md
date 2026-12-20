@@ -36,7 +36,7 @@ We aim to acknowledge reports within **72 hours** and coordinate disclosure once
 XHermes is an instrumentation and reverse-engineering tool for React Native apps on rooted / Xposed / NPatch devices. Please keep the following security boundaries in mind:
 
 1. **Xposed Scope Isolation:**
-   - Only apps explicitly added to XHermes's scope in Vector / LSPosed / NPatch are hooked.
+   - Only apps explicitly added to XHermes's scope in [Vector](https://github.com/JingMatrix/Vector) / LSPosed / [NPatch](https://github.com/7723mod/NPatch) are hooked.
    - The `android` system process is explicitly rejected in both manifest validation and runtime hooks (`detach()` on LibXposed API 102).
 2. **Bundle (`.xhermes`) Validation:**
    - Every uploaded `.xhermes`/`.zip` package is checked for valid ZIP headers, **Zip-Slip** path traversal (`..` or leading `/`), valid `manifest_version: 1`, valid `targetPackage`, and valid ELF magic headers (`0x7F 'E' 'L' 'F'`) for `.so` files.
