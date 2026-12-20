@@ -11,8 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared runtime helpers used by both [ModuleEntry] (LibXposed API 102)
- * and [LSPatchEntry] (Legacy Xposed API 82) so hook logic stays 100% identical.
+ * Shared runtime helpers used by [ModuleEntry] (LibXposed API 101/102 — Vector / LSPosed / NPatch).
  */
 object HookSharedHelpers {
     fun isWebViewIsolationActive(): Boolean {

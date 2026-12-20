@@ -1026,7 +1026,7 @@ object HeadlessRpcHandler {
                 seq.any { line ->
                     val l = line.lowercase(Locale.ROOT)
                     l.contains("liblspd") || l.contains("lsposed") || l.contains("libxposed") ||
-                        l.contains("lspatch") || l.contains("libpine.so") || l.contains("libwhale.so") ||
+                        l.contains("npatch") || l.contains("libpine.so") || l.contains("libwhale.so") ||
                         l.contains("libdobby.so")
                 }
             }
@@ -1042,8 +1042,6 @@ object HeadlessRpcHandler {
                 .getBoolean("module_active", false)
         }
         if (hookedActive) return true
-        val lspPrefs = context.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
-        if (lspPrefs.getBoolean("module_active", false)) return true
         return isXposedMapsDetected()
     }
 }

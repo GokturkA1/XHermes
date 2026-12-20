@@ -33,10 +33,10 @@ Bildirimleri **72 saat** içinde yanıtlamayı ve düzeltme yayınlandıktan son
 
 ## Güvenlik Mimarisi ve Güven Sınırları
 
-XHermes, rootlu / Xposed / LSPatch cihazlarda React Native uygulamalarını incelemek ve enstrümante etmek için geliştirilmiş bir araçtır. Şu güvenlik sınırlarını dikkate alın:
+XHermes, rootlu / Xposed / NPatch cihazlarda React Native uygulamalarını incelemek ve enstrümante etmek için geliştirilmiş bir araçtır. Şu güvenlik sınırlarını dikkate alın:
 
 1. **Xposed Kapsam İzolasyonu:**
-   - Yalnızca Vector / LSPosed / LSPatch üzerinde XHermes kapsamına eklenen uygulamalar kancalanır.
+   - Yalnızca Vector / LSPosed / NPatch üzerinde XHermes kapsamına eklenen uygulamalar kancalanır.
    - `android` sistem süreci hem manifest doğrulamasında hem de çalışma zamanı kancalarında (`LibXposed API 102` `detach()`) açıkça reddedilir.
 2. **Bundle (`.xhermes`) Doğrulaması:**
    - Yüklenen her `.xhermes`/`.zip` paketi geçerli ZIP başlığı, **Zip-Slip** yol geçişi (`..` veya `/` başlangıcı), geçerli `manifest_version: 1`, geçerli `targetPackage` ve `.so` dosyaları için ELF başlığı (`0x7F 'E' 'L' 'F'`) kontrollerinden geçirilir.

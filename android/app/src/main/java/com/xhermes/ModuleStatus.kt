@@ -1,8 +1,8 @@
 package com.xhermes
 
 /**
- * Self-scope activation probe hooked by ModuleEntry (Vector / libxposed API 101)
- * and LSPatchEntry (Xposed API 82 / LSPatch) when com.xhermes is included in its own scope.
+ * Self-scope activation probe hooked by ModuleEntry (Vector / LSPosed / NPatch — LibXposed API 101/102)
+ * when com.xhermes is included in its own scope.
  */
 object ModuleStatus {
     @JvmStatic

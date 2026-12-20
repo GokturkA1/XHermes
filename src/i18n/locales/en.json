@@ -51,7 +51,7 @@
   "home.resetHooks": "↻ Reset Hooks",
   "home.liveLogsActive": "● Live Logs",
   "home.liveLogs": "Live Logs ›",
-  "home.inactiveHint": "Enable XHermes in Vector / LSPosed / LSPatch manager for the module to activate.",
+  "home.inactiveHint": "Enable XHermes in Vector / LSPosed / NPatch manager for the module to activate.",
   "home.suiActive": "Sui Active",
   "home.shizukuActive": "Shizuku Active",
   "home.shizukuPermissionNeeded": "Shizuku / Sui Permission Needed",

@@ -4,7 +4,7 @@
 
 # XHermes
 
-**XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / LSPatch** modülüdür.
+**XHermes**, Android ortamında React Native (Hermes ve JSC) tabanlı uygulamalarda JavaScript bundle yüklemesine müdahale etmek, harici betikler çalıştırmak, native `.so` kütüphaneleri enjekte edip Hermes üzerinden çağırmak, orijinal JS paketini engellemek, ekrana alternatif WebView yerleştirmek ve süreç içi boşaltma (Hollow Process) denemeleri yapmak için geliştirilmiş bir **Xposed / LSPosed / Vector / [NPatch](https://github.com/7723mod/NPatch)** modülüdür.
 
 ---
 
@@ -49,7 +49,7 @@
   - `manifest.json` + Pre/Post script + opsiyonel `.so` kütüphanelerini tek bir ZIP arşivinde toplayarak **Modüller** sekmesinden yükleme, aktif/pasif yapma ve kaldırma (mevcut manuel ayarlarla çakışmadan birleştirilir).
   - Detaylı paket ve manifest şeması için bkz: **[Wiki — Bundle Manifest (TR)](https://github.com/GokturkA1/XHermes/wiki/Bundle-Manifest-TR)** ([docs/BUNDLE_MANIFEST.tr.md](docs/BUNDLE_MANIFEST.tr.md)).
 - **Vector Self-Scope Aktiflik Algılama**:
-  - Modül kendi kapsamına (`com.xhermes`) alındığında **LibXposed API 102** (minApiVersion `101`, targetApiVersion `102`, Vector / modern LSPosed) ve LSPatch API 82 üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; hedef olmayan veya pasif süreçlerde API 102 `detach()` ile gereksiz callback yükünü sıfırlar.
+  - Modül kendi kapsamına (`com.xhermes`) alındığında **LibXposed API 102** (minApiVersion `101`, targetApiVersion `102`, Vector / modern LSPosed / NPatch) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; hedef olmayan veya pasif süreçlerde API 102 `detach()` ile gereksiz callback yükünü sıfırlar.
 - **Shizuku / Sui Entegrasyonu (UserService API)**:
   - Doğrudan `su` çağrıları yerine modern **Shizuku / Sui (`v13.1.5`) AIDL UserService** mimarisi kullanılır.
   - Ana Sayfa'daki aktif modül kartının altında canlı **Shizuku / Sui İndikatörü** (Sui/Shizuku modu, UID, API sürümü ve tek dokunuşla **İzin İste**) bulunur; izin verilmemişse izin gerektiren özellikler otomatik olarak pasif görünür.
@@ -99,7 +99,7 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 - **Android Sürümü**: Android 7.0 (API 24) ve üzeri.
 - **Xposed Çerçevesi**:
   - **Vector / LSPosed** (Rootlu cihazlar — self-scope aktiflik tespiti için `com.xhermes` kapsamda tutulabilir)
-  - **LSPatch** (Rootsuz cihazlar için APK yamalama)
+  - **[NPatch](https://github.com/7723mod/NPatch)** (Rootsuz cihazlar için LibXposed API 101/102 destekli APK yamalama)
 - **Kapsam (Scope)**: Hedef uygulamanın Xposed yöneticisi üzerinde modül kapsamına eklenmesi gereklidir.
 - **Shizuku / Sui (Opsiyonel)**: Hedef uygulamayı tek tıkla yeniden başlatma ve canlı logcat akışı özellikleri için Shizuku veya Sui izni gereklidir (izin verilmezse temel enjeksiyon özellikleri sorunsuz çalışır, yalnızca bu iki özellik pasif kalır).
 - **Önemli**: `android` sistem paketi **asla** modül kapsamına eklenmemelidir (System Server çökmesini önlemek için).
@@ -109,7 +109,7 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 ## 🛠️ Kurulum ve Kullanım
 
 1. **APK Kurulumu**: [Releases](https://github.com/GokturkA1/XHermes/releases) sayfasından güncel `XHermes-v*-release.apk` (veya `debug.apk`) dosyasını indirip kurun.
-2. **Modülü Aktifleştirin**: Vector / LSPosed / LSPatch üzerinden XHermes modülünü aktifleştirip hedef uygulamayı kapsama ekleyin.
+2. **Modülü Aktifleştirin**: Vector / LSPosed (rootlu) üzerinden XHermes modülünü aktifleştirip hedef uygulamayı kapsama ekleyin veya rootsuz kurulum için hedef APK'yı **[NPatch](https://github.com/7723mod/NPatch)** ile yamalayın.
 3. **Ayarları Yapılandırın**: XHermes uygulamasını açın:
    - **Uygulamalar** sekmesinden hedef uygulamayı ekleyin; Pre/Post script, Dynamic Library (`.so`), WebView veya Hollow Process seçeneklerini yapılandırın.
    - **Scriptler** sekmesinden sözdizimi renklendirmeli editörle betiklerinizi yazın ve `.so` kütüphanelerinizi **Dosya Seç** ile ekleyip sembollerini inceleyin.

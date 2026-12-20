@@ -51,7 +51,7 @@
   "home.resetHooks": "↻ Kancaları Temizle",
   "home.liveLogsActive": "● Canlı Loglar",
   "home.liveLogs": "Canlı Loglar ›",
-  "home.inactiveHint": "Modülün çalışması için Vector / LSPosed / LSPatch yöneticisinde XHermes etkinleştirilmelidir.",
+  "home.inactiveHint": "Modülün çalışması için Vector / LSPosed / NPatch yöneticisinde XHermes etkinleştirilmelidir.",
   "home.suiActive": "Sui Aktif",
   "home.shizukuActive": "Shizuku Aktif",
   "home.shizukuPermissionNeeded": "Shizuku / Sui İzni Gerekli",

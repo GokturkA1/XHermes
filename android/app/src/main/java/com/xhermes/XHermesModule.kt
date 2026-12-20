@@ -281,12 +281,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
                     .getBoolean("module_active", false)
             }
-            if (hookedActive) {
-                promise.resolve(true)
-                return
-            }
-            val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
-            promise.resolve(lsPatchPrefs.getBoolean("module_active", false))
+            promise.resolve(hookedActive)
         } catch (e: Exception) {
             promise.resolve(false)
         }
@@ -314,11 +309,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 reactApplicationContext.getSharedPreferences("com.xhermes_hooked", Context.MODE_PRIVATE)
                     .getBoolean("module_active", false)
             }
-            val lsPatchPrefs = reactApplicationContext.getSharedPreferences("com.xhermes_module_status", Context.MODE_PRIVATE)
-            if (hookedActive || lsPatchPrefs.getBoolean("module_active", false)) {
+            if (hookedActive) {
                 result.put("active", true)
                 result.put("method", "fallback-ipc")
-                result.put("frameworkInfo", "IPC / LSPatch (Fallback)")
+                result.put("frameworkInfo", "IPC / NPatch (Fallback)")
                 promise.resolve(result.toString())
                 return
             }
