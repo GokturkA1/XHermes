@@ -10,11 +10,16 @@ interface UseLiveLogsOptions {
   showToast: (msg: string) => void;
   showNotice: (title: string, message: string, tone?: DialogTone, highlightTag?: string) => void;
   t: (key: string, params?: Record<string, string | number>) => string;
+  onStreamingChange?: (streaming: boolean) => void;
 }
 
-export function useLiveLogs({ showToast, showNotice, t }: UseLiveLogsOptions) {
+export function useLiveLogs({ showToast, showNotice, t, onStreamingChange }: UseLiveLogsOptions) {
   const [liveLogs, setLiveLogs] = useState<LiveLogItem[]>([]);
   const [logStreaming, setLogStreaming] = useState(false);
+  const logStreamingRef = useRef(false);
+  logStreamingRef.current = logStreaming;
+  const onStreamingChangeRef = useRef(onStreamingChange);
+  onStreamingChangeRef.current = onStreamingChange;
   const [logFilterCat, setLogFilterCat] = useState<LogFilterCategory>('all');
   const logSeqRef = useRef<number>(1);
 
@@ -43,6 +48,19 @@ export function useLiveLogs({ showToast, showNotice, t }: UseLiveLogsOptions) {
     } catch {}
   }, []);
 
+  const syncLogStreamState = useCallback(async () => {
+    try {
+      if (XHermesModule?.syncLogStreamState) {
+        const running = Boolean(await XHermesModule.syncLogStreamState());
+        const prev = logStreamingRef.current;
+        setLogStreaming(running);
+        if (running && !prev) {
+          void hydrateRecentLogs();
+        }
+      }
+    } catch {}
+  }, [hydrateRecentLogs]);
+
   const handleToggleLogStream = useCallback(async () => {
     try {
       if (logStreaming) {
@@ -50,6 +68,7 @@ export function useLiveLogs({ showToast, showNotice, t }: UseLiveLogsOptions) {
           await XHermesModule.stopLogStream();
         }
         setLogStreaming(false);
+        onStreamingChangeRef.current?.(false);
         showToast(t('toast.logsStopped'));
       } else {
         if (!XHermesModule?.startLogStream) {
@@ -60,6 +79,7 @@ export function useLiveLogs({ showToast, showNotice, t }: UseLiveLogsOptions) {
           throw new Error(t('notice.logsErrorMsg'));
         }
         setLogStreaming(true);
+        onStreamingChangeRef.current?.(true);
         showToast(t('toast.logsStarted'));
       }
     } catch (e: any) {
@@ -90,11 +110,13 @@ export function useLiveLogs({ showToast, showNotice, t }: UseLiveLogsOptions) {
   return {
     liveLogs,
     logStreaming,
+    logStreamingRef,
     setLogStreaming,
     logFilterCat,
     setLogFilterCat,
     appendLiveLog,
     hydrateRecentLogs,
+    syncLogStreamState,
     handleToggleLogStream,
     handleClearLogs,
     handleExportLogs,

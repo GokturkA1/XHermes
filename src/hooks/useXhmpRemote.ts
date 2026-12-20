@@ -31,6 +31,7 @@ export interface UseXhmpRemoteOptions {
   installedAppsRef: MutableRefObject<InstalledApp[]>;
   hookedPackagesRef: MutableRefObject<string[]>;
   shizukuStatusRef: MutableRefObject<ShizukuStatus>;
+  logStreamingRef: MutableRefObject<boolean>;
   setConfigs: (next: PackageConfig[]) => void;
   setScripts: (next: SavedScript[]) => void;
   setDynamicLibraries: (next: DynamicLibrary[]) => void;
@@ -504,6 +505,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           }
           const ok = await XHermesModule.startLogStream(packageFilter ?? null);
           optsRef.current.setLogStreaming(Boolean(ok));
+          optsRef.current.clientRef.current?.notify('logs.status', { streaming: Boolean(ok) });
           return Boolean(ok);
         },
         stopLogStream: async () => {
@@ -511,6 +513,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
             await XHermesModule.stopLogStream();
           }
           optsRef.current.setLogStreaming(false);
+          optsRef.current.clientRef.current?.notify('logs.status', { streaming: false });
           return true;
         },
         getRecentLogs: async (limit = 100) => {
@@ -615,6 +618,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
           shizukuAvailable: optsRef.current.shizukuStatusRef.current.available,
           shizukuGranted: optsRef.current.shizukuStatusRef.current.granted,
           shizukuMode: optsRef.current.shizukuStatusRef.current.mode,
+          logStreaming: optsRef.current.logStreamingRef.current,
         }),
       },
       (state, err) => {

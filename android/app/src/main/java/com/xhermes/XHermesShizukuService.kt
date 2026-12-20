@@ -152,6 +152,7 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                 }
             }
         },
+        isLogStreaming = { isLogcatRunning() },
         onGetRecentLogsJson = { limit -> getRecentLogsJson(limit) },
         onHeadlessRpc = { method, params -> callSettingsProviderRpc(method, params) },
     )
@@ -367,10 +368,19 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
 
     override fun startLogcat(callback: IShizukuLogCallback?): Boolean {
         if (callback == null) return false
+        val started: Boolean
+        val wasRunning: Boolean
         synchronized(logLock) {
+            wasRunning = logRunning.get() && logProc != null && logThread?.isAlive == true
             activeCallback = callback
-            return startLogcatInternal()
+            started = startLogcatInternal()
         }
+        if (started && !wasRunning) {
+            try {
+                xhmpRelay.sendNotification("logs.status", """{"streaming":true}""")
+            } catch (_: Throwable) {}
+        }
+        return started
     }
 
     private fun startLogcatInternal(): Boolean {
@@ -470,12 +480,17 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
     }
 
     override fun stopLogcat() {
+        val wasRunning: Boolean
         synchronized(logLock) {
-            // Detach UI log listener only; keep logcat alive if remote WebSocket relay is still streaming
+            wasRunning = logRunning.get()
             activeCallback = null
-            if (relayLogSink == null) {
-                stopLogcatProcessOnlyLocked()
-            }
+            relayLogSink = null
+            stopLogcatProcessOnlyLocked()
+        }
+        if (wasRunning) {
+            try {
+                xhmpRelay.sendNotification("logs.status", """{"streaming":false}""")
+            } catch (_: Throwable) {}
         }
     }
 }

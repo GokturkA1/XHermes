@@ -230,15 +230,24 @@ export default function App() {
   const {
     liveLogs,
     logStreaming,
+    logStreamingRef,
     setLogStreaming,
     logFilterCat,
     setLogFilterCat,
     appendLiveLog,
     hydrateRecentLogs,
+    syncLogStreamState,
     handleToggleLogStream,
     handleClearLogs,
     handleExportLogs,
-  } = useLiveLogs({ showToast: msg => showToast(msg), showNotice, t });
+  } = useLiveLogs({
+    showToast: msg => showToast(msg),
+    showNotice,
+    t,
+    onStreamingChange: streaming => {
+      xhmpClientRef.current?.notify('logs.status', { streaming });
+    },
+  });
 
   const {
     updateCheck,
@@ -272,6 +281,7 @@ export default function App() {
       if (AppState.currentState === 'active') {
         checkModuleActive();
         fetchHookedPackages();
+        void syncLogStreamState();
       }
     }, 5000);
 
@@ -301,6 +311,7 @@ export default function App() {
     installedAppsRef,
     hookedPackagesRef,
     shizukuStatusRef,
+    logStreamingRef,
     setConfigs,
     setScripts,
     setDynamicLibraries,
@@ -531,11 +542,13 @@ export default function App() {
     refreshShizukuStatus();
     refreshDaemonStatus();
     hydrateRecentLogs();
+    void syncLogStreamState();
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         refreshShizukuStatus();
         refreshDaemonStatus();
         hydrateRecentLogs();
+        void syncLogStreamState();
       }
     });
     return () => {
@@ -545,7 +558,13 @@ export default function App() {
       daemonRpcSub.remove();
       appStateSub.remove();
     };
-  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs, appendLiveLog]);
+  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs, appendLiveLog, syncLogStreamState]);
+
+  useEffect(() => {
+    if (currentTab === 'logs') {
+      void syncLogStreamState();
+    }
+  }, [currentTab, syncLogStreamState]);
 
   const buildDaemonSnapshot = useCallback(() => ({
     enabled: remoteSettingsRef.current.enabled,

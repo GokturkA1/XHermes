@@ -527,6 +527,9 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun stopLogStream(promise: Promise) = logStreamController.stop(promise)
 
     @ReactMethod
+    fun syncLogStreamState(promise: Promise) = logStreamController.syncWithDaemon(promise)
+
+    @ReactMethod
     fun getRecentLogs(limit: Int, promise: Promise) = logStreamController.getRecent(limit, promise)
 
     @ReactMethod

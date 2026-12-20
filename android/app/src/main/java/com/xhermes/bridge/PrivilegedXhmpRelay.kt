@@ -40,6 +40,7 @@ class PrivilegedXhmpRelay(
     private val onForceStopPackage: (String) -> Boolean,
     private val onStartLogStream: ((JSONObject) -> Unit) -> Boolean,
     private val onStopLogStream: () -> Unit,
+    private val isLogStreaming: () -> Boolean,
     private val onGetRecentLogsJson: (Int) -> String,
     private val onHeadlessRpc: (String, JSONObject) -> Pair<JSONObject?, Pair<Int, String>?>,
 ) {
@@ -573,6 +574,7 @@ class PrivilegedXhmpRelay(
                         put("ok", started)
                         put("streaming", started)
                     })
+                    sendNotify(webSocket, "logs.status", JSONObject().put("streaming", started))
                     return
                 }
                 "logs.stop" -> {
@@ -581,6 +583,7 @@ class PrivilegedXhmpRelay(
                         put("ok", true)
                         put("streaming", false)
                     })
+                    sendNotify(webSocket, "logs.status", JSONObject().put("streaming", false))
                     return
                 }
                 "logs.recent" -> {
@@ -654,6 +657,7 @@ class PrivilegedXhmpRelay(
                         resObj.put("shizukuMode", if (getUid() == 0) "root" else "shell")
                         resObj.put("daemonStandby", true)
                         resObj.put("uptimeMs", getUptimeMs())
+                        resObj.put("logStreaming", isLogStreaming())
                     }
                     if (method == "apps.list") {
                         val apps = resObj.optJSONArray("apps")

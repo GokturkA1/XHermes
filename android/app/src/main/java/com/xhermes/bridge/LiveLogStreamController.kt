@@ -119,6 +119,68 @@ class LiveLogStreamController(
         promise.resolve(true)
     }
 
+    /**
+     * Synchronizes UI log-stream state with the persistent Shizuku/Sui AIDL daemon.
+     * If logcat was already started remotely (e.g. via Web Studio while Android UI was closed),
+     * re-attaches the UI callback to the running stream without restarting logcat.
+     */
+    fun syncWithDaemon(promise: Promise) {
+        runIo(promise, "LOG_SYNC_ERROR") {
+            val shizuku = shizukuProvider()
+            if (!shizuku.isPermissionGranted() || !shizuku.isServiceAlive()) {
+                synchronized(logStreamLock) {
+                    logStreamRunning.set(false)
+                }
+                promise.resolve(false)
+                return@runIo
+            }
+            val svc = shizuku.ensureServiceBound(1500L)
+            if (svc == null) {
+                promise.resolve(logStreamRunning.get())
+                return@runIo
+            }
+            val daemonRunning = try { svc.isLogcatRunning } catch (_: Throwable) { false }
+            if (!daemonRunning) {
+                synchronized(logStreamLock) {
+                    logStreamGen.incrementAndGet()
+                    logStreamRunning.set(false)
+                }
+                promise.resolve(false)
+                return@runIo
+            }
+
+            // Daemon is already streaming logcat -> attach UI callback if not already attached
+            val needAttach: Boolean
+            val myGen: Int
+            synchronized(logStreamLock) {
+                needAttach = !logStreamRunning.get()
+                if (needAttach) {
+                    logStreamRunning.set(true)
+                    myGen = logStreamGen.incrementAndGet()
+                } else {
+                    myGen = logStreamGen.get()
+                }
+            }
+            if (needAttach) {
+                val callback = object : IShizukuLogCallback.Stub() {
+                    override fun onLogLine(line: String?) {
+                        if (!logStreamRunning.get() || logStreamGen.get() != myGen ||
+                            line.isNullOrBlank() || line.startsWith("---------")
+                        ) {
+                            return
+                        }
+                        val entry = LogcatParser.parseLine(line) ?: return
+                        appendAndEmit(entry)
+                    }
+                }
+                try {
+                    svc.startLogcat(callback)
+                } catch (_: Throwable) {}
+            }
+            promise.resolve(true)
+        }
+    }
+
     fun getRecent(limit: Int, promise: Promise) {
         runIo(promise, "LOGS_ERROR") {
             val safeLimit = if (limit <= 0) 100 else limit.coerceAtMost(MAX_RECENT_LOGS)
