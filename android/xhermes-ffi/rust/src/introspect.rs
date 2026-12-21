@@ -198,17 +198,24 @@ unsafe fn extract_dyn_tables(info: &libc::dl_phdr_info) -> Option<DynTables> {
         return None;
     }
     let base = info.dlpi_addr as usize;
-    let mut dyn_ptr: *const ElfDynNative = std::ptr::null();
+    let mut dyn_segment: Option<(usize, usize)> = None;
     for i in 0..(info.dlpi_phnum as usize) {
         let phdr = &*info.dlpi_phdr.add(i);
         if phdr.p_type == PT_DYNAMIC {
-            dyn_ptr = base.wrapping_add(phdr.p_vaddr as usize) as *const ElfDynNative;
+            let addr = base.wrapping_add(phdr.p_vaddr as usize);
+            if addr != 0 {
+                dyn_segment = Some((addr, phdr.p_memsz as usize));
+            }
             break;
         }
     }
-    if dyn_ptr.is_null() {
-        return None;
-    }
+    let (dyn_addr, dyn_memsz) = dyn_segment?;
+    let entry_size = std::mem::size_of::<ElfDynNative>();
+    let max_entries = if dyn_memsz >= entry_size {
+        (dyn_memsz / entry_size).min(4096)
+    } else {
+        4096
+    };
 
     let mut strtab: usize = 0;
     let mut strsz: usize = 0;
@@ -217,10 +224,10 @@ unsafe fn extract_dyn_tables(info: &libc::dl_phdr_info) -> Option<DynTables> {
     let mut dt_hash: usize = 0;
     let mut dt_gnu_hash: usize = 0;
 
-    let mut cur = dyn_ptr;
-    for _ in 0..4096 {
-        let tag = (*cur).d_tag;
-        let val = (*cur).d_val;
+    let dyn_slice = std::slice::from_raw_parts(dyn_addr as *const ElfDynNative, max_entries);
+    for entry in dyn_slice {
+        let tag = entry.d_tag;
+        let val = entry.d_val;
         if tag == DT_NULL {
             break;
         }
@@ -233,7 +240,6 @@ unsafe fn extract_dyn_tables(info: &libc::dl_phdr_info) -> Option<DynTables> {
             DT_GNU_HASH => dt_gnu_hash = relocate_dyn_ptr(base, val),
             _ => {}
         }
-        cur = cur.add(1);
     }
 
     if strtab == 0 || symtab == 0 || strsz == 0 || strsz > 64 * 1024 * 1024 {
