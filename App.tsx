@@ -712,16 +712,27 @@ export default function App() {
       schemaVersion: 1,
       appVersion: appVersion.versionName,
       exportedAt: new Date().toISOString(),
-      configs,
-      scripts: scripts.filter(sc => !sc.id.startsWith('default-')),
-      librariesMeta: dynamicLibraries,
+      configs: configsRef.current,
+      scripts: scriptsRef.current.filter(sc => !sc.id.startsWith('default-')),
+      librariesMeta: dynamicLibrariesRef.current,
     };
+    const safeVersion = String(appVersion.versionName || 'backup').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const fileName = `xhermes-backup-v${safeVersion}.json`;
+    const jsonStr = JSON.stringify(payload, null, 2);
     try {
+      if (XHermesModule?.saveBackupJson) {
+        const savedName = await XHermesModule.saveBackupJson(fileName, jsonStr);
+        showToast(t('toast.backupExported', { file: savedName || fileName }));
+        return;
+      }
       await Share.share({
-        message: JSON.stringify(payload, null, 2),
-        title: `xhermes-backup-v${appVersion.versionName}.json`,
+        message: jsonStr,
+        title: fileName,
       });
-    } catch {}
+    } catch (e: any) {
+      if (e?.code === 'SAVE_CANCELLED') return;
+      showNotice(t('notice.exportErrorTitle'), e?.message || t('notice.exportErrorMsg'), 'danger');
+    }
   };
 
   const handleImportBackup = async () => {

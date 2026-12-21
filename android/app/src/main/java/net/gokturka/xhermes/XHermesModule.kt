@@ -521,6 +521,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
     fun pickBackupJson(promise: Promise) = pickerCoordinator.launchPickBackup(promise)
 
     @ReactMethod
+    fun saveBackupJson(fileName: String, jsonContent: String, promise: Promise) =
+        pickerCoordinator.launchSaveBackup(fileName, jsonContent, promise)
+
+    @ReactMethod
     fun startLogStream(packageFilter: String?, promise: Promise) = logStreamController.start(packageFilter, promise)
 
     @ReactMethod

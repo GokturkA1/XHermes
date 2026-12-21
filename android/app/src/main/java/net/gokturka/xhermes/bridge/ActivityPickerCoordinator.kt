@@ -29,6 +29,7 @@ class ActivityPickerCoordinator(
         private const val REQUEST_PICK_BUNDLE = 9482
         private const val REQUEST_PICK_BACKUP = 9483
         private const val REQUEST_SCAN_QR = 9484
+        private const val REQUEST_SAVE_BACKUP = 9485
     }
 
     private val promiseLock = Any()
@@ -36,6 +37,9 @@ class ActivityPickerCoordinator(
     private var pendingPickCustomName: String = ""
     private var pendingBundlePromise: Promise? = null
     private var pendingBackupPickPromise: Promise? = null
+    private var pendingBackupSavePromise: Promise? = null
+    private var pendingBackupSaveContent: String = ""
+    private var pendingBackupSaveFileName: String = ""
     private var pendingQrPromise: Promise? = null
 
     val activityEventListener = object : BaseActivityEventListener() {
@@ -43,6 +47,7 @@ class ActivityPickerCoordinator(
             when (requestCode) {
                 REQUEST_SCAN_QR -> handleQrResult(resultCode, data)
                 REQUEST_PICK_BACKUP -> handleBackupResult(resultCode, data)
+                REQUEST_SAVE_BACKUP -> handleSaveBackupResult(resultCode, data)
                 REQUEST_PICK_BUNDLE -> handleBundleResult(resultCode, data)
                 REQUEST_PICK_SO -> handleLibraryResult(resultCode, data)
             }
@@ -113,6 +118,39 @@ class ActivityPickerCoordinator(
         }
     }
 
+    fun launchSaveBackup(suggestedFileName: String, jsonContent: String, promise: Promise) {
+        val activity = reactContext.currentActivity ?: run {
+            promise.reject("NO_ACTIVITY", "Active screen unavailable.")
+            return
+        }
+        val safeName = suggestedFileName.trim().ifEmpty { "xhermes-backup.json" }
+            .let { if (it.endsWith(".json", ignoreCase = true)) it else "$it.json" }
+        synchronized(promiseLock) {
+            if (pendingBackupSavePromise != null) {
+                promise.reject("SAVE_IN_PROGRESS", "A backup save dialog is already open.")
+                return
+            }
+            pendingBackupSavePromise = promise
+            pendingBackupSaveContent = jsonContent
+            pendingBackupSaveFileName = safeName
+        }
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, safeName)
+            }
+            activity.startActivityForResult(intent, REQUEST_SAVE_BACKUP)
+        } catch (e: Exception) {
+            synchronized(promiseLock) {
+                pendingBackupSavePromise = null
+                pendingBackupSaveContent = ""
+                pendingBackupSaveFileName = ""
+            }
+            promise.reject("SAVE_LAUNCH_ERROR", e.message, e)
+        }
+    }
+
     fun launchQrScan(promise: Promise) {
         val activity = reactContext.currentActivity ?: run {
             promise.reject("NO_ACTIVITY", "Active screen unavailable.")
@@ -149,6 +187,10 @@ class ActivityPickerCoordinator(
             pendingBundlePromise = null
             pendingBackupPickPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
             pendingBackupPickPromise = null
+            pendingBackupSavePromise?.reject("MODULE_INVALIDATED", "Module invalidated")
+            pendingBackupSavePromise = null
+            pendingBackupSaveContent = ""
+            pendingBackupSaveFileName = ""
             pendingQrPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
             pendingQrPromise = null
         }
@@ -193,6 +235,37 @@ class ActivityPickerCoordinator(
                 AtomicFileUtil.readBytesBounded(it, LibraryStorageUtil.MAX_BACKUP_JSON_BYTES, "Backup file")
             } ?: throw Exception("Failed to read selected backup file.")
             promise.resolve(String(bytes, Charsets.UTF_8))
+        }
+    }
+
+    private fun handleSaveBackupResult(resultCode: Int, data: Intent?) {
+        val (promise, content, fallbackName) = synchronized(promiseLock) {
+            val p = pendingBackupSavePromise
+            val c = pendingBackupSaveContent
+            val n = pendingBackupSaveFileName
+            pendingBackupSavePromise = null
+            pendingBackupSaveContent = ""
+            pendingBackupSaveFileName = ""
+            Triple(p, c, n)
+        }
+        if (promise == null) return
+        val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            promise.reject("SAVE_CANCELLED", "Backup export cancelled.")
+            return
+        }
+        runIo(promise, "BACKUP_SAVE_ERROR") {
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            val stream = try {
+                reactContext.contentResolver.openOutputStream(uri, "wt")
+            } catch (_: Throwable) {
+                reactContext.contentResolver.openOutputStream(uri)
+            } ?: throw Exception("Failed to open destination file for writing.")
+            stream.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            promise.resolve(queryDisplayName(uri) ?: fallbackName)
         }
     }
 
