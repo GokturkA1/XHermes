@@ -1,7 +1,7 @@
 apply plugin: "com.android.library"
 
 android {
-    namespace "com.xhermes.ffi"
+    namespace "net.gokturka.xhermes.ffi"
     compileSdk rootProject.ext.compileSdkVersion
     ndkVersion rootProject.ext.ndkVersion
 

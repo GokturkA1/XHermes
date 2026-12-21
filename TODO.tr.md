@@ -83,7 +83,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 
 ### 14. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Deposu Dağıtımı
 - `fastlane/metadata/android/` (uygulama açıklaması, ekran görüntüleri, sürüm notları) yapısını hazırlama.
-- Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`com.xhermes.yml`) ekleme.
+- Tekrarlanabilir derleme (Reproducible Builds) uyumluluğunu sağlayıp **IzzyOnDroid** ve resmi **F-Droid** deposuna başvuru metadata'sını (`net.gokturka.xhermes.yml`) ekleme.
 - XHermes'i **LSPosed / Vector Xposed Modül Deposuna** (`Xposed-Modules-Repo`) ekleme ve yayınlama.
 
 ---
@@ -91,7 +91,7 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
 ## ✅ Tamamlanan Temel Kilometre Taşları
 
 ### ~~📝 Uygulama İçi Kod Editörü (In-App Code Editor)~~ *(Büyük Ölçüde Tamamlandı)*
-- ~~Modül arayüzüne (`com.xhermes`) entegre sözdizimi renklendirmeli JS kod editörü (`CodeEditor`), satır numaraları, hızlı ekleme çubuğu, Geri/İleri Al, tam ekran, >18 KB Hızlı Mod ve Pre/Post doğrudan düzenleme.~~ *(İleride otomatik tamamlama ve anlık JS lint eklenebilir)*
+- ~~Modül arayüzüne (`net.gokturka.xhermes`) entegre sözdizimi renklendirmeli JS kod editörü (`CodeEditor`), satır numaraları, hızlı ekleme çubuğu, Geri/İleri Al, tam ekran, >18 KB Hızlı Mod ve Pre/Post doğrudan düzenleme.~~ *(İleride otomatik tamamlama ve anlık JS lint eklenebilir)*
 
 ### ~~⚙️ Arayüz ve Ayar Menüsü İyileştirmeleri~~ *(Tamamlandı)*
 - ~~MD3 (Material You Dark) arayüz yenilemesi, Top App Bar, geometrik `NavIcon` ve kapsül alt navigasyon çubuğu.~~

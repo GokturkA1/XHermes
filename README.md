@@ -49,7 +49,7 @@
   - Package `manifest.json`, Pre/Post scripts, user-configurable `options`, and isolated `.so` libraries (`SONAME` / `DT_NEEDED` preserved) into a single ZIP archive and manage them in the **Modules** tab without conflicting with manual settings.
   - For the full manifest & packaging specification, see: **[Wiki — Bundle Manifest](https://github.com/GokturkA1/XHermes/wiki/Bundle-Manifest)** ([docs/BUNDLE_MANIFEST.md](docs/BUNDLE_MANIFEST.md)).
 - **Vector Self-Scope Activation Detection & LibXposed API 102**:
-  - When scoped to itself (`com.xhermes`), verifies module activation and framework version directly via **LibXposed API 102** (`minApiVersion=101`, `targetApiVersion=102`, Vector / modern LSPosed / NPatch); calls API 102 `detach()` in non-target or disabled processes to eliminate unnecessary hook overhead.
+  - When scoped to itself (`net.gokturka.xhermes`), verifies module activation and framework version directly via **LibXposed API 102** (`minApiVersion=101`, `targetApiVersion=102`, Vector / modern LSPosed / NPatch); calls API 102 `detach()` in non-target or disabled processes to eliminate unnecessary hook overhead.
 - **Shizuku / Sui Integration (UserService API)**:
   - Uses the modern **Shizuku / Sui (`v13.1.5`) AIDL UserService** architecture instead of raw `su` shell calls.
   - Includes a live **Shizuku / Sui Indicator** on the Home screen (Sui/Shizuku mode, UID, API version, one-tap permission request); features requiring elevated privileges automatically appear disabled when permission is not granted.
@@ -99,7 +99,7 @@ XHermes hooks into target app runtimes at a low level; depending on the target a
 
 - **Android Version**: Android 7.0 (API 24) or higher.
 - **Xposed Framework**:
-  - **[Vector](https://github.com/JingMatrix/Vector) / LSPosed** (rooted devices — LibXposed API 101/102; optionally scope `com.xhermes` for self-scope status detection)
+  - **[Vector](https://github.com/JingMatrix/Vector) / LSPosed** (rooted devices — LibXposed API 101/102; optionally scope `net.gokturka.xhermes` for self-scope status detection)
   - **[NPatch](https://github.com/7723mod/NPatch)** (rootless APK patching with LibXposed API 101/102 support)
 - **Scope**: Add the target React Native app to XHermes's scope in your Xposed manager.
 - **Shizuku / Sui (Optional)**: Required only for one-tap target app restart and live logcat streaming (core injection works without it).

@@ -11,7 +11,7 @@
 
     <queries>
         <!-- Allow target apps to resolve XHermes SettingsProvider -->
-        <provider android:authorities="com.xhermes.provider" />
+        <provider android:authorities="net.gokturka.xhermes.provider" />
         <!-- Allow Shizuku / Nightzuku / compatible managers visibility on Android 11+ -->
         <package android:name="moe.shizuku.privileged.api" />
         <intent>
@@ -56,7 +56,7 @@
         android:windowSoftInputMode="stateAlwaysHidden" />
       <provider
         android:name=".SettingsProvider"
-        android:authorities="com.xhermes.provider"
+        android:authorities="net.gokturka.xhermes.provider"
         android:exported="true" />
       <provider
         android:name="rikka.shizuku.ShizukuProvider"

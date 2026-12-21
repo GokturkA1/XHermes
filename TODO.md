@@ -81,7 +81,7 @@ This document tracks completed milestones, upcoming features, and experimental r
 
 ### 14. 📱 F-Droid / IzzyOnDroid & LSPosed / Vector Repository Distribution
 - Prepare `fastlane/metadata/android/` (descriptions, screenshots, changelogs).
-- Ensure Reproducible Builds compliance and submit metadata (`com.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
+- Ensure Reproducible Builds compliance and submit metadata (`net.gokturka.xhermes.yml`) for **IzzyOnDroid** and official **F-Droid**.
 - Submit and maintain XHermes in the **LSPosed / Vector Xposed Module Repository** (`Xposed-Modules-Repo`).
 
 ---

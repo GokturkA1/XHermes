@@ -49,7 +49,7 @@
   - `manifest.json` + Pre/Post script + opsiyonel `.so` kütüphanelerini tek bir ZIP arşivinde toplayarak **Modüller** sekmesinden yükleme, aktif/pasif yapma ve kaldırma (mevcut manuel ayarlarla çakışmadan birleştirilir).
   - Detaylı paket ve manifest şeması için bkz: **[Wiki — Bundle Manifest (TR)](https://github.com/GokturkA1/XHermes/wiki/Bundle-Manifest-TR)** ([docs/BUNDLE_MANIFEST.tr.md](docs/BUNDLE_MANIFEST.tr.md)).
 - **Vector Self-Scope Aktiflik Algılama**:
-  - Modül kendi kapsamına (`com.xhermes`) alındığında **LibXposed API 102** (minApiVersion `101`, targetApiVersion `102`, Vector / modern LSPosed / NPatch) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; hedef olmayan veya pasif süreçlerde API 102 `detach()` ile gereksiz callback yükünü sıfırlar.
+  - Modül kendi kapsamına (`net.gokturka.xhermes`) alındığında **LibXposed API 102** (minApiVersion `101`, targetApiVersion `102`, Vector / modern LSPosed / NPatch) üzerinden doğrudan self-hook ile aktiflik durumunu ve framework sürümünü doğrular; hedef olmayan veya pasif süreçlerde API 102 `detach()` ile gereksiz callback yükünü sıfırlar.
 - **Shizuku / Sui Entegrasyonu (UserService API)**:
   - Doğrudan `su` çağrıları yerine modern **Shizuku / Sui (`v13.1.5`) AIDL UserService** mimarisi kullanılır.
   - Ana Sayfa'daki aktif modül kartının altında canlı **Shizuku / Sui İndikatörü** (Sui/Shizuku modu, UID, API sürümü ve tek dokunuşla **İzin İste**) bulunur; izin verilmemişse izin gerektiren özellikler otomatik olarak pasif görünür.
@@ -98,7 +98,7 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 
 - **Android Sürümü**: Android 7.0 (API 24) ve üzeri.
 - **Xposed Çerçevesi**:
-  - **[Vector](https://github.com/JingMatrix/Vector) / LSPosed** (Rootlu cihazlar — self-scope aktiflik tespiti için `com.xhermes` kapsamda tutulabilir)
+  - **[Vector](https://github.com/JingMatrix/Vector) / LSPosed** (Rootlu cihazlar — self-scope aktiflik tespiti için `net.gokturka.xhermes` kapsamda tutulabilir)
   - **[NPatch](https://github.com/7723mod/NPatch)** (Rootsuz cihazlar için LibXposed API 101/102 destekli APK yamalama)
 - **Kapsam (Scope)**: Hedef uygulamanın Xposed yöneticisi üzerinde modül kapsamına eklenmesi gereklidir.
 - **Shizuku / Sui (Opsiyonel)**: Hedef uygulamayı tek tıkla yeniden başlatma ve canlı logcat akışı özellikleri için Shizuku veya Sui izni gereklidir (izin verilmezse temel enjeksiyon özellikleri sorunsuz çalışır, yalnızca bu iki özellik pasif kalır).

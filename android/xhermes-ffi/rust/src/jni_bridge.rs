@@ -85,7 +85,7 @@ fn jstring_array_to_vec(env: &mut JNIEnv, arr: &JObjectArray, default_val: &str)
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeEmitEvent<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeEmitEvent<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_topic: JString<'local>,
@@ -99,7 +99,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeEmitEvent<'
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeDrainEvents<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_after_id: jlong,
@@ -114,7 +114,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeDrainEvents
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeHasSymbol<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeHasSymbol<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_lib_path: JString<'local>,
@@ -135,7 +135,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeHasSymbol<'
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeCallSymbol<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeCallSymbol<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_lib_path: JString<'local>,
@@ -164,7 +164,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeCallSymbol<
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeFfiControl<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeFfiControl<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_op: JString<'local>,
@@ -181,7 +181,7 @@ pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeFfiControl<
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_xhermes_module_NativeFfiBridge_nativeInstallJsi<'local>(
+pub extern "system" fn Java_net_gokturka_xhermes_module_NativeFfiBridge_nativeInstallJsi<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     j_runtime_ptr: jlong,

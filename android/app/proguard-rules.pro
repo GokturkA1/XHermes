@@ -15,5 +15,5 @@
 }
 
 # XHermes module entry & self-scope probe
--keep class com.xhermes.ModuleStatus { *; }
--keep class com.xhermes.module.** { *; }
+-keep class net.gokturka.xhermes.ModuleStatus { *; }
+-keep class net.gokturka.xhermes.module.** { *; }

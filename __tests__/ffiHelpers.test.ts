@@ -10,7 +10,7 @@ const vm = require('vm');
 
 const PRELUDE_KT_PATH = path.resolve(
   __dirname,
-  '../android/app/src/main/java/com/xhermes/module/HermesPreludeBuilder.kt',
+  '../android/app/src/main/java/net/gokturka/xhermes/module/HermesPreludeBuilder.kt',
 );
 
 function extractPreludeTemplate(): string {
