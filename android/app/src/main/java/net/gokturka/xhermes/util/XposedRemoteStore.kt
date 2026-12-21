@@ -80,10 +80,12 @@ object XposedRemoteStore {
     fun getRunningHookedPackages(): Set<String> {
         val svc = activeService ?: return emptySet()
         return try {
-            val targets = svc.runningTargets
+            val targets = svc.javaClass.getMethod("getRunningTargets").invoke(svc) as? List<*> ?: return emptySet()
             val out = LinkedHashSet<String>()
             for (t in targets) {
-                val basePkg = t.processName.substringBefore(':').trim()
+                if (t == null) continue
+                val proc = t.javaClass.getMethod("getProcessName").invoke(t) as? String ?: continue
+                val basePkg = proc.substringBefore(':').trim()
                 if (basePkg.isNotEmpty() && basePkg != "net.gokturka.xhermes") {
                     out.add(basePkg)
                 }
