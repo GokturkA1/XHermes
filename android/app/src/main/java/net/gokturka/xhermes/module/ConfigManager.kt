@@ -4,9 +4,12 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import io.github.libxposed.api.XposedInterface
 import net.gokturka.xhermes.util.AtomicFileUtil
 import net.gokturka.xhermes.util.LibraryStorageUtil
+import net.gokturka.xhermes.util.RemoteIpcNames
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -170,9 +173,10 @@ object ConfigManager {
         AtomicFileUtil.writeText(destFile, content, prefix = "xh_txt_", ownerReadableOnly = true)
     }
 
-    fun loadConfig(context: Context, packageName: String, @Suppress("UNUSED_PARAMETER") moduleAppInfo: android.content.pm.ApplicationInfo?): Boolean {
+    fun loadConfig(context: Context, packageName: String, xposed: XposedInterface?): Boolean {
         try {
             var configsJson: String? = null
+            var matchedConfig: JSONObject? = null
 
             XLog.i("Querying ContentProvider IPC...")
             // Always use the target app's own application ContentResolver (avoids foreign ContextImpl leak & Android 12+ AttributionSource errors)
@@ -197,25 +201,46 @@ object ConfigManager {
                 XLog.e("SettingsProvider query failed: " + e.message, e)
             }
 
-            if (configsJson == null) {
-                XLog.i("Unable to retrieve any configuration json via ContentProvider IPC.")
-                return false
-            }
-
-            val jsonArray = JSONArray(configsJson)
-            var matchedConfig: JSONObject? = null
-            for (i in 0 until jsonArray.length()) {
-                val config = jsonArray.optJSONObject(i) ?: continue
-                val target = config.optString("targetPackage", "").trim()
-                val enabled = config.optBoolean("enabled", false)
-                if (target.equals(packageName, ignoreCase = true) && enabled) {
-                    matchedConfig = config
-                    break
+            if (configsJson != null) {
+                val jsonArray = JSONArray(configsJson)
+                for (i in 0 until jsonArray.length()) {
+                    val config = jsonArray.optJSONObject(i) ?: continue
+                    val target = config.optString("targetPackage", "").trim()
+                    val enabled = config.optBoolean("enabled", false)
+                    if (target.equals(packageName, ignoreCase = true) && enabled) {
+                        matchedConfig = config
+                        break
+                    }
+                }
+            } else if (xposed != null) {
+                // Fallback: LibXposed API 102 RemotePreferences (works even when Android 11+ AppsFilter / HMA hides ContentProvider)
+                try {
+                    val remotePrefs = xposed.getRemotePreferences(RemoteIpcNames.REMOTE_PREFS_GROUP)
+                    val pkgKey = RemoteIpcNames.configKeyForPackage(packageName)
+                    val singleJson = remotePrefs.getString(pkgKey, null)
+                    if (!singleJson.isNullOrBlank()) {
+                        val candidate = JSONObject(singleJson)
+                        if (candidate.optBoolean("enabled", false)) {
+                            matchedConfig = candidate
+                            XLog.i("Retrieved config via LibXposed RemotePreferences.")
+                        } else {
+                            XLog.i("RemotePreferences config for $packageName is disabled.")
+                            return false
+                        }
+                    } else {
+                        XLog.i("No RemotePreferences entry found for $packageName.")
+                    }
+                } catch (e: Throwable) {
+                    XLog.w("LibXposed RemotePreferences fallback unavailable: ${e.message}")
                 }
             }
 
             if (matchedConfig == null) {
-                XLog.i("No active config found for $packageName")
+                if (configsJson == null) {
+                    XLog.i("Unable to retrieve any configuration json via ContentProvider or LibXposed RemotePreferences.")
+                } else {
+                    XLog.i("No active config found for $packageName")
+                }
                 return false
             }
 
@@ -233,7 +258,7 @@ object ConfigManager {
 
             // Always configure loopback server & built-in FFI/introspection bridge for active targets
             NativeFfiBridge.configureRepl(resolver, packageName)
-            stageAndInitFfiBridge(context, resolver)
+            stageAndInitFfiBridge(context, resolver, xposed)
 
             // Parse & stage user dynamic libraries (.so) + Frida Gadget Ready Mode
             dynamicLibraries.clear()
@@ -252,11 +277,11 @@ object ConfigManager {
 
             if (dynamicLibrariesEnabled) {
                 if (fridaActive && fgJson != null) {
-                    stageFridaGadget(context, resolver, fgJson)
+                    stageFridaGadget(context, resolver, xposed, fgJson)
                 }
                 val libsJson = matchedConfig.optJSONArray("dynamicLibraries")
                 if (libsJson != null) {
-                    stageDynamicLibraries(context, resolver, libsJson)
+                    stageDynamicLibraries(context, resolver, xposed, libsJson)
                 }
             }
 
@@ -295,6 +320,7 @@ object ConfigManager {
     private fun stageAndInitFfiBridge(
         context: Context,
         resolver: ContentResolver,
+        xposed: XposedInterface?,
     ) {
         try {
             val processAbi = getProcessAbi(context)
@@ -308,7 +334,25 @@ object ConfigManager {
                 .appendPath("ffi")
                 .appendPath(processAbi)
                 .build()
-            val staged = stageBinaryAtomically(destFile, null) { resolver.openInputStream(ffiUri) }
+            var staged = try {
+                stageBinaryAtomically(destFile, null) { resolver.openInputStream(ffiUri) }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!staged && xposed != null) {
+                val remoteName = RemoteIpcNames.remoteFfiFileName(processAbi)
+                staged = try {
+                    stageBinaryAtomically(destFile, null) {
+                        ParcelFileDescriptor.AutoCloseInputStream(xposed.openRemoteFile(remoteName))
+                    }
+                } catch (e: Throwable) {
+                    XLog.w("LibXposed RemoteFile stream failed for $remoteName: ${e.message}")
+                    false
+                }
+                if (staged) {
+                    XLog.i("Staged libxhermes_ffi.so ($processAbi) via LibXposed RemoteFile.")
+                }
+            }
 
             if (staged && destFile.exists()) {
                 NativeFfiBridge.init(destFile.absolutePath)
@@ -323,6 +367,7 @@ object ConfigManager {
     private fun stageFridaGadget(
         context: Context,
         resolver: ContentResolver,
+        xposed: XposedInterface?,
         fgObj: JSONObject,
     ) {
         val processAbi = getProcessAbi(context)
@@ -369,6 +414,17 @@ object ConfigManager {
                     copied = stageBinaryAtomically(gadgetFile, expectedSha) { resolver.openInputStream(libUri) }
                 } catch (e: Throwable) {
                     XLog.w("Provider stream failed for Frida Gadget '$rawRelPath': ${e.message}")
+                }
+                if (!copied && xposed != null) {
+                    val remoteName = RemoteIpcNames.remoteLibFileName(rawRelPath)
+                    try {
+                        copied = stageBinaryAtomically(gadgetFile, expectedSha) {
+                            ParcelFileDescriptor.AutoCloseInputStream(xposed.openRemoteFile(remoteName))
+                        }
+                        if (copied) XLog.i("Staged Frida Gadget via LibXposed RemoteFile ($remoteName).")
+                    } catch (e: Throwable) {
+                        XLog.w("LibXposed RemoteFile stream failed for Frida Gadget '$remoteName': ${e.message}")
+                    }
                 }
             }
             if (!copied && sourcePath.isNotEmpty()) {
@@ -429,6 +485,7 @@ object ConfigManager {
     private fun stageDynamicLibraries(
         context: Context,
         resolver: ContentResolver,
+        xposed: XposedInterface?,
         libsJson: JSONArray,
     ) {
         val processAbi = getProcessAbi(context)
@@ -487,6 +544,18 @@ object ConfigManager {
                         copied = stageBinaryAtomically(destFile, expectedSha) { resolver.openInputStream(libUri) }
                     } catch (e: Throwable) {
                         XLog.w("Provider stream failed for '$safeRelPath': ${e.message}")
+                    }
+                    // 1b. Fallback to LibXposed API 102 RemoteFile when ContentProvider is filtered by AppsFilter/HMA
+                    if (!copied && xposed != null) {
+                        val remoteName = RemoteIpcNames.remoteLibFileName(safeRelPath)
+                        try {
+                            copied = stageBinaryAtomically(destFile, expectedSha) {
+                                ParcelFileDescriptor.AutoCloseInputStream(xposed.openRemoteFile(remoteName))
+                            }
+                            if (copied) XLog.i("Staged dynamic library '$safeRelPath' via LibXposed RemoteFile.")
+                        } catch (e: Throwable) {
+                            XLog.w("LibXposed RemoteFile stream failed for '$remoteName': ${e.message}")
+                        }
                     }
                 }
 

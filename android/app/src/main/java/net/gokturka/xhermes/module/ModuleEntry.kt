@@ -145,7 +145,7 @@ class ModuleEntry : XposedModule() {
         val resolvedPkg = appContext.packageName?.takeIf { it.isNotBlank() } ?: (packageName ?: "")
         packageName = resolvedPkg
 
-        val enabled = ConfigManager.loadConfig(appContext, resolvedPkg, null)
+        val enabled = ConfigManager.loadConfig(appContext, resolvedPkg, this)
 
         // Register this package as hooked asynchronously so Application.attach never stalls on IPC
         Thread({

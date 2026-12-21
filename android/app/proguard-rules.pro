@@ -17,3 +17,4 @@
 # XHermes module entry & self-scope probe
 -keep class net.gokturka.xhermes.ModuleStatus { *; }
 -keep class net.gokturka.xhermes.module.** { *; }
+-keep class io.github.libxposed.service.** { *; }

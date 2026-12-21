@@ -2,6 +2,7 @@ package net.gokturka.xhermes.bridge
 
 import android.content.Context
 import android.os.Build
+import net.gokturka.xhermes.util.XposedRemoteStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -114,7 +115,9 @@ object HeadlessStateStore {
         resolved.put(metadataEntry)
 
         val prefs = context.getSharedPreferences("net.gokturka.xhermes_preferences", Context.MODE_PRIVATE)
-        prefs.edit().putString("configs_json", resolved.toString()).commit()
+        val serialized = resolved.toString()
+        prefs.edit().putString("configs_json", serialized).commit()
+        XposedRemoteStore.syncConfigsAsync(context, serialized)
     }
 
     private fun resolvePackageEntry(st: PersistedState, pkgLower: String): JSONObject {

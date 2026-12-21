@@ -73,6 +73,7 @@ object ModuleStatusHelper {
 
     fun isModuleActive(context: Context, checkManagerPackages: Boolean = false): Boolean {
         if (ModuleStatus.isSelfHooked()) return true
+        if (XposedRemoteStore.isServiceBound()) return true
         if (checkManagerPackages && isEnvironmentDetected(context)) return true
         if (isHookedFlagActive(context)) return true
         return isXposedMapsDetected()
@@ -82,10 +83,15 @@ object ModuleStatusHelper {
         val prefs = context.getSharedPreferences("net.gokturka.xhermes_hooked", Context.MODE_PRIVATE)
         val set = prefs.getStringSet("hooked_packages", emptySet())?.toSet() ?: emptySet()
         val now = System.currentTimeMillis()
-        set.filter { pkg ->
+        val active = LinkedHashSet<String>()
+        for (pkg in set) {
             val ts = prefs.getLong("ts_$pkg", 0L)
-            ts > 0L && (now - ts) < HOOKED_TTL_MS
-        }.sorted()
+            if (ts > 0L && (now - ts) < HOOKED_TTL_MS) {
+                active.add(pkg)
+            }
+        }
+        active.addAll(XposedRemoteStore.getRunningHookedPackages())
+        active.sorted()
     }
 
     fun getActiveHookedPackagesJson(context: Context): JSONArray =

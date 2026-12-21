@@ -16,6 +16,7 @@ import net.gokturka.xhermes.bridge.LiveLogStreamController
 import net.gokturka.xhermes.util.AtomicFileUtil
 import net.gokturka.xhermes.util.LibraryStorageUtil
 import net.gokturka.xhermes.util.ModuleStatusHelper
+import net.gokturka.xhermes.util.XposedRemoteStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -71,6 +72,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 val prefs = reactApplicationContext.getSharedPreferences("net.gokturka.xhermes_preferences", Context.MODE_PRIVATE)
                 prefs.edit().putString("configs_json", configsJson).commit()
             }
+            XposedRemoteStore.syncConfigsAsync(reactApplicationContext, configsJson)
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("SAVE_ERROR", e.message, e)

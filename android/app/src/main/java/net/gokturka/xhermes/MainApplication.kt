@@ -6,6 +6,7 @@ import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
+import net.gokturka.xhermes.util.XposedRemoteStore
 import rikka.sui.Sui
 
 class MainApplication : Application(), ReactApplication {
@@ -27,6 +28,7 @@ class MainApplication : Application(), ReactApplication {
     try {
       Sui.init(packageName)
     } catch (_: Throwable) {}
+    XposedRemoteStore.init(this)
     loadReactNative(this)
   }
 }
