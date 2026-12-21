@@ -257,7 +257,7 @@ object ConfigManager {
             bundleOptionsJson = matchedConfig.optJSONObject("bundleOptions") ?: JSONObject()
 
             // Always configure loopback server & built-in FFI/introspection bridge for active targets
-            NativeFfiBridge.configureRepl(resolver, packageName)
+            NativeFfiBridge.configureRepl(resolver, packageName, xposed)
             stageAndInitFfiBridge(context, resolver, xposed)
 
             // Parse & stage user dynamic libraries (.so) + Frida Gadget Ready Mode

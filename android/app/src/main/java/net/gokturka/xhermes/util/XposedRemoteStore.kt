@@ -6,6 +6,7 @@ import android.util.Log
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import net.gokturka.xhermes.SettingsProvider
+import net.gokturka.xhermes.bridge.ReplLoopbackServer
 import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
@@ -75,6 +76,22 @@ object XposedRemoteStore {
             "${svc.frameworkName} ${svc.frameworkVersion} (API ${svc.apiVersion})"
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    fun getModuleScopePackages(): Set<String> {
+        val svc = activeService ?: return emptySet()
+        return try {
+            val out = LinkedHashSet<String>()
+            for (pkg in svc.scope) {
+                val clean = pkg.trim()
+                if (clean.isNotEmpty() && clean != "net.gokturka.xhermes") {
+                    out.add(clean)
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptySet()
         }
     }
 
@@ -176,6 +193,21 @@ object XposedRemoteStore {
 
         // 3. Mirror referenced user .so libraries / Frida Gadget into RemoteFiles
         syncReferencedLibraries(context, service, referencedLibPaths)
+
+        // 4. Start authenticated 127.0.0.1 loopback REPL broker and publish port/token to RemotePreferences
+        try {
+            val endpoint = ReplLoopbackServer.ensureStarted(context)
+            if (endpoint != null) {
+                val replPrefs = service.getRemotePreferences(RemoteIpcNames.REMOTE_REPL_GROUP)
+                replPrefs.edit()
+                    .putInt(RemoteIpcNames.KEY_REPL_PORT, endpoint.first)
+                    .putString(RemoteIpcNames.KEY_REPL_TOKEN, endpoint.second)
+                    .apply()
+                Log.i(TAG, "Published loopback REPL endpoint (127.0.0.1:${endpoint.first}) to LibXposed RemotePreferences.")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to publish loopback REPL endpoint: ${t.message}")
+        }
     }
 
     private fun syncFfiBinaries(context: Context, service: XposedService) {

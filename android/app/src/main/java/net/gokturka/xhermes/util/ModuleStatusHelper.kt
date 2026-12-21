@@ -90,6 +90,7 @@ object ModuleStatusHelper {
                 active.add(pkg)
             }
         }
+        active.addAll(XposedRemoteStore.getModuleScopePackages())
         active.addAll(XposedRemoteStore.getRunningHookedPackages())
         active.sorted()
     }

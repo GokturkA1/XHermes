@@ -12,6 +12,9 @@ import java.util.Locale
  */
 object RemoteIpcNames {
     const val REMOTE_PREFS_GROUP = "xhermes_configs"
+    const val REMOTE_REPL_GROUP = "xhermes_repl"
+    const val KEY_REPL_PORT = "port"
+    const val KEY_REPL_TOKEN = "token"
 
     private val NON_SAFE_REGEX = Regex("[^a-zA-Z0-9._-]")
 
