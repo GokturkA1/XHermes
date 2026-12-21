@@ -98,6 +98,7 @@ object HeadlessRpcHandler {
             // --- Apps ---
             "apps.list" -> JSONObject().put("apps", JSONArray(InstalledAppsHelper.listInstalledAppsJson(context)))
             "apps.hooked" -> {
+                XposedRemoteStore.awaitBoundBriefly(context, 300L)
                 val pkgs = ModuleStatusHelper.getActiveHookedPackagesJson(context)
                 JSONObject().put("packages", pkgs).put("hooked", pkgs)
             }
@@ -127,12 +128,23 @@ object HeadlessRpcHandler {
 
             // --- Status ---
             "status.read" -> {
+                XposedRemoteStore.awaitBoundBriefly(context, 300L)
                 val active = ModuleStatusHelper.isModuleActive(context)
+                val svcBound = XposedRemoteStore.isServiceBound()
+                val fwLabel = ModuleStatus.getFrameworkInfo()
+                    .ifBlank { XposedRemoteStore.getFrameworkLabel() ?: "AIDL Daemon (headless)" }
                 JSONObject().apply {
                     put("moduleActive", active)
                     put("appVersion", HeadlessStateStore.getAppVersionName(context))
-                    put("activationMethod", if (ModuleStatus.isSelfHooked()) "self-scope" else if (active) "fallback-ipc" else "inactive")
-                    put("frameworkInfo", ModuleStatus.getFrameworkInfo().ifBlank { "AIDL Daemon (headless)" })
+                    put(
+                        "activationMethod",
+                        when {
+                            ModuleStatus.isSelfHooked() || svcBound -> "self-scope"
+                            active -> "fallback-ipc"
+                            else -> "inactive"
+                        },
+                    )
+                    put("frameworkInfo", fwLabel)
                     put("daemonStandby", true)
                 }
             }

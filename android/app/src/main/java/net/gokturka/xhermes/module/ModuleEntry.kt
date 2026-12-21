@@ -149,13 +149,21 @@ class ModuleEntry : XposedModule() {
 
         // Register this package as hooked asynchronously so Application.attach never stalls on IPC
         Thread({
+            var registered = false
             try {
                 val uri = Uri.parse("content://net.gokturka.xhermes.provider/register_hook")
                 val values = ContentValues().apply { put("package_name", resolvedPkg) }
-                appContext.contentResolver.insert(uri, values)
-                XLog.i("Registered hooked package '$resolvedPkg' via ContentProvider.")
-            } catch (t: Throwable) {
-                XLog.w("XHermes", "Could not register hook via ContentProvider (XHermes app may not be installed)", t)
+                if (appContext.contentResolver.insert(uri, values) != null) {
+                    registered = true
+                    XLog.i("Registered hooked package '$resolvedPkg' via ContentProvider.")
+                }
+            } catch (_: Throwable) {
+                // ContentProvider may be filtered by Android 11+ AppsFilter / HMA; try loopback fallback below
+            }
+            if (!registered) {
+                if (NativeFfiBridge.registerHookViaLoopback(resolvedPkg, this)) {
+                    XLog.i("Registered hooked package '$resolvedPkg' via loopback fallback.")
+                }
             }
         }, "XHermesRegisterHook").apply { isDaemon = true }.start()
 

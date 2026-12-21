@@ -116,7 +116,12 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
                 ModuleStatus.isSelfHooked() -> {
                     result.put("active", true)
                     result.put("method", "self-scope")
-                    result.put("frameworkInfo", ModuleStatus.getFrameworkInfo().ifBlank { "Vector / libxposed" })
+                    result.put("frameworkInfo", ModuleStatus.getFrameworkInfo().ifBlank { XposedRemoteStore.getFrameworkLabel() ?: "Vector / libxposed" })
+                }
+                XposedRemoteStore.isServiceBound() -> {
+                    result.put("active", true)
+                    result.put("method", "self-scope")
+                    result.put("frameworkInfo", XposedRemoteStore.getFrameworkLabel() ?: "Vector / libxposed")
                 }
                 ModuleStatusHelper.isEnvironmentDetected(reactApplicationContext) -> {
                     result.put("active", true)

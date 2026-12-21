@@ -639,4 +639,37 @@ object NativeFfiBridge {
             try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
+
+    fun registerHookViaLoopback(pkg: String, xposed: XposedInterface?): Boolean {
+        val xp = xposed ?: replXposed ?: return false
+        val endpoint = try {
+            val prefs = xp.getRemotePreferences(RemoteIpcNames.REMOTE_REPL_GROUP)
+            val p = prefs.getInt(RemoteIpcNames.KEY_REPL_PORT, 0)
+            val tok = prefs.getString(RemoteIpcNames.KEY_REPL_TOKEN, "") ?: ""
+            if (p in 1..65535 && tok.isNotEmpty()) Pair(p, tok) else null
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://127.0.0.1:${endpoint.first}/register_hook")
+            val bodyBytes = JSONObject().put("packageName", pkg).toString().toByteArray(Charsets.UTF_8)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 800
+                readTimeout = 1200
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("X-XHermes-Repl-Token", endpoint.second)
+                setFixedLengthStreamingMode(bodyBytes.size)
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            conn.responseCode == 200
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
 }

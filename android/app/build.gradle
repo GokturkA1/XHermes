@@ -87,8 +87,8 @@ def runGit = { List<String> args ->
     }
 }
 
-def baseVersionName = "3.0.0"
-def baseVersionCode = 300
+def baseVersionName = "3.0.1"
+def baseVersionCode = 301
 
 def rawSha = (findProperty("XHERMES_GIT_SHA") ?: System.getenv("XHERMES_GIT_SHA") ?: System.getenv("GITHUB_SHA") ?: System.getenv("GIT_COMMIT") ?: runGit(["rev-parse", "--short=7", "HEAD"]) ?: "unknown").toString().trim()
 def gitSha = rawSha.length() > 7 ? rawSha.substring(0, 7) : (rawSha.isEmpty() ? "unknown" : rawSha)

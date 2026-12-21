@@ -128,6 +128,24 @@ object XposedRemoteStore {
 
     fun isServiceBound(): Boolean = activeService != null
 
+    /**
+     * Waits briefly for XposedService to bind on cold provider start (0ms no-op when already bound).
+     */
+    fun awaitBoundBriefly(context: Context, timeoutMs: Long = 300L): Boolean {
+        if (activeService != null) return true
+        val appCtx = context.applicationContext ?: context
+        appContext = appCtx
+        if (!initialized) init(appCtx)
+        if (activeService != null) return true
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return false
+        try {
+            bindLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return activeService != null
+    }
+
     fun getFrameworkLabel(): String? {
         val svc = activeService ?: return null
         return try {
@@ -306,12 +324,13 @@ object XposedRemoteStore {
     }
 
     private fun syncReferencedLibraries(context: Context, service: XposedService, relPaths: Set<String>) {
-        if (relPaths.isEmpty()) return
+        val activeRemoteNames = HashSet<String>()
         for (relPath in relPaths) {
             try {
                 val localFile = LibraryStorageUtil.resolveSafeLibFile(context, relPath)
                 if (!localFile.isFile) continue
                 val remoteName = RemoteIpcNames.remoteLibFileName(relPath)
+                activeRemoteNames.add(remoteName)
                 val stamp = "${localFile.length()}:${localFile.lastModified()}"
                 if (syncedLibStamps[remoteName] == stamp) continue
                 FileInputStream(localFile).use { input ->
@@ -322,6 +341,15 @@ object XposedRemoteStore {
                 Log.w(TAG, "Failed to sync remote library '$relPath': ${t.message}")
             }
         }
+        // Prune orphaned user library RemoteFiles (never touch built-in ffi_*.so)
+        try {
+            for (existing in service.listRemoteFiles()) {
+                if (existing.startsWith("lib_") && !activeRemoteNames.contains(existing)) {
+                    service.deleteRemoteFile(existing)
+                    syncedLibStamps.remove(existing)
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun writeRemoteFile(service: XposedService, remoteName: String, input: InputStream) {
