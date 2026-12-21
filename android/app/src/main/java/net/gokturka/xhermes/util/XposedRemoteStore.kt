@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
+import net.gokturka.xhermes.BuildConfig
 import net.gokturka.xhermes.SettingsProvider
 import net.gokturka.xhermes.bridge.ReplLoopbackServer
 import org.json.JSONArray
@@ -12,7 +13,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /**
@@ -40,6 +44,14 @@ object XposedRemoteStore {
     @Volatile
     private var activeService: XposedService? = null
 
+    @Volatile
+    private var bindLatch: CountDownLatch = CountDownLatch(1)
+
+    @Volatile
+    private var ffiSyncedInProcess = false
+
+    private val syncedLibStamps = ConcurrentHashMap<String, String>()
+
     fun init(context: Context) {
         appContext = context.applicationContext ?: context
         if (initialized) return
@@ -49,8 +61,11 @@ object XposedRemoteStore {
             XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
                     activeService = service
+                    bindLatch.countDown()
                     Log.i(TAG, "Bound to XposedService: ${service.frameworkName} ${service.frameworkVersion} (API ${service.apiVersion})")
                     val ctx = appContext ?: return
+                    // Publish loopback REPL endpoint FIRST (<2ms) before heavy config/.so sync
+                    publishReplEndpointNow(ctx, service)
                     syncExecutor.execute {
                         syncAllLocked(ctx, service, null)
                     }
@@ -59,12 +74,55 @@ object XposedRemoteStore {
                 override fun onServiceDied(service: XposedService) {
                     if (activeService === service) {
                         activeService = null
+                        bindLatch = CountDownLatch(1)
                     }
                     Log.w(TAG, "XposedService died")
                 }
             })
         } catch (t: Throwable) {
             Log.w(TAG, "XposedServiceHelper registration skipped: ${t.message}")
+        }
+    }
+
+    /**
+     * Ensures the 127.0.0.1 loopback REPL broker is running and its port/token are published
+     * to LibXposed RemotePreferences (waits briefly on cold provider wake-up if service is binding).
+     */
+    fun ensureReplReady(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        appContext = appCtx
+        if (!initialized) init(appCtx)
+        ReplLoopbackServer.ensureStarted(appCtx)
+        var svc = activeService
+        if (svc == null) {
+            try {
+                bindLatch.await(450L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            svc = activeService
+        }
+        if (svc != null) {
+            publishReplEndpointNow(appCtx, svc)
+        }
+    }
+
+    private fun publishReplEndpointNow(context: Context, service: XposedService) {
+        try {
+            if ((service.frameworkProperties and XposedService.PROP_CAP_REMOTE) == 0L) return
+            val endpoint = ReplLoopbackServer.ensureStarted(context) ?: return
+            val replPrefs = service.getRemotePreferences(RemoteIpcNames.REMOTE_REPL_GROUP)
+            val curPort = try { replPrefs.getInt(RemoteIpcNames.KEY_REPL_PORT, 0) } catch (_: Throwable) { 0 }
+            val curTok = try { replPrefs.getString(RemoteIpcNames.KEY_REPL_TOKEN, "") } catch (_: Throwable) { "" }
+            if (curPort != endpoint.first || curTok != endpoint.second) {
+                replPrefs.edit()
+                    .putInt(RemoteIpcNames.KEY_REPL_PORT, endpoint.first)
+                    .putString(RemoteIpcNames.KEY_REPL_TOKEN, endpoint.second)
+                    .apply()
+                Log.i(TAG, "Published loopback REPL endpoint (127.0.0.1:${endpoint.first}) to LibXposed RemotePreferences.")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to publish loopback REPL endpoint: ${t.message}")
         }
     }
 
@@ -139,6 +197,9 @@ object XposedRemoteStore {
                 .getString("configs_json", "[]") ?: "[]"
         }
 
+        // 0. Always ensure loopback REPL endpoint is published immediately
+        publishReplEndpointNow(context, service)
+
         // 1. Sync sanitized per-package configs into RemotePreferences (never leak remote tokens/metadata)
         val referencedLibPaths = LinkedHashSet<String>()
         try {
@@ -188,29 +249,24 @@ object XposedRemoteStore {
             Log.w(TAG, "Failed to sync RemotePreferences: ${t.message}")
         }
 
-        // 2. Mirror built-in libxhermes_ffi.so for available ABIs into RemoteFiles
-        syncFfiBinaries(context, service)
+        // 2. Mirror built-in libxhermes_ffi.so for available ABIs into RemoteFiles (cached per APK version)
+        syncFfiBinariesIfNeeded(context, service)
 
-        // 3. Mirror referenced user .so libraries / Frida Gadget into RemoteFiles
+        // 3. Mirror referenced user .so libraries / Frida Gadget into RemoteFiles (skip unchanged)
         syncReferencedLibraries(context, service, referencedLibPaths)
-
-        // 4. Start authenticated 127.0.0.1 loopback REPL broker and publish port/token to RemotePreferences
-        try {
-            val endpoint = ReplLoopbackServer.ensureStarted(context)
-            if (endpoint != null) {
-                val replPrefs = service.getRemotePreferences(RemoteIpcNames.REMOTE_REPL_GROUP)
-                replPrefs.edit()
-                    .putInt(RemoteIpcNames.KEY_REPL_PORT, endpoint.first)
-                    .putString(RemoteIpcNames.KEY_REPL_TOKEN, endpoint.second)
-                    .apply()
-                Log.i(TAG, "Published loopback REPL endpoint (127.0.0.1:${endpoint.first}) to LibXposed RemotePreferences.")
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to publish loopback REPL endpoint: ${t.message}")
-        }
     }
 
-    private fun syncFfiBinaries(context: Context, service: XposedService) {
+    private fun syncFfiBinariesIfNeeded(context: Context, service: XposedService) {
+        if (ffiSyncedInProcess) return
+        val verStamp = "${BuildConfig.VERSION_NAME}:${BuildConfig.VERSION_CODE}"
+        val metaPrefs = context.getSharedPreferences("net.gokturka.xhermes_remote_meta", Context.MODE_PRIVATE)
+        if (metaPrefs.getString("ffi_synced_ver", null) == verStamp) {
+            val remoteFiles = try { service.listRemoteFiles().toSet() } catch (_: Throwable) { emptySet() }
+            if (remoteFiles.any { it.startsWith("ffi_") && it.endsWith(".so") }) {
+                ffiSyncedInProcess = true
+                return
+            }
+        }
         val apkPath = context.applicationInfo?.sourceDir
         if (!apkPath.isNullOrEmpty() && File(apkPath).isFile) {
             try {
@@ -223,6 +279,8 @@ object XposedRemoteStore {
                         }
                     }
                 }
+                ffiSyncedInProcess = true
+                metaPrefs.edit().putString("ffi_synced_ver", verStamp).apply()
                 return
             } catch (t: Throwable) {
                 Log.w(TAG, "APK FFI remote sync fallback: ${t.message}")
@@ -238,6 +296,8 @@ object XposedRemoteStore {
                     FileInputStream(ffiFile).use { input ->
                         writeRemoteFile(service, RemoteIpcNames.remoteFfiFileName(abi), input)
                     }
+                    ffiSyncedInProcess = true
+                    metaPrefs.edit().putString("ffi_synced_ver", verStamp).apply()
                 }
             }
         } catch (t: Throwable) {
@@ -252,9 +312,12 @@ object XposedRemoteStore {
                 val localFile = LibraryStorageUtil.resolveSafeLibFile(context, relPath)
                 if (!localFile.isFile) continue
                 val remoteName = RemoteIpcNames.remoteLibFileName(relPath)
+                val stamp = "${localFile.length()}:${localFile.lastModified()}"
+                if (syncedLibStamps[remoteName] == stamp) continue
                 FileInputStream(localFile).use { input ->
                     writeRemoteFile(service, remoteName, input)
                 }
+                syncedLibStamps[remoteName] = stamp
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed to sync remote library '$relPath': ${t.message}")
             }

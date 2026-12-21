@@ -68,8 +68,8 @@ class PrivilegedXhmpRelay(
         Thread(r, "XHermesDaemonXhmp").apply { isDaemon = true }
     }
 
-    // Bounded pool prevents Binder thread-pool starvation during concurrent headless repl.eval calls
-    private val headlessExecutor = Executors.newFixedThreadPool(4) { r ->
+    // Bounded pool prevents Binder thread-pool starvation during concurrent headless RPC & repl.eval calls
+    private val headlessExecutor = Executors.newFixedThreadPool(8) { r ->
         Thread(r, "XHermesHeadlessRpc").apply { isDaemon = true }
     }
 
@@ -80,6 +80,8 @@ class PrivilegedXhmpRelay(
     private var snapshot: JSONObject? = null
     @Volatile
     private var installedAppsCachedAtMs: Long = 0L
+    @Volatile
+    private var uiFrozenUntilMs: Long = 0L
     private var lastEndpointKey: String = ""
     private var authFailed: Boolean = false
     private var backoffMs: Long = INITIAL_BACKOFF_MS
@@ -103,6 +105,7 @@ class PrivilegedXhmpRelay(
 
     fun setRemoteCallback(cb: IShizukuRemoteCallback?) {
         remoteCallback = cb
+        uiFrozenUntilMs = 0L
         if (cb != null) {
             try {
                 cb.onConnectionStateChanged(connectionState, lastError)
@@ -146,6 +149,7 @@ class PrivilegedXhmpRelay(
 
     fun updateSnapshot(json: String?) {
         if (json.isNullOrBlank()) return
+        uiFrozenUntilMs = 0L
         val parsed = try { JSONObject(json) } catch (_: Throwable) { return }
         synchronized(snapshotLock) {
             snapshot = parsed
@@ -183,6 +187,7 @@ class PrivilegedXhmpRelay(
     }
 
     fun sendUiRpcResponse(reqId: String, resultJson: String?, errorCode: Int, errorMessage: String?) {
+        uiFrozenUntilMs = 0L
         val pending = pendingUiRpcs.remove(reqId) ?: return
         try { pending.timeoutTask.cancel(false) } catch (_: Throwable) {}
         if (errorCode != 0 || !errorMessage.isNullOrEmpty()) {
@@ -449,14 +454,19 @@ class PrivilegedXhmpRelay(
     private fun forwardToUi(webSocket: WebSocket, jsonRpcId: Any, method: String, params: JSONObject): Boolean {
         val cb = remoteCallback ?: return false
         if (isShutdown || scheduler.isShutdown) return false
+        if (System.currentTimeMillis() < uiFrozenUntilMs) return false
         val reqId = "rpc-${seq.getAndIncrement()}"
+        val isHeavyUpload = method == "libs.upload" || method == "bundles.install" || method == "backup.import"
+        val uiTimeoutMs = if (isHeavyUpload) 15_000L else 2_500L
         val timeoutTask = try {
             scheduler.schedule({
                 val expired = pendingUiRpcs.remove(reqId)
                 if (expired != null) {
-                    sendError(expired.ws, expired.jsonRpcId, -32002, "UI RPC timeout: $method")
+                    // Android background app freezer / throttled JS thread: bypass UI briefly and serve headlessly
+                    uiFrozenUntilMs = System.currentTimeMillis() + 15_000L
+                    handleHeadlessOrCached(expired.ws, expired.jsonRpcId, method, params)
                 }
-            }, 45, TimeUnit.SECONDS)
+            }, uiTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             return false
         }
@@ -594,12 +604,26 @@ class PrivilegedXhmpRelay(
                 }
             }
 
-            // When XHermes UI is attached, forward ALL state/list/write/REPL RPCs directly to UI so state is never stale
+            // repl.eval never touches React state; always run directly on headless native broker to avoid JS thread stalls
+            if (method == "repl.eval") {
+                handleHeadlessOrCached(webSocket, id, method, params)
+                return
+            }
+
+            // When XHermes UI is attached and responsive, forward state/list/write RPCs to UI so state is never stale
             if (remoteCallback != null && forwardToUi(webSocket, id, method, params)) {
                 return
             }
 
-            // UI is closed (headless): serve fast cached reads when fresh
+            handleHeadlessOrCached(webSocket, id, method, params)
+        } catch (t: Throwable) {
+            sendError(webSocket, id, -32603, t.message ?: "Daemon RPC error")
+        }
+    }
+
+    private fun handleHeadlessOrCached(webSocket: WebSocket, id: Any, method: String, params: JSONObject) {
+        try {
+            // UI is closed or frozen in background: serve fast cached reads when fresh
             val snap = synchronized(snapshotLock) { snapshot } ?: JSONObject()
             when (method) {
                 "scripts.list" -> if (snap.has("scripts")) {
@@ -638,7 +662,7 @@ class PrivilegedXhmpRelay(
                 }
             }
 
-            // UI is closed -> execute FULL XHMP v1 RPC headlessly via SettingsProvider.call() on bounded worker pool
+            // Execute FULL XHMP v1 RPC headlessly via SettingsProvider.call() on bounded worker pool
             headlessExecutor.execute {
                 try {
                     val (result, err) = onHeadlessRpc(method, params)

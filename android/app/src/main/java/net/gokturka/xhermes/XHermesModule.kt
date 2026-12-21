@@ -558,6 +558,7 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
         }
         runIo(promise, "REPL_ERROR") {
             val started = System.currentTimeMillis()
+            XposedRemoteStore.ensureReplReady(reactApplicationContext)
             val res = SettingsProvider.ReplBroker.enqueueAndWait(
                 pkg,
                 code,

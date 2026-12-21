@@ -49,6 +49,9 @@ object NativeFfiBridge {
     @Volatile
     private var replXposed: XposedInterface? = null
 
+    @Volatile
+    private var providerBlockedUntilMs: Long = 0L
+
     private data class FallbackEvent(val id: Long, val ts: Long, val topic: String, val payload: String)
     private val fallbackEventsLock = Any()
     private val fallbackEvents = ArrayDeque<FallbackEvent>(256)
@@ -388,7 +391,8 @@ object NativeFfiBridge {
                         val pkg = replPackageName
                         var cmdsArr = JSONArray()
                         var providerOk = false
-                        if (resolver != null && pkg.isNotBlank()) {
+                        val nowMs = System.currentTimeMillis()
+                        if (resolver != null && pkg.isNotBlank() && nowMs >= providerBlockedUntilMs) {
                             try {
                                 val pollUri = Uri.parse("content://net.gokturka.xhermes.provider/repl/poll?pkg=${Uri.encode(pkg)}")
                                 val cursor = resolver.query(pollUri, null, null, null, null)
@@ -408,8 +412,12 @@ object NativeFfiBridge {
                                             }
                                         }
                                     }
+                                } else {
+                                    providerBlockedUntilMs = nowMs + 30_000L
                                 }
-                            } catch (_: Throwable) {}
+                            } catch (_: Throwable) {
+                                providerBlockedUntilMs = nowMs + 30_000L
+                            }
                         }
                         if (!providerOk && pkg.isNotBlank()) {
                             cmdsArr = pollReplViaLoopback(pkg)
@@ -424,7 +432,8 @@ object NativeFfiBridge {
                         val req = JSONObject(body)
                         val resolver = replResolver
                         var providerOk = false
-                        if (resolver != null) {
+                        val nowMs = System.currentTimeMillis()
+                        if (resolver != null && nowMs >= providerBlockedUntilMs) {
                             try {
                                 val resUri = Uri.parse("content://net.gokturka.xhermes.provider/repl/result")
                                 val values = ContentValues().apply {
@@ -436,7 +445,10 @@ object NativeFfiBridge {
                                     }
                                 }
                                 providerOk = resolver.insert(resUri, values) != null
-                            } catch (_: Throwable) {}
+                                if (!providerOk) providerBlockedUntilMs = nowMs + 30_000L
+                            } catch (_: Throwable) {
+                                providerBlockedUntilMs = nowMs + 30_000L
+                            }
                         }
                         if (!providerOk) {
                             postReplResultViaLoopback(body)

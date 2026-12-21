@@ -4,6 +4,7 @@ import android.content.Context
 import net.gokturka.xhermes.ModuleStatus
 import net.gokturka.xhermes.SettingsProvider
 import net.gokturka.xhermes.util.ModuleStatusHelper
+import net.gokturka.xhermes.util.XposedRemoteStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -109,6 +110,7 @@ object HeadlessRpcHandler {
                 if (pkg.isEmpty()) throw IllegalArgumentException("Missing packageName for repl.eval")
                 if (code.trim().isEmpty()) throw IllegalArgumentException("Missing code for repl.eval")
                 val startMs = System.currentTimeMillis()
+                XposedRemoteStore.ensureReplReady(context)
                 val res = SettingsProvider.ReplBroker.enqueueAndWait(pkg, code, timeoutMs)
                 JSONObject().apply {
                     put("ok", res.ok)
