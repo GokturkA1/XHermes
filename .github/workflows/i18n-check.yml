@@ -19,6 +19,9 @@ on:
       - '.github/workflows/i18n-check.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check-i18n:
     name: Validate Locale JSON & Android strings.xml
