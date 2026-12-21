@@ -43,6 +43,7 @@ object XposedRemoteStore {
         appContext = context.applicationContext ?: context
         if (initialized) return
         initialized = true
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
         try {
             XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
                 override fun onServiceBind(service: XposedService) {
