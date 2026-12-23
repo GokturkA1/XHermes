@@ -294,3 +294,73 @@ jobs:
               --title "Release ${TAG}" \
               --generate-notes
           fi
+
+      - name: Sync Xposed-Modules-Repo & publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+          MAIN_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_TAG: ${{ github.ref_name }}
+          MAIN_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "XPOSED_REPO_TOKEN is not configured; skipping Xposed-Modules-Repo sync."
+            exit 0
+          fi
+
+          VERSION_NAME="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("dist-apks/build-info.json", "utf8")).versionName || "")')"
+          VERSION_CODE="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("dist-apks/build-info.json", "utf8")).versionCode || "")')"
+          if [ -z "${VERSION_NAME}" ] || [ -z "${VERSION_CODE}" ]; then
+            echo "ERROR: Missing versionName or versionCode in dist-apks/build-info.json" >&2
+            exit 1
+          fi
+
+          RELEASE_APK="$(find dist-apks -maxdepth 1 -type f -name '*-release.apk' | head -n 1)"
+          if [ -z "${RELEASE_APK}" ] || [ ! -f "${RELEASE_APK}" ]; then
+            echo "ERROR: Release APK not found under dist-apks/" >&2
+            exit 1
+          fi
+
+          XPOSED_REPO="Xposed-Modules-Repo/net.gokturka.xhermes"
+          XPOSED_TAG="${VERSION_CODE}-${VERSION_NAME}"
+
+          TMP_XPOSED="$(mktemp -d)"
+          trap 'rm -rf "${TMP_XPOSED}"' EXIT
+
+          gh auth setup-git
+          gh repo clone "${XPOSED_REPO}" "${TMP_XPOSED}/repo"
+          cp distribution/xposed-repo/SUMMARY "${TMP_XPOSED}/repo/SUMMARY"
+          cp distribution/xposed-repo/README.md "${TMP_XPOSED}/repo/README.md"
+
+          if [ -n "$(git -C "${TMP_XPOSED}/repo" status --porcelain)" ]; then
+            git -C "${TMP_XPOSED}/repo" config user.name "github-actions[bot]"
+            git -C "${TMP_XPOSED}/repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "${TMP_XPOSED}/repo" add SUMMARY README.md
+            git -C "${TMP_XPOSED}/repo" commit -m "chore: sync SUMMARY and README for ${VERSION_NAME}"
+            git -C "${TMP_XPOSED}/repo" push origin HEAD:main
+          else
+            echo "SUMMARY and README.md are already up to date in ${XPOSED_REPO}."
+          fi
+
+          if gh release view "${XPOSED_TAG}" --repo "${XPOSED_REPO}" > /dev/null 2>&1; then
+            echo "Release ${XPOSED_TAG} already exists in ${XPOSED_REPO}; updating APK asset with --clobber."
+            gh release upload "${XPOSED_TAG}" "${RELEASE_APK}" --repo "${XPOSED_REPO}" --clobber
+          else
+            NOTES_FILE="${TMP_XPOSED}/release-notes.md"
+            GH_TOKEN="${MAIN_GH_TOKEN}" gh release view "${MAIN_TAG}" --repo "${MAIN_REPO}" \
+              --json body --jq '.body // ""' > "${NOTES_FILE}" 2>/dev/null || true
+
+            if [ -s "${NOTES_FILE}" ]; then
+              gh release create "${XPOSED_TAG}" "${RELEASE_APK}" \
+                --repo "${XPOSED_REPO}" \
+                --target main \
+                --title "${VERSION_NAME}" \
+                --notes-file "${NOTES_FILE}"
+            else
+              gh release create "${XPOSED_TAG}" "${RELEASE_APK}" \
+                --repo "${XPOSED_REPO}" \
+                --target main \
+                --title "${VERSION_NAME}" \
+                --generate-notes
+            fi
+          fi
