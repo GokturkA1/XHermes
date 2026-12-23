@@ -61,16 +61,22 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Path B: Plain `extern "C"` Functions & Built-in FFI Bridge (`libxhermes_ffi.so`)
 
-To call plain C/C++/Rust functions directly from Hermes JS without writing JNI boilerplate, use XHermes's built-in **Rust + `libffi` (`xhermes_ffi_core`)** bridge (**`libxhermes_ffi.so`**). The FFI call engine (`libffi` `ffi_call` with mixed types & up to 32 arguments), `dlopen` handle cache, panic guard (`catch_unwind`), `serde_json` marshalling, and event ring buffer are implemented in memory-safe **Rust**, paired with a thin C++20 JSI adapter (`jsi_shim.cpp`) and linker `--version-script` symbol isolation.
+To call plain C/C++/Rust functions directly from Hermes JS without writing JNI boilerplate, use XHermes's built-in **Rust + `libffi` (`xhermes_ffi_core`)** bridge (**`libxhermes_ffi.so`**). The FFI call engine (`libffi` `ffi_call` with mixed types & up to 32 arguments), `dlopen` handle cache, panic guard (`catch_unwind`), `serde_json` marshalling, and event ring buffer are implemented in memory-safe **Rust**, paired with a vendored multi-ABI C++20 JSI adapter layer (`android/xhermes-ffi/third_party/jsi/` with Meta MIT `LICENSE`, zero `node_modules` dependency) and linker `--version-script` symbol isolation.
 
 #### Transport Layer (`ffiMode`)
-1. **Synchronous JSI `HostFunction` (`ffiMode === "jsi"`, Primary)**:
+1. **Synchronous Multi-ABI JSI `HostFunction` (`ffiMode === "jsi"`, Primary)**:
    - XHermes captures the target React Native process's `facebook::jsi::Runtime*` and probes the loaded `libjsi.so` / `libreactnative.so` ELF `PT_DYNAMIC` → `DT_STRTAB` directly via `dl_iterate_phdr` (bypassing Android linker namespace / `RTLD_LOCAL` isolation).
-   - When the ABI matches (`RN 0.84+`, `ICast` + `setRuntimeDataImpl`), it installs C++ `HostFunction`s directly onto Hermes `globalThis` (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
-   - **No HTTP server, port, or `fetch` is used** — calls execute synchronously in memory with microsecond latency (`bindSync`, `callSymbolSync`, `hasSymbolSync`).
-   - Universal async methods (`bind`, `callSymbol`, `hasSymbol`) also route directly through JSI when active.
-2. **Loopback Bridge (`ffiMode === "loopback"`, Automatic Fallback)**:
-   - On older RN JSI ABIs (`0.71–0.83`, pre-ICast), XHermes automatically falls back to the local `127.0.0.1:<random_port>` loopback bridge (`Promise`-based async API) without crashing.
+   - `libxhermes_ffi.so` embeds **5 namespace-isolated vendored JSI ABI adapters** selected dynamically at runtime:
+     - `pre79` (RN `0.75–0.77`, validated via positive anchor symbol)
+     - `79_80` (RN `0.79–0.80`)
+     - `81` (RN `0.81`)
+     - `82_85` (RN `0.82–0.85`)
+     - `86_89` (RN `0.86–0.89`)
+   - When an adapter matches, XHermes installs C++ `HostFunction`s directly onto Hermes `globalThis` (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiCtl`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
+   - **No HTTP server, port, or `fetch` is used** — calls execute synchronously in memory with microsecond latency (`bindSync`, `callSymbolSync`, `hasSymbolSync`, `*Sync` helpers).
+   - Universal async methods (`bind`, `callSymbol`, `hasSymbol`, introspection & memory helpers) also route directly through JSI when active.
+2. **Loopback HTTP Bridge (`ffiMode === "loopback"`, Automatic Fallback)**:
+   - On unmatched or older RN JSI ABIs (`<=0.74`, `0.78`, etc.) or unknown future RN releases with breaking vtable changes, XHermes safely skips JSI installation and automatically falls back to the local `127.0.0.1:<random_port>` loopback HTTP bridge (`Promise`-based async API) without crashing.
 
 #### Example C/C++ Library (`libdemo.so`)
 ```cpp

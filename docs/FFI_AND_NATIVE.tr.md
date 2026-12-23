@@ -62,16 +62,22 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
 
 ### Yöntem B: Saf `extern "C"` Fonksiyonları & Yerleşik FFI Köprüsü (`libxhermes_ffi.so`)
 
-`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust + `libffi` çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. FFI çağrı motoru (`libffi` `ffi_call`, karışık tip + 32 argüman desteği), `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; yalnızca Hermes JSI vtable erişimi için ince bir C++20 adaptörü (`jsi_shim.cpp`) içerir ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
+`JNI_OnLoad` veya JNI boilerplate yazmadan düz C/C++/Rust fonksiyonlarını doğrudan Hermes JavaScript içinden çağırmak için XHermes'in **Rust + `libffi` çekirdekli (`xhermes_ffi_core`)** yerleşik **`libxhermes_ffi.so`** köprüsünü kullanabilirsiniz. FFI çağrı motoru (`libffi` `ffi_call`, karışık tip + 32 argüman desteği), `dlopen` handle önbelleği, panic koruması (`catch_unwind`), `serde_json` marshalling ve olay kuyruğu tamamen bellek güvenli **Rust** ile yazılmıştır; Hermes JSI vtable erişimi için `node_modules` bağımlılığı olmayan vendored çoklu-ABI C++20 adaptör katmanını (`android/xhermes-ffi/third_party/jsi/` + Meta MIT `LICENSE`) kullanır ve `--version-script` ile yalnızca public JNI/`xhermes_emit_event` sembollerini dışa aktarır.
 
 #### Çalışma Katmanı (`ffiMode`)
-1. **Senkron JSI `HostFunction` (`ffiMode === "jsi"`, Birincil)**:
-   - XHermes, hedef React Native uygulamasının `facebook::jsi::Runtime*` işaretçisini yakalar ve ABI uyumluluğunu `dlsym` ile doğrular.
-   - Uyumluysa doğrudan Hermes `globalThis` üzerine C++ `HostFunction`'lar kurar (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
-   - **HTTP sunucusu, port veya `fetch` kullanılmaz** — çağrılar doğrudan bellek içi C++ üzerinden mikrosaniye gecikmeyle **senkron** çalışır (`bindSync`, `callSymbolSync`, `hasSymbolSync`).
-   - Geriye dönük uyumlu async metotlar (`bind`, `callSymbol`, `hasSymbol`) da JSI aktifken HTTP açmadan doğrudan JSI üzerinden çalışır.
-2. **Loopback Köprüsü (`ffiMode === "loopback"`, Otomatik Fallback)**:
-   - Hedef uygulama eski/farklı bir JSI ABI'si kullanıyorsa XHermes çökmeden otomatik olarak yerel `127.0.0.1:<rastgele_port>` loopback köprüsüne geçer (`Promise` tabanlı async API).
+1. **Senkron Çoklu-ABI JSI `HostFunction` (`ffiMode === "jsi"`, Birincil)**:
+   - XHermes, hedef React Native uygulamasının `facebook::jsi::Runtime*` işaretçisini yakalar ve yüklü `libjsi.so` / `libreactnative.so` ELF `PT_DYNAMIC` → `DT_STRTAB` tablosunu `dl_iterate_phdr` ile doğrudan yoklayarak (Android linker namespace / `RTLD_LOCAL` izolasyonunu aşarak) ABI'yi tespit eder.
+   - `libxhermes_ffi.so`, çalışma zamanında dinamik olarak seçilen **5 namespace-izole vendored JSI ABI adaptörü** içerir:
+     - `pre79` (RN `0.75–0.77`, pozitif anchor sembolüyle doğrulanır)
+     - `79_80` (RN `0.79–0.80`)
+     - `81` (RN `0.81`)
+     - `82_85` (RN `0.82–0.85`)
+     - `86_89` (RN `0.86–0.89`)
+   - Uyumlu adaptör eşleştiğinde doğrudan Hermes `globalThis` üzerine C++ `HostFunction`'lar kurulur (`__xhermesJsiCall`, `__xhermesJsiHas`, `__xhermesJsiCtl`, `__xhermesJsiEvents`, `__xhermesJsiEmit`).
+   - **HTTP sunucusu, port veya `fetch` kullanılmaz** — çağrılar doğrudan bellek içi C++ üzerinden mikrosaniye gecikmeyle **senkron** çalışır (`bindSync`, `callSymbolSync`, `hasSymbolSync`, `*Sync` yardımcıları).
+   - Evrensel async metotlar (`bind`, `callSymbol`, `hasSymbol`, inceleme & bellek yardımcıları) da JSI aktifken HTTP açmadan doğrudan JSI üzerinden çalışır.
+2. **Loopback HTTP Köprüsü (`ffiMode === "loopback"`, Otomatik Fallback)**:
+   - Eşleşmeyen/eski (`<=0.74`, `0.78` vb.) veya vtable kırılması içeren bilinmeyen gelecek RN sürümlerinde XHermes çökmeden JSI kurulumunu atlar ve otomatik olarak yerel `127.0.0.1:<rastgele_port>` loopback HTTP köprüsüne (`Promise` tabanlı async API) düşer.
 
 #### Örnek C/C++ Kütüphanesi (`libdemo.so`)
 ```cpp

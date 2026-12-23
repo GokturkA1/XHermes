@@ -37,9 +37,9 @@ Bu doküman, XHermes ekosistemi (`XHermes`, `XHermes-Remote-Server`, `XHermes-VS
   - ~~Donanım geri tuşu (`onBackPressed`) navigasyonunun WebView geçmişi (`canGoBack()`) ile tam entegrasyonu.~~ *(Tamamlandı)*
 
 ### 6. 📦 Gelişmiş Betik Yönetimi & Yedekleme
-- **Yerel Betik Paketleme & Hermes Bytecode Derleyici (`hermesc`)**:
-  - Düz `.js` betiklerini enjekte edilmeden önce otomatik olarak `pre.android.bundle` ve `post.android.bundle` halinde paketleme.
-  - `hermesc` entegrasyonu ile betikleri doğrudan Hermes Bytecode (`.hbc`) formatına derleyerek çalışma zamanında yüksek performans sağlama.
+- **Yerel JS Paketleme/Küçültme & Hedef Sürümle Eşleşen Opsiyonel Hermes Bytecode (`.hbc`)**:
+  - Varsayılan olarak düz `.js` veya çok dosyalı betikleri enjekte edilmeden önce motor sürümünden bağımsız `pre.android.bundle` / `post.android.bundle` çıktısına paketleme ve minify etme.
+  - *`hermesc` / `.hbc` notu*: `.hbc` bytecode format sürümü hedef uygulamanın gömülü Hermes motor sürümüne kökten bağımlıdır; bu nedenle tek bir sabit `hermesc` ikilisi farklı uygulamalarda güvenle kullanılamaz. `.hbc` derlemesi yalnızca hedef uygulamanın Hermes sürümüyle eşleşen opsiyonel bir derleme akışı olarak sunulacaktır.
 - **Canlı Metro / Expo Dev-Server Entegrasyonu**:
   - Geliştirme esnasında yerel geliştirme sunucusundan (`http://127.0.0.1:8081` / Expo dev-server) canlı JS paketi çekebilme ve HMR / Live Reload desteği.
 - ~~**Ayar, Betik & Modül Yedekleme / Dışa Aktarma (Backup & Restore)**: Tüm hedef uygulama yapılandırmalarını, özel betikleri ve kütüphane metadatalarını tek bir JSON dosyasına yedekleyip tek dokunuşla geri yükleme.~~ *(Tamamlandı — v1.4.0)*

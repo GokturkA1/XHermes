@@ -36,9 +36,9 @@ This document tracks completed milestones, upcoming features, and experimental r
 - ~~Hardware back button (`onBackPressed`) integrated with WebView navigation history (`canGoBack()`).~~
 
 ### 6. 📦 Advanced Script Management & Bundling
-- **Local Script Bundling & Hermes Bytecode Compiler (`hermesc`)**:
-  - Automatically bundle plain `.js` scripts into `pre.android.bundle` / `post.android.bundle` before injection.
-  - Integrate `hermesc` to precompile scripts into Hermes Bytecode (`.hbc`) for faster runtime startup.
+- **Local JS Bundling/Minification & Optional Target-Matched Hermes Bytecode (`.hbc`)**:
+  - Default to bundling/minifying plain `.js` / multi-file scripts into `pre.android.bundle` / `post.android.bundle` before injection (engine-version agnostic).
+  - *Note on `hermesc` / `.hbc`*: Hermes bytecode (`.hbc`) format versions are tightly coupled to the target app's embedded Hermes engine version, so a single fixed `hermesc` binary cannot safely target arbitrary apps. Support `.hbc` precompilation only as an optional target-version-matched compiler workflow (probing or selecting the target app's Hermes bytecode version).
 - **Live Metro / Expo Dev-Server Integration**:
   - Pull live JS bundles from a local dev server (`http://127.0.0.1:8081` / Expo dev-server) with HMR / Live Reload support.
 - ~~**Settings, Scripts & Modules Backup / Restore**: Export and restore all target app configurations, scripts, and metadata as a single JSON file.~~ *(Completed — v1.4.0)*
