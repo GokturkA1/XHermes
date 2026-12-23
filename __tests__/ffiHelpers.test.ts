@@ -8,25 +8,37 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const PRELUDE_KT_PATH = path.resolve(
+const MODULE_DIR = path.resolve(
   __dirname,
-  '../android/app/src/main/java/net/gokturka/xhermes/module/HermesPreludeBuilder.kt',
+  '../android/app/src/main/java/net/gokturka/xhermes/module',
 );
+const PRELUDE_KT_PATH = path.join(MODULE_DIR, 'HermesPreludeBuilder.kt');
+const TRANSPORT_JS_KT_PATH = path.join(MODULE_DIR, 'HermesPreludeTransportJs.kt');
+const FFI_JS_KT_PATH = path.join(MODULE_DIR, 'HermesPreludeFfiJs.kt');
 
-function extractPreludeTemplate(): string {
-  const kt = fs.readFileSync(PRELUDE_KT_PATH, 'utf8');
-  const startMarker = 'val preludeJs = """';
-  const startIdx = kt.indexOf(startMarker);
+function extractKotlinRawBlock(filePath: string, marker: string): string {
+  const kt = fs.readFileSync(filePath, 'utf8');
+  const startIdx = kt.indexOf(marker);
   if (startIdx === -1) {
-    throw new Error('Could not locate preludeJs template in HermesPreludeBuilder.kt');
+    throw new Error(`Could not locate "${marker}" in ${path.basename(filePath)}`);
   }
-  const bodyStart = startIdx + startMarker.length;
-  const endMarker = '""".trimIndent()';
-  const endIdx = kt.indexOf(endMarker, bodyStart);
+  const bodyStart = startIdx + marker.length;
+  const endIdx = kt.indexOf('"""', bodyStart);
   if (endIdx === -1) {
-    throw new Error('Could not locate end of preludeJs template');
+    throw new Error(`Could not locate closing triple-quote for "${marker}" in ${path.basename(filePath)}`);
   }
   return kt.slice(bodyStart, endIdx);
+}
+
+function extractPreludeTemplate(): string {
+  const mainTemplate = extractKotlinRawBlock(PRELUDE_KT_PATH, 'val preludeJs = """');
+  const coreTransport = extractKotlinRawBlock(TRANSPORT_JS_KT_PATH, 'const val CORE_TRANSPORT_JS: String = """');
+  const eventsAndRepl = extractKotlinRawBlock(TRANSPORT_JS_KT_PATH, 'const val EVENTS_AND_REPL_JS: String = """');
+  const ffiCore = extractKotlinRawBlock(FFI_JS_KT_PATH, 'const val FFI_CORE_JS: String = """');
+  return mainTemplate
+    .replace('${HermesPreludeTransportJs.CORE_TRANSPORT_JS}', coreTransport)
+    .replace('${HermesPreludeFfiJs.FFI_CORE_JS}', ffiCore)
+    .replace('${HermesPreludeTransportJs.EVENTS_AND_REPL_JS}', eventsAndRepl);
 }
 
 interface HarnessOptions {

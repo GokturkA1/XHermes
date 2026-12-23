@@ -173,3 +173,14 @@ export interface LibrarySymbolsData {
   other: string[];
   total: number;
 }
+
+export interface PersistStateOverrides {
+  configs?: PackageConfig[];
+  scripts?: SavedScript[];
+  remote?: RemoteSettings;
+  fromRemote?: boolean;
+  libraries?: DynamicLibrary[];
+  bundles?: InstalledBundle[];
+}
+
+export type PersistStateFn = (overrides?: PersistStateOverrides) => Promise<void>;

@@ -4,11 +4,9 @@ import {
   Animated,
   AppState,
   Linking,
-  NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
-  Share,
   StatusBar,
   Text,
   View,
@@ -20,8 +18,12 @@ import { ConfirmDialog, ConfirmDialogState, DialogTone } from './src/components/
 import { NavTabKey } from './src/components/NavIcons';
 import { SymbolsModal } from './src/components/SymbolsModal';
 import { createDefaultRemoteSettings, DEFAULT_SCRIPTS } from './src/constants/defaults';
+import { useBackupManager } from './src/hooks/useBackupManager';
+import { DaemonMode, useDaemonBridge } from './src/hooks/useDaemonBridge';
+import { useFridaManager } from './src/hooks/useFridaManager';
+import { useLibrariesAndBundles } from './src/hooks/useLibrariesAndBundles';
 import { useLiveLogs } from './src/hooks/useLiveLogs';
-import { fetchWithTimeout, useUpdateChecker } from './src/hooks/useUpdateChecker';
+import { useUpdateChecker } from './src/hooks/useUpdateChecker';
 import { useXhmpRemote } from './src/hooks/useXhmpRemote';
 import { I18nProvider, LanguageMode, resolveLocale, translate } from './src/i18n';
 import { XhmpDeviceClient } from './src/remote/xhmpClient';
@@ -44,18 +46,14 @@ import { buildNativeConfigsPayload, reconstructLegacyConfigs } from './src/utils
 import {
   AppVersionInfo,
   DynamicLibrary,
-  FridaReleaseInfo,
   InstalledApp,
   InstalledBundle,
-  LibraryAbi,
-  LibraryLoadStage,
-  LibrarySymbolsData,
   ModuleStatusDetail,
   PackageConfig,
+  PersistStateOverrides,
   RemoteConnectionState,
   RemoteSettings,
   SavedScript,
-  ShizukuStatus,
 } from './src/types/xhermes';
 import pkgJson from './package.json';
 
@@ -66,22 +64,11 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
-  const [daemonRunning, setDaemonRunning] = useState<boolean>(false);
-  const [daemonInitialized, setDaemonInitialized] = useState<boolean>(false);
-  const [daemonMode, setDaemonMode] = useState<'auto' | 'privileged' | 'foreground'>('auto');
-  const [daemonBackend, setDaemonBackend] = useState<'privileged' | 'foreground' | 'stopped'>('stopped');
-  const daemonBackendRef = useRef<'privileged' | 'foreground' | 'stopped'>('stopped');
-  const setDaemonBackendSync = useCallback((next: 'privileged' | 'foreground' | 'stopped') => {
-    daemonBackendRef.current = next;
-    setDaemonBackend(next);
-  }, []);
+
   const daemonPrefRef = useRef<boolean>(true);
-  const daemonModeRef = useRef<'auto' | 'privileged' | 'foreground'>('auto');
-  const [selectedBundleDetailId, setSelectedBundleDetailId] = useState<string | null>(null);
-  const returnBundleDetailIdRef = useRef<string | null>(null);
+  const daemonModeRef = useRef<DaemonMode>('auto');
   const pendingPairingUrlRef = useRef<string | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const symbolsReqIdRef = useRef<number>(0);
   const toastAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const themeModeRef = useRef<ThemeMode>('dark');
   const navLayoutRef = useRef<NavLayoutMode>('floating');
@@ -131,43 +118,26 @@ export default function App() {
   // Remote XHMP v1 connection state
   const [remoteSettings, setRemoteSettings] = useState<RemoteSettings>(createDefaultRemoteSettings);
   const [remoteState, setRemoteState] = useState<RemoteConnectionState>('disconnected');
+  const [remoteError, setRemoteError] = useState<string | null>(null);
 
   // Styled MD3 Confirm Dialog state
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
-  const showNotice = useCallback((title: string, message: string, tone: DialogTone = 'warning', highlightTag?: string) => {
-    setConfirmDialog({
-      visible: true,
-      title,
-      message,
-      tone,
-      highlightTag,
-      singleAction: true,
-      confirmLabel: t('common.ok'),
-    });
-  }, [t]);
+  const showNotice = useCallback(
+    (title: string, message: string, tone: DialogTone = 'warning', highlightTag?: string) => {
+      setConfirmDialog({
+        visible: true,
+        title,
+        message,
+        tone,
+        highlightTag,
+        singleAction: true,
+        confirmLabel: t('common.ok'),
+      });
+    },
+    [t],
+  );
 
-  // Official Frida Gadget GitHub Releases state
-  const [fridaReleases, setFridaReleases] = useState<FridaReleaseInfo[]>([]);
-  const [fridaReleasesLoading, setFridaReleasesLoading] = useState(false);
-  const [fridaDownloadingVersion, setFridaDownloadingVersion] = useState<string | null>(null);
-
-  // Shizuku / Sui state
-  const [shizukuStatus, setShizukuStatus] = useState<ShizukuStatus>({
-    available: false,
-    granted: false,
-    shouldShowRationale: false,
-    version: -1,
-    uid: -1,
-    isSui: false,
-    serviceBound: false,
-    mode: 'unavailable',
-  });
-  const shizukuStatusRef = useRef(shizukuStatus);
-  shizukuStatusRef.current = shizukuStatus;
-  const shizukuReady = shizukuStatus.available && shizukuStatus.granted;
-  const [remoteError, setRemoteError] = useState<string | null>(null);
-
-  // Module status detail, APK version, ABI, and Dynamic Libraries (.so)
+  // Module status detail, APK version, ABI, Dynamic Libraries (.so), and Bundles
   const [moduleStatus, setModuleStatus] = useState<ModuleStatusDetail>({
     active: false,
     method: 'inactive',
@@ -180,19 +150,8 @@ export default function App() {
   const [deviceAbi, setDeviceAbi] = useState<string>('arm64-v8a');
   const [dynamicLibraries, setDynamicLibraries] = useState<DynamicLibrary[]>([]);
   const [bundles, setBundles] = useState<InstalledBundle[]>([]);
-  const [newLibName, setNewLibName] = useState('');
-  const [newLibStage, setNewLibStage] = useState<LibraryLoadStage>('before_bundle');
-  const [newLibAbi, setNewLibAbi] = useState<LibraryAbi>('any');
-  const [newLibExportHint, setNewLibExportHint] = useState('');
 
-  // Symbol viewer modal state
-  const [symbolsModalLib, setSymbolsModalLib] = useState<DynamicLibrary | null>(null);
-  const [symbolsLoading, setSymbolsLoading] = useState(false);
-  const [symbolsData, setSymbolsData] = useState<{ functions: string[]; objects: string[]; other: string[]; total: number } | null>(null);
-  const [symbolsError, setSymbolsError] = useState<string | null>(null);
-  const [symbolsSearch, setSymbolsSearch] = useState('');
-
-  // Refs for fresh state inside WebSocket RPC callbacks
+  // Refs for fresh state inside WebSocket RPC & async callbacks
   const configsRef = useRef<PackageConfig[]>(configs);
   const scriptsRef = useRef<SavedScript[]>(scripts);
   const remoteSettingsRef = useRef<RemoteSettings>(remoteSettings);
@@ -226,7 +185,120 @@ export default function App() {
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const [toastMessage, setToastMessage] = useState('');
 
-  // Extracted focused hooks (Live Logs & GitHub Update Checker)
+  const showToast = useCallback(
+    (message: string) => {
+      if (toastAnimRef.current) {
+        toastAnimRef.current.stop();
+        toastAnimRef.current = null;
+      }
+      setToastMessage(message);
+      const anim = Animated.sequence([
+        Animated.timing(toastOpacity, { toValue: 1, duration: 150, useNativeDriver: true }),
+        Animated.delay(1800),
+        Animated.timing(toastOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
+      ]);
+      toastAnimRef.current = anim;
+      anim.start(({ finished }) => {
+        if (finished) {
+          setToastMessage('');
+        }
+      });
+    },
+    [toastOpacity],
+  );
+
+  // Core runtime status fetchers
+  const fetchHookedPackages = useCallback(async () => {
+    try {
+      if (XHermesModule?.getHookedPackages) {
+        const json = await XHermesModule.getHookedPackages();
+        const parsed: string[] = JSON.parse(json);
+        setHookedPackages(parsed);
+      }
+    } catch (e) {
+      console.warn('Failed to fetch hooked packages:', e);
+    }
+  }, []);
+
+  const checkModuleActive = useCallback(async () => {
+    try {
+      if (XHermesModule?.getModuleStatusDetail) {
+        const json = await XHermesModule.getModuleStatusDetail();
+        const detail: ModuleStatusDetail = JSON.parse(json);
+        setModuleStatus(detail);
+        setIsActive(Boolean(detail.active));
+      } else if (XHermesModule) {
+        const active = await XHermesModule.isModuleActive();
+        setIsActive(active);
+      }
+    } catch {
+      setIsActive(false);
+    }
+  }, []);
+
+  // Serialized FIFO persistence to native SharedPreferences / ContentProvider
+  const saveStateToNative = useCallback(
+    (
+      currentConfigs: PackageConfig[],
+      currentScripts: SavedScript[],
+      currentRemote: RemoteSettings = remoteSettingsRef.current,
+      fromRemote = false,
+      currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
+      currentBundles: InstalledBundle[] = bundlesRef.current,
+    ): Promise<void> => {
+      const run = async () => {
+        try {
+          if (XHermesModule) {
+            const payload = buildNativeConfigsPayload({
+              configs: currentConfigs,
+              scripts: currentScripts,
+              remote: currentRemote,
+              libraries: currentLibraries,
+              bundles: currentBundles,
+              uiPrefs: {
+                themeMode: themeModeRef.current,
+                navLayout: navLayoutRef.current,
+                language: languageModeRef.current,
+                daemonEnabled: daemonPrefRef.current,
+                daemonMode: daemonModeRef.current,
+              },
+            });
+            await XHermesModule.saveConfigs(JSON.stringify(payload));
+            await checkModuleActive();
+            await fetchHookedPackages();
+            if (!fromRemote) {
+              xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
+              xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
+              xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
+              xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
+              showToast(t('toast.saved'));
+            }
+          }
+        } catch {
+          showNotice(t('common.error'), t('notice.saveSettingsFailed'), 'danger');
+        }
+      };
+      const chained = saveQueueRef.current.then(run, run);
+      saveQueueRef.current = chained;
+      return chained;
+    },
+    [checkModuleActive, fetchHookedPackages, showNotice, showToast, t],
+  );
+
+  const persistCurrentState = useCallback(
+    (overrides: PersistStateOverrides = {}): Promise<void> =>
+      saveStateToNative(
+        overrides.configs ?? configsRef.current,
+        overrides.scripts ?? scriptsRef.current,
+        overrides.remote ?? remoteSettingsRef.current,
+        overrides.fromRemote ?? false,
+        overrides.libraries ?? dynamicLibrariesRef.current,
+        overrides.bundles ?? bundlesRef.current,
+      ),
+    [saveStateToNative],
+  );
+
+  // Extracted focused hooks
   const {
     liveLogs,
     logStreaming,
@@ -241,7 +313,7 @@ export default function App() {
     handleClearLogs,
     handleExportLogs,
   } = useLiveLogs({
-    showToast: msg => showToast(msg),
+    showToast,
     showNotice,
     t,
     onStreamingChange: streaming => {
@@ -254,47 +326,61 @@ export default function App() {
     updateBannerDismissed,
     setUpdateBannerDismissed,
     handleCheckForUpdates,
-  } = useUpdateChecker({ appVersionRef, showToast: msg => showToast(msg), t });
+  } = useUpdateChecker({ appVersionRef, showToast, t });
 
-  // Status pulse animation
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    loadSettings();
-    checkModuleActive();
-    fetchAppVersion();
-    fetchDeviceAbi();
-    fetchInstalledApps();
-    fetchHookedPackages();
-
-    // 1. AppState listener: only refresh lightweight runtime status on foreground resume
-    //    (Never re-run loadSettings() on resume — prevents picker/QR data-loss race & Android 13+ permission loops)
-    const subscription = AppState.addEventListener('change', (nextAppState) => {
-      if (nextAppState === 'active') {
-        checkModuleActive();
-        fetchHookedPackages();
-      }
-    });
-
-    // 2. Periodic refresh every 5 seconds ONLY while UI is active in the foreground
-    const interval = setInterval(() => {
-      if (AppState.currentState === 'active') {
-        checkModuleActive();
-        fetchHookedPackages();
-        void syncLogStreamState();
-      }
-    }, 5000);
-
-    return () => {
-      subscription.remove();
-      clearInterval(interval);
-      if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
-      if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
-      if (configSaveTimerRef.current) clearTimeout(configSaveTimerRef.current);
-      if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
-      xhmpClientRef.current?.disconnect(true);
-    };
-  }, []);
+  const {
+    daemonRunning,
+    daemonInitialized,
+    setDaemonInitialized,
+    daemonMode,
+    setDaemonMode,
+    daemonBackend,
+    daemonBackendRef,
+    shizukuStatus,
+    shizukuStatusRef,
+    shizukuReady,
+    refreshShizukuStatus,
+    handleRequestShizukuPermission,
+    refreshDaemonStatus,
+    handleToggleDaemon,
+    handleChangeDaemonMode,
+    buildDaemonSnapshot,
+  } = useDaemonBridge({
+    configs,
+    scripts,
+    remoteSettings,
+    dynamicLibraries,
+    bundles,
+    hookedPackages,
+    installedApps,
+    appVersion,
+    deviceAbi,
+    isActive,
+    configsRef,
+    scriptsRef,
+    remoteSettingsRef,
+    dynamicLibrariesRef,
+    bundlesRef,
+    hookedPackagesRef,
+    installedAppsRef,
+    appVersionRef,
+    deviceAbiRef,
+    isActiveRef,
+    xhmpClientRef,
+    daemonPrefRef,
+    daemonModeRef,
+    setRemoteState,
+    setRemoteError,
+    appendLiveLog,
+    hydrateRecentLogs,
+    syncLogStreamState,
+    checkModuleActive,
+    fetchHookedPackages,
+    persistCurrentState,
+    showToast,
+    showNotice,
+    t,
+  });
 
   // Initialize XHMP v1 Remote Device Client
   useXhmpRemote({
@@ -319,618 +405,100 @@ export default function App() {
     setLogStreaming,
     setRemoteState,
     setRemoteError,
-    saveStateToNative: (...args) => saveStateToNative(...args),
-    showToast: msg => showToast(msg),
+    saveStateToNative,
+    showToast,
     t,
   });
 
-  // Subscribe to native XHermesLogEntry & XHermesShizukuStateChanged events
-  const refreshShizukuStatus = useCallback(async () => {
-    try {
-      if (XHermesModule?.getShizukuStatus) {
-        const raw = await XHermesModule.getShizukuStatus();
-        const parsed = JSON.parse(raw);
-        setShizukuStatus(parsed);
-      }
-    } catch {}
-  }, []);
+  const {
+    selectedBundleDetailId,
+    setSelectedBundleDetailId,
+    returnBundleDetailIdRef,
+    newLibName,
+    setNewLibName,
+    newLibStage,
+    setNewLibStage,
+    newLibAbi,
+    setNewLibAbi,
+    newLibExportHint,
+    setNewLibExportHint,
+    symbolsModalLib,
+    symbolsLoading,
+    symbolsData,
+    symbolsError,
+    symbolsSearch,
+    setSymbolsSearch,
+    handlePickAndInstallBundle,
+    handleToggleBundle,
+    handleUpdateBundleOptions,
+    handleDeleteBundle,
+    handlePickLibraryFile,
+    handleInspectLibrarySymbols,
+    handleCloseSymbolsModal,
+    handleDeleteLibrary,
+  } = useLibrariesAndBundles({
+    configsRef,
+    dynamicLibrariesRef,
+    bundlesRef,
+    setConfigs,
+    setDynamicLibraries,
+    setBundles,
+    setConfirmDialog,
+    bundleOptSaveTimerRef,
+    persistCurrentState,
+    showToast,
+    showNotice,
+    t,
+  });
 
-  const handleRequestShizukuPermission = async () => {
-    try {
-      if (!XHermesModule?.requestShizukuPermission) {
-        showNotice(t('common.error'), t('notice.shizukuUnsupported'), 'danger');
-        return;
-      }
-      await XHermesModule.requestShizukuPermission();
-      await refreshShizukuStatus();
-    } catch (e: any) {
-      showNotice('Shizuku / Sui', e?.message || t('notice.shizukuPermFailed'), 'warning');
-    }
-  };
+  const {
+    fridaReleases,
+    fridaReleasesLoading,
+    fridaDownloadingVersion,
+    fetchFridaReleases,
+    handleDownloadFridaGadget,
+  } = useFridaManager({
+    deviceAbiRef,
+    dynamicLibrariesRef,
+    configsRef,
+    selectedConfigId,
+    setDynamicLibraries,
+    setConfigs,
+    persistCurrentState,
+    showToast,
+    showNotice,
+    t,
+  });
 
-  const refreshDaemonStatus = useCallback(async () => {
-    try {
-      if (XHermesModule?.getDaemonStatus) {
-        const raw = await XHermesModule.getDaemonStatus();
-        const parsed = JSON.parse(raw);
-        setDaemonRunning(Boolean(parsed.running));
-        setDaemonBackendSync(parsed.activeBackend || (parsed.running ? 'foreground' : 'stopped'));
-      } else if (XHermesModule?.isDaemonRunning) {
-        const running = await XHermesModule.isDaemonRunning();
-        setDaemonRunning(Boolean(running));
-        setDaemonBackendSync(running ? 'foreground' : 'stopped');
-      }
-    } catch {}
-  }, [setDaemonBackendSync]);
+  const { handleExportBackup, handleImportBackup, resetAllData } = useBackupManager({
+    appVersion,
+    configsRef,
+    scriptsRef,
+    dynamicLibrariesRef,
+    bundlesRef,
+    remoteSettingsRef,
+    xhmpClientRef,
+    scriptSaveTimerRef,
+    remoteSaveTimerRef,
+    configSaveTimerRef,
+    bundleOptSaveTimerRef,
+    setConfigs,
+    setScripts,
+    setDynamicLibraries,
+    setBundles,
+    setRemoteSettings,
+    setSelectedConfigId,
+    setSelectedScriptId,
+    setSelectedBundleDetailId,
+    setConfirmDialog,
+    persistCurrentState,
+    showToast,
+    showNotice,
+    t,
+  });
 
-  const handleToggleDaemon = async (
-    enable: boolean,
-    silent = false,
-    modeOverride?: 'auto' | 'privileged' | 'foreground',
-  ): Promise<boolean> => {
-    const mode = modeOverride || daemonModeRef.current;
-    const prevPref = daemonPrefRef.current;
-    try {
-      if (enable) {
-        const needsNotifPerm =
-          mode === 'foreground' || (mode === 'auto' && !shizukuStatusRef.current.granted);
-        if (!silent && needsNotifPerm && Platform.OS === 'android' && Platform.Version >= 33) {
-          try {
-            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
-          } catch {}
-        }
-        if (XHermesModule?.startDaemonServiceWithMode) {
-          const raw = await XHermesModule.startDaemonServiceWithMode(mode);
-          const parsed = JSON.parse(raw);
-          daemonPrefRef.current = true;
-          setDaemonRunning(Boolean(parsed.running));
-          setDaemonBackendSync(parsed.activeBackend || 'foreground');
-        } else if (XHermesModule?.startDaemonService) {
-          await XHermesModule.startDaemonService();
-          daemonPrefRef.current = true;
-          setDaemonRunning(true);
-          setDaemonBackendSync('foreground');
-        } else {
-          throw new Error(t('notice.daemonError'));
-        }
-        if (!silent) showToast(t('toast.daemonStarted'));
-      } else {
-        if (XHermesModule?.stopDaemonService) {
-          await XHermesModule.stopDaemonService();
-        }
-        daemonPrefRef.current = false;
-        setDaemonRunning(false);
-        setDaemonBackendSync('stopped');
-        if (!silent) showToast(t('toast.daemonStopped'));
-      }
-      if (!silent) {
-        await saveStateToNative(
-          configsRef.current,
-          scriptsRef.current,
-          remoteSettingsRef.current,
-          true,
-          dynamicLibrariesRef.current,
-          bundlesRef.current,
-        );
-      }
-      return true;
-    } catch (e: any) {
-      daemonPrefRef.current = prevPref;
-      if (!silent) {
-        showNotice(t('common.error'), e?.message || t('notice.daemonError'), 'danger');
-      }
-      return false;
-    }
-  };
-
-  const handleChangeDaemonMode = async (nextMode: 'auto' | 'privileged' | 'foreground') => {
-    const prevMode = daemonModeRef.current;
-    setDaemonMode(nextMode);
-    daemonModeRef.current = nextMode;
-    if (daemonPrefRef.current) {
-      const ok = await handleToggleDaemon(true, false, nextMode);
-      if (!ok) {
-        setDaemonMode(prevMode);
-        daemonModeRef.current = prevMode;
-      }
-    } else {
-      await saveStateToNative(
-        configsRef.current,
-        scriptsRef.current,
-        remoteSettingsRef.current,
-        true,
-        dynamicLibrariesRef.current,
-        bundlesRef.current,
-      );
-    }
-  };
-
-  const updateThemeMode = useCallback((next: ThemeMode) => {
-    setThemeMode(next);
-    themeModeRef.current = next;
-    saveStateToNative(
-      configsRef.current,
-      scriptsRef.current,
-      remoteSettingsRef.current,
-      true,
-      dynamicLibrariesRef.current,
-      bundlesRef.current,
-    );
-  }, []);
-
-  const updateNavLayout = useCallback((next: NavLayoutMode) => {
-    setNavLayout(next);
-    navLayoutRef.current = next;
-    saveStateToNative(
-      configsRef.current,
-      scriptsRef.current,
-      remoteSettingsRef.current,
-      true,
-      dynamicLibrariesRef.current,
-      bundlesRef.current,
-    );
-  }, []);
-
-  const updateLanguageMode = useCallback((next: LanguageMode) => {
-    setLanguageMode(next);
-    languageModeRef.current = next;
-    saveStateToNative(
-      configsRef.current,
-      scriptsRef.current,
-      remoteSettingsRef.current,
-      true,
-      dynamicLibrariesRef.current,
-      bundlesRef.current,
-    );
-  }, []);
-
-  useEffect(() => {
-    if (!XHermesModule) return;
-    // Register native event listeners FIRST before querying initial state to avoid 0ms startup race condition
-    const emitter = new NativeEventEmitter(XHermesModule);
-    const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
-      if (!entry) return;
-      appendLiveLog(entry);
-      xhmpClientRef.current?.notify('logs.entry', entry);
-    });
-    const shizukuSub = emitter.addListener('XHermesShizukuStateChanged', (raw: string) => {
-      try {
-        const parsed = JSON.parse(raw);
-        setShizukuStatus(parsed);
-        // Auto-upgrade to Privileged AIDL Daemon when permission becomes ready in 'auto' mode
-        if (parsed.granted && daemonPrefRef.current && daemonModeRef.current === 'auto') {
-          XHermesModule?.startDaemonServiceWithMode?.('auto')
-            .then((stRaw: string) => {
-              try {
-                const st = JSON.parse(stRaw);
-                setDaemonRunning(Boolean(st.running));
-                setDaemonBackendSync(st.activeBackend || 'privileged');
-              } catch {}
-            })
-            .catch(() => {});
-        }
-      } catch {}
-    });
-    const daemonRemoteStateSub = emitter.addListener('XHermesDaemonRemoteState', (ev: any) => {
-      if (!ev) return;
-      if (daemonBackendRef.current === 'privileged') {
-        const st = ev.state as RemoteConnectionState;
-        if (st === 'connected' || st === 'connecting' || st === 'disconnected' || st === 'error') {
-          setRemoteState(st);
-          setRemoteError(ev.error || null);
-        }
-      }
-    });
-    const daemonRpcSub = emitter.addListener('XHermesDaemonRpcRequest', async (ev: any) => {
-      if (!ev?.reqId || !ev?.method) return;
-      try {
-        const params = ev.paramsJson ? JSON.parse(ev.paramsJson) : {};
-        const client = xhmpClientRef.current;
-        if (!client) {
-          await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, -32001, 'XHMP client not ready');
-          return;
-        }
-        const res = await client.dispatchRpc(ev.method, params);
-        await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, JSON.stringify(res ?? {}), 0, null);
-      } catch (err: any) {
-        const code = typeof err?.code === 'number' ? err.code : -32603;
-        try {
-          await XHermesModule?.sendDaemonRpcResponse?.(ev.reqId, null, code, err?.message || 'RPC execution failed');
-        } catch {}
-      }
-    });
-    refreshShizukuStatus();
-    refreshDaemonStatus();
-    hydrateRecentLogs();
-    void syncLogStreamState();
-    const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        refreshShizukuStatus();
-        refreshDaemonStatus();
-        hydrateRecentLogs();
-        void syncLogStreamState();
-      }
-    });
-    return () => {
-      logSub.remove();
-      shizukuSub.remove();
-      daemonRemoteStateSub.remove();
-      daemonRpcSub.remove();
-      appStateSub.remove();
-    };
-  }, [refreshShizukuStatus, refreshDaemonStatus, hydrateRecentLogs, appendLiveLog, syncLogStreamState]);
-
-  useEffect(() => {
-    if (currentTab === 'logs') {
-      void syncLogStreamState();
-    }
-  }, [currentTab, syncLogStreamState]);
-
-  const buildDaemonSnapshot = useCallback(() => ({
-    enabled: remoteSettingsRef.current.enabled,
-    serverUrl: remoteSettingsRef.current.serverUrl,
-    token: remoteSettingsRef.current.token,
-    deviceId: remoteSettingsRef.current.deviceId,
-    deviceName: remoteSettingsRef.current.deviceName,
-    appVersion: appVersionRef.current.versionName,
-    deviceAbi: deviceAbiRef.current,
-    moduleActive: isActiveRef.current,
-    scripts: scriptsRef.current,
-    configs: configsRef.current,
-    libs: dynamicLibrariesRef.current,
-    bundles: bundlesRef.current,
-    hookedPackages: hookedPackagesRef.current,
-    installedApps: installedAppsRef.current,
-  }), []);
-
-  useEffect(() => {
-    if (!XHermesModule?.syncRemoteSnapshotToDaemon || !daemonInitialized) return;
-    const timer = setTimeout(() => {
-      try {
-        XHermesModule.syncRemoteSnapshotToDaemon(JSON.stringify(buildDaemonSnapshot())).catch(() => {});
-      } catch {}
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [
-    daemonInitialized,
-    buildDaemonSnapshot,
-    remoteSettings,
-    appVersion.versionName,
-    deviceAbi,
-    isActive,
-    scripts,
-    configs,
-    dynamicLibraries,
-    bundles,
-    hookedPackages,
-    installedApps,
-  ]);
-
-  useEffect(() => {
-    // Wait until initial settings & daemon backend detection finish (<50ms) so JS never opens a throwaway WS
-    if (!daemonInitialized) return;
-
-    const daemonOwnsRemote = daemonRunning && daemonBackend === 'privileged';
-    const hasValidRemote = Boolean(
-      remoteSettings.enabled && remoteSettings.serverUrl.trim() && remoteSettings.token.trim(),
-    );
-
-    if (daemonOwnsRemote) {
-      let cancelled = false;
-      // Single-owner mode: AIDL daemon owns the WebSocket (silent disconnect avoids clobbering daemon 'connected' pill!)
-      xhmpClientRef.current?.disconnect(true);
-      xhmpClientRef.current?.setDaemonNotifySink((method, params) => {
-        XHermesModule?.sendDaemonNotification?.(method, JSON.stringify(params || {})).catch(() => {});
-      });
-      // Push snapshot FIRST, then enable daemon WebSocket in FIFO order so snapshot is never null!
-      (async () => {
-        try {
-          if (hasValidRemote) {
-            await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
-          }
-          if (cancelled) return;
-          await XHermesModule?.setDaemonRemoteEnabled?.(hasValidRemote);
-          if (cancelled) return;
-          if (hasValidRemote) {
-            const raw: string = await XHermesModule?.getDaemonRemoteState?.();
-            if (cancelled) return;
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (parsed?.state) setRemoteState(parsed.state);
-              setRemoteError(parsed?.error || null);
-            }
-          } else {
-            setRemoteState('disconnected');
-            setRemoteError(null);
-          }
-        } catch {}
-      })();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    // Foreground / non-AIDL mode: JS XhmpDeviceClient owns the WebSocket
-    xhmpClientRef.current?.setDaemonNotifySink(null);
-    XHermesModule?.setDaemonRemoteEnabled?.(false).catch(() => {});
-
-    if (!hasValidRemote) {
-      xhmpClientRef.current?.disconnect();
-      return;
-    }
-    const timer = setTimeout(() => {
-      xhmpClientRef.current?.connect(remoteSettingsRef.current);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [
-    daemonInitialized,
-    daemonRunning,
-    daemonBackend,
-    buildDaemonSnapshot,
-    remoteSettings.enabled,
-    remoteSettings.serverUrl,
-    remoteSettings.token,
-    remoteSettings.deviceName,
-  ]);
-
-  const handleResetHookStatus = async (silent = false) => {
-    try {
-      if (XHermesModule?.clearHookedStatus) {
-        await XHermesModule.clearHookedStatus();
-        setHookedPackages([]);
-        await checkModuleActive();
-        await fetchHookedPackages();
-        if (!silent) {
-          showToast(t('toast.hooksReset'));
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to clear hooked status:', e);
-    }
-  };
-
-  const handleRestartPackage = async (pkg: string) => {
-    try {
-      if (!XHermesModule?.restartPackage) {
-        showNotice(t('common.error'), t('notice.restartUnsupported'), 'danger');
-        return;
-      }
-      const raw = await XHermesModule.restartPackage(pkg);
-      const res = JSON.parse(raw);
-      if (res.ok && res.launched) {
-        showToast(t('toast.appRestarted', { pkg, backend: shizukuStatus.isSui ? 'Sui' : 'Shizuku' }));
-      } else {
-        showNotice(t('notice.warning'), t('notice.restartNotLaunched', { pkg }), 'warning', pkg);
-      }
-    } catch (e: any) {
-      showNotice(t('notice.restartErrorTitle'), e?.message || t('notice.restartErrorMsg'), 'danger');
-    }
-  };
-
-  const handleExportBackup = async () => {
-    const payload = {
-      schemaVersion: 1,
-      appVersion: appVersion.versionName,
-      exportedAt: new Date().toISOString(),
-      configs: configsRef.current,
-      scripts: scriptsRef.current.filter(sc => !sc.id.startsWith('default-')),
-      librariesMeta: dynamicLibrariesRef.current,
-    };
-    const safeVersion = String(appVersion.versionName || 'backup').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fileName = `xhermes-backup-v${safeVersion}.json`;
-    const jsonStr = JSON.stringify(payload, null, 2);
-    try {
-      if (XHermesModule?.saveBackupJson) {
-        const savedName = await XHermesModule.saveBackupJson(fileName, jsonStr);
-        showToast(t('toast.backupExported', { file: savedName || fileName }));
-        return;
-      }
-      await Share.share({
-        message: jsonStr,
-        title: fileName,
-      });
-    } catch (e: any) {
-      if (e?.code === 'SAVE_CANCELLED') return;
-      showNotice(t('notice.exportErrorTitle'), e?.message || t('notice.exportErrorMsg'), 'danger');
-    }
-  };
-
-  const handleImportBackup = async () => {
-    try {
-      if (!XHermesModule?.pickBackupJson) {
-        showNotice(t('common.error'), t('notice.filePickerUnsupported'), 'danger');
-        return;
-      }
-      const raw = await XHermesModule.pickBackupJson();
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.configs) && !Array.isArray(parsed.scripts))) {
-        showNotice(t('notice.invalidBackupTitle'), t('notice.invalidBackupMsg'), 'warning');
-        return;
-      }
-      const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as any[]) : [];
-      const incomingScripts = Array.isArray(parsed.scripts) ? (parsed.scripts as any[]) : [];
-
-      if (scriptSaveTimerRef.current) {
-        clearTimeout(scriptSaveTimerRef.current);
-        scriptSaveTimerRef.current = null;
-      }
-
-      // Read refs AFTER await so remote mutations arriving while picker was open are preserved
-      const mergedScripts = [...DEFAULT_SCRIPTS];
-      for (const sc of scriptsRef.current) {
-        if (!sc.id.startsWith('default-') && !mergedScripts.some(x => x.id === sc.id)) {
-          mergedScripts.push(sc);
-        }
-      }
-      let importedScripts = 0;
-      for (const sc of incomingScripts) {
-        if (typeof sc?.id !== 'string' || !sc.id.trim() || sc.id.startsWith('default-')) continue;
-        if (typeof sc.name !== 'string' || typeof sc.code !== 'string') continue;
-        const cleanScript: SavedScript = {
-          id: sc.id.trim(),
-          name: sc.name,
-          code: sc.code,
-          type: sc.type === 'post' ? 'post' : 'pre',
-        };
-        const idx = mergedScripts.findIndex(x => x.id === cleanScript.id);
-        if (idx >= 0) mergedScripts[idx] = cleanScript;
-        else mergedScripts.push(cleanScript);
-        importedScripts++;
-      }
-
-      const mergedConfigs = [...configsRef.current];
-      let importedConfigs = 0;
-      for (let i = 0; i < incomingConfigs.length; i++) {
-        const rawCfg = incomingConfigs[i];
-        if (typeof rawCfg?.targetPackage !== 'string') continue;
-        const targetPkg = rawCfg.targetPackage.trim();
-        if (!targetPkg || targetPkg === '__xhermes_metadata__') continue;
-        const pkgLower = targetPkg.toLowerCase();
-        let safeId =
-          typeof rawCfg.id === 'string' && rawCfg.id.trim() && rawCfg.id.trim() !== '__metadata__'
-            ? rawCfg.id.trim()
-            : `cfg-imp-${Date.now()}-${i}`;
-        const idxByPkg = mergedConfigs.findIndex(
-          c => c.targetPackage.trim().toLowerCase() === pkgLower,
-        );
-        if (idxByPkg >= 0) {
-          mergedConfigs[idxByPkg] = { ...rawCfg, id: safeId, targetPackage: targetPkg };
-        } else {
-          if (mergedConfigs.some(c => c.id === safeId)) {
-            safeId = `cfg-imp-${Date.now()}-${i}`;
-          }
-          mergedConfigs.push({ ...rawCfg, id: safeId, targetPackage: targetPkg });
-        }
-        importedConfigs++;
-      }
-
-      scriptsRef.current = mergedScripts;
-      configsRef.current = mergedConfigs;
-      setScripts(mergedScripts);
-      setConfigs(mergedConfigs);
-      await saveStateToNative(
-        mergedConfigs,
-        mergedScripts,
-        remoteSettingsRef.current,
-        true,
-        dynamicLibrariesRef.current,
-        bundlesRef.current,
-      );
-      showToast(t('toast.backupImported', { apps: importedConfigs, scripts: importedScripts }));
-    } catch (e: any) {
-      if (e?.code === 'PICK_CANCELLED') return;
-      showNotice(t('notice.restoreErrorTitle'), e?.message || t('notice.restoreErrorMsg'), 'danger');
-    }
-  };
-
-  const fetchFridaReleases = async () => {
-    setFridaReleasesLoading(true);
-    try {
-      const res = await fetchWithTimeout('https://api.github.com/repos/frida/frida/releases?per_page=8', {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-      const list = await res.json();
-      const archMap: Record<string, string> = {
-        'arm64-v8a': 'android-arm64',
-        'armeabi-v7a': 'android-arm',
-        x86_64: 'android-x86_64',
-        x86: 'android-x86',
-      };
-      const fridaArch = archMap[deviceAbiRef.current.toLowerCase()] || 'android-arm64';
-      const parsed: FridaReleaseInfo[] = (Array.isArray(list) ? list : [])
-        .filter((r: any) => r && !r.draft && !r.prerelease && typeof r.tag_name === 'string')
-        .slice(0, 6)
-        .map((r: any) => {
-          const rawTag = String(r.tag_name);
-          const ver = rawTag.replace(/^v/i, '');
-          const expectedAsset = `frida-gadget-${ver}-${fridaArch}.so.xz`;
-          const asset = Array.isArray(r.assets)
-            ? r.assets.find((a: any) => a?.name === expectedAsset)
-            : null;
-          return {
-            version: ver,
-            publishedAt: String(r.published_at || ''),
-            downloadUrl: asset?.browser_download_url
-              ? String(asset.browser_download_url)
-              : `https://github.com/frida/frida/releases/download/${rawTag}/${expectedAsset}`,
-          };
-        });
-      setFridaReleases(parsed);
-    } catch (e: any) {
-      showNotice(t('notice.fridaFetchErrorTitle'), e?.message || t('notice.fridaFetchErrorMsg'), 'danger');
-    } finally {
-      setFridaReleasesLoading(false);
-    }
-  };
-
-  const handleDownloadFridaGadget = async (version: string, downloadUrl?: string) => {
-    if (fridaDownloadingVersion) return;
-    if (!XHermesModule?.downloadFridaGadget) {
-      showNotice(t('common.error'), t('notice.fridaDownloadErrorTitle'), 'danger');
-      return;
-    }
-    setFridaDownloadingVersion(version);
-    try {
-      const abi = deviceAbiRef.current;
-      const json: string = await XHermesModule.downloadFridaGadget(version, abi, downloadUrl || null);
-      const info = JSON.parse(json);
-      const libId = `frida-official-${version}-${abi}`;
-      const newLib: DynamicLibrary = {
-        id: libId,
-        name: info.name || `Frida Gadget v${version} (${abi})`,
-        fileName: info.fileName,
-        abi: (info.abi as LibraryAbi) || (abi as LibraryAbi) || 'arm64-v8a',
-        loadStage: 'early',
-        enabled: true,
-        sizeBytes: info.sizeBytes,
-        sha256: info.sha256,
-        sourcePath: info.path,
-      };
-      const nextLibs = [
-        ...dynamicLibrariesRef.current.filter(l => l.id !== libId),
-        newLib,
-      ];
-      dynamicLibrariesRef.current = nextLibs;
-      setDynamicLibraries(nextLibs);
-
-      let nextConfigs = configsRef.current;
-      if (selectedConfigId) {
-        nextConfigs = configsRef.current.map(c => {
-          if (c.id !== selectedConfigId) return c;
-          const prevFg = c.fridaGadget || {
-            enabled: true,
-            source: 'official' as const,
-            libraryId: null,
-            mode: 'listen' as const,
-            address: '127.0.0.1',
-            port: 27042,
-            scriptCode: "console.log('[XHermes] Frida Gadget script active');",
-            loadStage: 'early' as const,
-          };
-          return {
-            ...c,
-            fridaGadget: {
-              ...prevFg,
-              enabled: true,
-              source: 'official',
-              officialVersion: version,
-              libraryId: libId,
-            },
-          };
-        });
-        configsRef.current = nextConfigs;
-        setConfigs(nextConfigs);
-      }
-
-      await saveStateToNative(nextConfigs, scriptsRef.current, remoteSettingsRef.current, true, nextLibs);
-      showToast(t('toast.fridaDownloaded', { version }));
-    } catch (e: any) {
-      showNotice(t('notice.fridaDownloadErrorTitle'), e?.message || String(e), 'danger');
-    } finally {
-      setFridaDownloadingVersion(null);
-    }
-  };
+  // Status pulse animation
+  const pulseAnim = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
     if (!isActive) {
@@ -949,17 +517,46 @@ export default function App() {
     };
   }, [isActive, pulseAnim]);
 
-  // ── Data Methods ───────────────────────────────────────────────────────────
-  const fetchHookedPackages = async () => {
-    try {
-      if (XHermesModule?.getHookedPackages) {
-        const json = await XHermesModule.getHookedPackages();
-        const parsed: string[] = JSON.parse(json);
-        setHookedPackages(parsed);
-      }
-    } catch (e) {
-      console.warn('Failed to fetch hooked packages:', e);
+  useEffect(() => {
+    if (currentTab === 'logs') {
+      void syncLogStreamState();
     }
+  }, [currentTab, syncLogStreamState]);
+
+  // ── UI Preference Updaters ──────────────────────────────────────────────────
+  const updateThemeMode = useCallback(
+    (next: ThemeMode) => {
+      setThemeMode(next);
+      themeModeRef.current = next;
+      persistCurrentState({ fromRemote: true });
+    },
+    [persistCurrentState],
+  );
+
+  const updateNavLayout = useCallback(
+    (next: NavLayoutMode) => {
+      setNavLayout(next);
+      navLayoutRef.current = next;
+      persistCurrentState({ fromRemote: true });
+    },
+    [persistCurrentState],
+  );
+
+  const updateLanguageMode = useCallback(
+    (next: LanguageMode) => {
+      setLanguageMode(next);
+      languageModeRef.current = next;
+      persistCurrentState({ fromRemote: true });
+    },
+    [persistCurrentState],
+  );
+
+  // ── Initial Bootstrap & Periodic Foreground Polling ─────────────────────────
+  const reconstructLegacyConfig = (parsedConfigs: any[]) => {
+    const { scripts: newScriptsList, configs: newConfigsList } = reconstructLegacyConfigs(parsedConfigs);
+    setScripts(newScriptsList);
+    setConfigs(newConfigsList);
+    if (newConfigsList.length > 0) setSelectedConfigId(newConfigsList[0].id);
   };
 
   const fetchInstalledApps = async () => {
@@ -982,24 +579,29 @@ export default function App() {
     }
   };
 
-  const showToast = useCallback((message: string) => {
-    if (toastAnimRef.current) {
-      toastAnimRef.current.stop();
-      toastAnimRef.current = null;
-    }
-    setToastMessage(message);
-    const anim = Animated.sequence([
-      Animated.timing(toastOpacity, { toValue: 1, duration: 150, useNativeDriver: true }),
-      Animated.delay(1800),
-      Animated.timing(toastOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
-    ]);
-    toastAnimRef.current = anim;
-    anim.start(({ finished }) => {
-      if (finished) {
-        setToastMessage('');
+  const fetchAppVersion = async () => {
+    let resolvedVersion = pkgJson.version || '1.0.0';
+    try {
+      if (XHermesModule?.getAppVersion) {
+        const json = await XHermesModule.getAppVersion();
+        const parsed: AppVersionInfo = JSON.parse(json);
+        setAppVersion(parsed);
+        appVersionRef.current = parsed;
+        if (parsed.versionName) resolvedVersion = parsed.versionName;
       }
-    });
-  }, [toastOpacity]);
+    } catch {}
+    handleCheckForUpdates(true, resolvedVersion);
+  };
+
+  const fetchDeviceAbi = async () => {
+    try {
+      if (XHermesModule?.getDeviceAbi) {
+        const json = await XHermesModule.getDeviceAbi();
+        const parsed = JSON.parse(json);
+        if (parsed?.primary) setDeviceAbi(parsed.primary);
+      }
+    } catch {}
+  };
 
   const loadSettings = async () => {
     try {
@@ -1046,7 +648,11 @@ export default function App() {
                       navLayoutRef.current = extra.uiPrefs.navLayout;
                       setNavLayout(extra.uiPrefs.navLayout);
                     }
-                    if (extra.uiPrefs.language === 'system' || extra.uiPrefs.language === 'en' || extra.uiPrefs.language === 'tr') {
+                    if (
+                      extra.uiPrefs.language === 'system' ||
+                      extra.uiPrefs.language === 'en' ||
+                      extra.uiPrefs.language === 'tr'
+                    ) {
                       languageModeRef.current = extra.uiPrefs.language;
                       setLanguageMode(extra.uiPrefs.language);
                     }
@@ -1089,383 +695,115 @@ export default function App() {
     }
   };
 
-  const reconstructLegacyConfig = (parsedConfigs: any[]) => {
-    const { scripts: newScriptsList, configs: newConfigsList } = reconstructLegacyConfigs(parsedConfigs);
-    setScripts(newScriptsList);
-    setConfigs(newConfigsList);
-    if (newConfigsList.length > 0) setSelectedConfigId(newConfigsList[0].id);
-  };
+  useEffect(() => {
+    loadSettings();
+    checkModuleActive();
+    fetchAppVersion();
+    fetchDeviceAbi();
+    fetchInstalledApps();
+    fetchHookedPackages();
 
-  const fetchAppVersion = async () => {
-    let resolvedVersion = pkgJson.version || '1.0.0';
-    try {
-      if (XHermesModule?.getAppVersion) {
-        const json = await XHermesModule.getAppVersion();
-        const parsed: AppVersionInfo = JSON.parse(json);
-        setAppVersion(parsed);
-        appVersionRef.current = parsed;
-        if (parsed.versionName) resolvedVersion = parsed.versionName;
+    // Periodic refresh every 5 seconds ONLY while UI is active in the foreground
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        checkModuleActive();
+        fetchHookedPackages();
+        void syncLogStreamState();
       }
-    } catch {}
-    // Automatic silent update check on app startup
-    handleCheckForUpdates(true, resolvedVersion);
-  };
+    }, 5000);
 
-  const fetchDeviceAbi = async () => {
-    try {
-      if (XHermesModule?.getDeviceAbi) {
-        const json = await XHermesModule.getDeviceAbi();
-        const parsed = JSON.parse(json);
-        if (parsed?.primary) setDeviceAbi(parsed.primary);
+    return () => {
+      clearInterval(interval);
+      if (toastAnimRef.current) {
+        toastAnimRef.current.stop();
+        toastAnimRef.current = null;
       }
-    } catch {}
-  };
+      if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
+      if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
+      if (configSaveTimerRef.current) clearTimeout(configSaveTimerRef.current);
+      if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
+      xhmpClientRef.current?.disconnect(true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const checkModuleActive = async () => {
+  // ── Runtime Actions ─────────────────────────────────────────────────────────
+  const handleResetHookStatus = async (silent = false) => {
     try {
-      if (XHermesModule?.getModuleStatusDetail) {
-        const json = await XHermesModule.getModuleStatusDetail();
-        const detail: ModuleStatusDetail = JSON.parse(json);
-        setModuleStatus(detail);
-        setIsActive(Boolean(detail.active));
-      } else if (XHermesModule) {
-        const active = await XHermesModule.isModuleActive();
-        setIsActive(active);
+      if (XHermesModule?.clearHookedStatus) {
+        await XHermesModule.clearHookedStatus();
+        setHookedPackages([]);
+        await checkModuleActive();
+        await fetchHookedPackages();
+        if (!silent) {
+          showToast(t('toast.hooksReset'));
+        }
       }
     } catch (e) {
-      setIsActive(false);
+      console.warn('Failed to clear hooked status:', e);
     }
   };
 
-  const saveStateToNative = (
-    currentConfigs: PackageConfig[],
-    currentScripts: SavedScript[],
-    currentRemote: RemoteSettings = remoteSettingsRef.current,
-    fromRemote = false,
-    currentLibraries: DynamicLibrary[] = dynamicLibrariesRef.current,
-    currentBundles: InstalledBundle[] = bundlesRef.current,
-  ): Promise<void> => {
-    // Serialize writes in FIFO order so concurrent UI / XHMP saves never overwrite a newer snapshot
-    const run = async () => {
-      try {
-        if (XHermesModule) {
-          const payload = buildNativeConfigsPayload({
-            configs: currentConfigs,
-            scripts: currentScripts,
-            remote: currentRemote,
-            libraries: currentLibraries,
-            bundles: currentBundles,
-            uiPrefs: {
-              themeMode: themeModeRef.current,
-              navLayout: navLayoutRef.current,
-              language: languageModeRef.current,
-              daemonEnabled: daemonPrefRef.current,
-              daemonMode: daemonModeRef.current,
-            },
-          });
-          await XHermesModule.saveConfigs(JSON.stringify(payload));
-          await checkModuleActive();
-          await fetchHookedPackages();
-          if (!fromRemote) {
-            xhmpClientRef.current?.notify('scripts.changed', { count: currentScripts.length });
-            xhmpClientRef.current?.notify('configs.changed', { count: currentConfigs.length });
-            xhmpClientRef.current?.notify('libs.changed', { count: currentLibraries.length });
-            xhmpClientRef.current?.notify('bundles.changed', { count: currentBundles.length });
-            showToast(t('toast.saved'));
-          }
-        }
-      } catch (e) {
-        showNotice(t('common.error'), t('notice.saveSettingsFailed'), 'danger');
-      }
-    };
-    const chained = saveQueueRef.current.then(run, run);
-    saveQueueRef.current = chained;
-    return chained;
-  };
-
-  const handlePickAndInstallBundle = async () => {
+  const handleRestartPackage = async (pkg: string) => {
     try {
-      if (!XHermesModule?.pickAndInstallBundle) {
-        showNotice(t('common.error'), t('notice.bundleInstallerUnsupported'), 'danger');
+      if (!XHermesModule?.restartPackage) {
+        showNotice(t('common.error'), t('notice.restartUnsupported'), 'danger');
         return;
       }
-      const resJson = await XHermesModule.pickAndInstallBundle();
-      const installedRaw: InstalledBundle = JSON.parse(resJson);
-      const currentBundles = bundlesRef.current;
-      const prevBundle = currentBundles.find(b => b.id === installedRaw.id);
-      const mergedOptionValues: Record<string, any> = { ...(installedRaw.optionValues || {}) };
-      if (prevBundle?.optionValues && installedRaw.optionsSchema) {
-        for (const opt of installedRaw.optionsSchema) {
-          if (opt.key in prevBundle.optionValues) {
-            mergedOptionValues[opt.key] = prevBundle.optionValues[opt.key];
-          }
-        }
+      const raw = await XHermesModule.restartPackage(pkg);
+      const res = JSON.parse(raw);
+      if (res.ok && res.launched) {
+        showToast(t('toast.appRestarted', { pkg, backend: shizukuStatus.isSui ? 'Sui' : 'Shizuku' }));
+      } else {
+        showNotice(t('notice.warning'), t('notice.restartNotLaunched', { pkg }), 'warning', pkg);
       }
-      const installed: InstalledBundle = { ...installedRaw, optionValues: mergedOptionValues };
-      const exists = Boolean(prevBundle);
-      const updated = exists
-        ? currentBundles.map(b => (b.id === installed.id ? installed : b))
-        : [...currentBundles, installed];
-      bundlesRef.current = updated;
-      setBundles(updated);
-      await saveStateToNative(
-        configsRef.current,
-        scriptsRef.current,
-        remoteSettingsRef.current,
-        true,
-        dynamicLibrariesRef.current,
-        updated,
-      );
-      showToast(exists ? t('toast.bundleUpdated', { name: installed.name }) : t('toast.bundleInstalled', { name: installed.name }));
     } catch (e: any) {
-      if (e?.code === 'PICK_CANCELLED') return;
-      showNotice(
-        e?.code === 'INVALID_BUNDLE' ? t('notice.invalidBundleTitle') : t('notice.bundleInstallErrorTitle'),
-        e?.message || t('notice.bundleInstallErrorMsg'),
-        'danger',
-      );
+      showNotice(t('notice.restartErrorTitle'), e?.message || t('notice.restartErrorMsg'), 'danger');
     }
   };
 
-  const handleToggleBundle = (id: string, enabled: boolean) => {
-    const updated = bundlesRef.current.map(b => (b.id === id ? { ...b, enabled } : b));
-    bundlesRef.current = updated;
-    setBundles(updated);
-    saveStateToNative(
-      configsRef.current,
-      scriptsRef.current,
-      remoteSettingsRef.current,
-      false,
-      dynamicLibrariesRef.current,
-      updated,
-    );
-  };
-
-  const handleUpdateBundleOptions = (id: string, nextValues: Record<string, any>) => {
-    const updated = bundlesRef.current.map(b => (b.id === id ? { ...b, optionValues: nextValues } : b));
-    bundlesRef.current = updated;
-    setBundles(updated);
-    if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
-    bundleOptSaveTimerRef.current = setTimeout(() => {
-      saveStateToNative(
-        configsRef.current,
-        scriptsRef.current,
-        remoteSettingsRef.current,
-        false,
-        dynamicLibrariesRef.current,
-        bundlesRef.current,
-      );
-    }, 350);
-  };
-
-  const handleDeleteBundle = (bundle: InstalledBundle) => {
-    setConfirmDialog({
-      visible: true,
-      title: t('dialog.removeBundleTitle'),
-      subtitle: `${bundle.targetPackage} • v${bundle.version}`,
-      highlightTag: bundle.name,
-      message: t('dialog.removeBundleMsg'),
-      confirmLabel: t('dialog.removeBundleConfirm'),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
-      onConfirm: async () => {
-        if (bundleOptSaveTimerRef.current) {
-          clearTimeout(bundleOptSaveTimerRef.current);
-          bundleOptSaveTimerRef.current = null;
+  // ── Remote Pairing & Settings ───────────────────────────────────────────────
+  const applyPairingPayload = useCallback(
+    (raw: string, silentInvalid = false): boolean => {
+      const parsed = parsePairingPayload(raw);
+      if (!parsed) {
+        if (!silentInvalid) {
+          showNotice(t('notice.invalidQrTitle'), t('notice.invalidQrMsg'), 'warning');
         }
-        if (XHermesModule?.deleteBundleFiles) {
-          try { await XHermesModule.deleteBundleFiles(bundle.id); } catch {}
-        }
-        const filtered = bundlesRef.current.filter(b => b.id !== bundle.id);
-        bundlesRef.current = filtered;
-        setBundles(filtered);
-        if (selectedBundleDetailId === bundle.id) setSelectedBundleDetailId(null);
-        await saveStateToNative(
-          configsRef.current,
-          scriptsRef.current,
-          remoteSettingsRef.current,
-          false,
-          dynamicLibrariesRef.current,
-          filtered,
-        );
-      },
-    });
-  };
-
-  const handlePickLibraryFile = async () => {
-    try {
-      if (!XHermesModule?.pickAndImportDynamicLibrary) {
-        showNotice(t('common.error'), t('notice.filePickerUnsupported'), 'danger');
-        return;
+        return false;
       }
-      const resJson = await XHermesModule.pickAndImportDynamicLibrary(newLibName.trim());
-      const meta = JSON.parse(resJson);
-      const fileLower = String(meta.fileName || '').toLowerCase();
-      const existing = dynamicLibrariesRef.current.find(
-        l => String(l.fileName || '').toLowerCase() === fileLower,
-      );
-      const id = existing?.id || `lib-${Math.random().toString(36).substring(2, 9)}`;
-      const newLib: DynamicLibrary = {
-        ...(existing || {}),
-        id,
-        name: meta.name || meta.fileName,
-        fileName: meta.fileName,
-        sourcePath: meta.path || '',
-        abi: newLibAbi,
-        loadStage: newLibStage,
+      if (remoteSaveTimerRef.current) {
+        clearTimeout(remoteSaveTimerRef.current);
+        remoteSaveTimerRef.current = null;
+      }
+      const next: RemoteSettings = {
+        ...remoteSettingsRef.current,
         enabled: true,
-        sizeBytes: meta.sizeBytes,
-        sha256: meta.sha256,
-        hermesExportHint: newLibExportHint.trim() || undefined,
+        serverUrl: parsed.serverUrl,
+        ...(parsed.token !== undefined ? { token: parsed.token } : {}),
       };
-      let inserted = false;
-      const updated: DynamicLibrary[] = [];
-      for (const l of dynamicLibrariesRef.current) {
-        if (l.id === id || String(l.fileName || '').toLowerCase() === fileLower) {
-          if (!inserted) {
-            updated.push(newLib);
-            inserted = true;
-          }
-        } else {
-          updated.push(l);
-        }
+      remoteSettingsRef.current = next;
+      setRemoteSettings(next);
+      persistCurrentState({ remote: next, fromRemote: true });
+      if (daemonBackendRef.current === 'privileged') {
+        // Push updated snapshot FIRST before enabling daemon remote so daemon never connects with stale URL/token
+        (async () => {
+          try {
+            await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
+            await XHermesModule?.setDaemonRemoteEnabled?.(true);
+          } catch {}
+        })();
       }
-      if (!inserted) updated.push(newLib);
-      dynamicLibrariesRef.current = updated;
-      setDynamicLibraries(updated);
-      setNewLibName('');
-      setNewLibExportHint('');
-      await saveStateToNative(
-        configsRef.current,
-        scriptsRef.current,
-        remoteSettingsRef.current,
-        true,
-        updated,
-        bundlesRef.current,
+      showNotice(
+        t('notice.pairedTitle'),
+        `${parsed.token ? t('notice.pairedTokenAdded') : ''}${t('notice.pairedConnecting')}`,
+        'success',
+        parsed.serverUrl,
       );
-      showToast(t('toast.libAdded', { name: newLib.name }));
-    } catch (e: any) {
-      if (e?.code === 'PICK_CANCELLED') return;
-      showNotice(t('notice.filePickErrorTitle'), e?.message || t('notice.libAddFailed'), 'danger');
-    }
-  };
-
-  const handleInspectLibrarySymbols = async (lib: DynamicLibrary) => {
-    const reqId = ++symbolsReqIdRef.current;
-    setSymbolsModalLib(lib);
-    setSymbolsLoading(true);
-    setSymbolsData(null);
-    setSymbolsError(null);
-    setSymbolsSearch('');
-    try {
-      if (!XHermesModule?.listLibrarySymbols) {
-        throw new Error(t('notice.symbolsUnsupported'));
-      }
-      const resJson = await XHermesModule.listLibrarySymbols(lib.fileName);
-      if (reqId !== symbolsReqIdRef.current) return;
-      setSymbolsData(JSON.parse(resJson));
-    } catch (e: any) {
-      if (reqId !== symbolsReqIdRef.current) return;
-      setSymbolsError(e?.message || t('notice.symbolsReadFailed'));
-    } finally {
-      if (reqId === symbolsReqIdRef.current) {
-        setSymbolsLoading(false);
-      }
-    }
-  };
-
-  const handleDeleteLibrary = (id: string) => {
-    const target = dynamicLibrariesRef.current.find(l => l.id === id);
-    setConfirmDialog({
-      visible: true,
-      title: t('dialog.deleteLibTitle'),
-      subtitle: target ? `${target.abi} • ${target.loadStage}` : undefined,
-      highlightTag: target?.name || target?.fileName,
-      message: t('dialog.deleteLibMsg'),
-      confirmLabel: t('common.delete'),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
-      onConfirm: async () => {
-        const lib = dynamicLibrariesRef.current.find(l => l.id === id);
-        const filtered = dynamicLibrariesRef.current.filter(l => l.id !== id);
-        const targetFileLower = String(lib?.fileName || '').toLowerCase();
-        const stillReferenced =
-          targetFileLower.length > 0 &&
-          filtered.some(l => String(l.fileName || '').toLowerCase() === targetFileLower);
-        if (lib?.fileName && !stillReferenced && XHermesModule?.deleteDynamicLibraryFile) {
-          try { await XHermesModule.deleteDynamicLibraryFile(lib.fileName); } catch {}
-        }
-        const updatedConfigs = configsRef.current.map(c => ({
-          ...c,
-          dynamicLibraryIds: (c.dynamicLibraryIds || []).filter(lid => lid !== id),
-          fridaGadget:
-            c.fridaGadget && c.fridaGadget.libraryId === id
-              ? { ...c.fridaGadget, libraryId: null }
-              : c.fridaGadget,
-        }));
-        dynamicLibrariesRef.current = filtered;
-        configsRef.current = updatedConfigs;
-        setDynamicLibraries(filtered);
-        setConfigs(updatedConfigs);
-        await saveStateToNative(
-          updatedConfigs,
-          scriptsRef.current,
-          remoteSettingsRef.current,
-          false,
-          filtered,
-          bundlesRef.current,
-        );
-      },
-    });
-  };
-
-  const togglePackageLibrary = (libId: string) => {
-    if (!selectedConfig) return;
-    const currentIds = selectedConfig.dynamicLibraryIds || [];
-    const nextIds = currentIds.includes(libId)
-      ? currentIds.filter(id => id !== libId)
-      : [...currentIds, libId];
-    updateConfigField('dynamicLibraryIds', nextIds);
-  };
-
-  const applyPairingPayload = useCallback((raw: string, silentInvalid = false): boolean => {
-    const parsed = parsePairingPayload(raw);
-    if (!parsed) {
-      if (!silentInvalid) {
-        showNotice(t('notice.invalidQrTitle'), t('notice.invalidQrMsg'), 'warning');
-      }
-      return false;
-    }
-    if (remoteSaveTimerRef.current) {
-      clearTimeout(remoteSaveTimerRef.current);
-      remoteSaveTimerRef.current = null;
-    }
-    const next: RemoteSettings = {
-      ...remoteSettingsRef.current,
-      enabled: true,
-      serverUrl: parsed.serverUrl,
-      ...(parsed.token !== undefined ? { token: parsed.token } : {}),
-    };
-    remoteSettingsRef.current = next;
-    setRemoteSettings(next);
-    saveStateToNative(configsRef.current, scriptsRef.current, next, true);
-    if (daemonBackendRef.current === 'privileged') {
-      // Push updated snapshot FIRST before enabling daemon remote so daemon never connects with stale URL/token
-      (async () => {
-        try {
-          await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
-          await XHermesModule?.setDaemonRemoteEnabled?.(true);
-        } catch {}
-      })();
-    }
-    showNotice(
-      t('notice.pairedTitle'),
-      `${parsed.token ? t('notice.pairedTokenAdded') : ''}${t('notice.pairedConnecting')}`,
-      'success',
-      parsed.serverUrl,
-    );
-    return true;
-  }, [buildDaemonSnapshot, showNotice, t]);
+      return true;
+    },
+    [buildDaemonSnapshot, daemonBackendRef, persistCurrentState, showNotice, t],
+  );
 
   const settingsReadyRef = useRef(false);
   settingsReadyRef.current = !loading && daemonInitialized;
@@ -1541,30 +879,40 @@ export default function App() {
     setRemoteSettings(next);
     if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
     if (key === 'enabled') {
-      saveStateToNative(configsRef.current, scriptsRef.current, next, true);
+      persistCurrentState({ remote: next, fromRemote: true });
     } else {
       remoteSaveTimerRef.current = setTimeout(() => {
-        saveStateToNative(configsRef.current, scriptsRef.current, remoteSettingsRef.current, true);
+        persistCurrentState({ fromRemote: true });
       }, 450);
     }
   };
 
-  // ── App Management ─────────────────────────────────────────────────────────
+  // ── App Management ──────────────────────────────────────────────────────────
   const handleAddNewPackage = (packageNameStr: string) => {
     const pkg = packageNameStr.trim();
-    if (!pkg) { showNotice(t('notice.warning'), t('notice.invalidPackageMsg'), 'warning'); return; }
+    if (!pkg) {
+      showNotice(t('notice.warning'), t('notice.invalidPackageMsg'), 'warning');
+      return;
+    }
     if (configsRef.current.some(c => c.targetPackage.toLowerCase() === pkg.toLowerCase())) {
-      showNotice(t('notice.warning'), t('notice.duplicatePackageMsg'), 'warning', pkg); return;
+      showNotice(t('notice.warning'), t('notice.duplicatePackageMsg'), 'warning', pkg);
+      return;
     }
     const newId = Math.random().toString(36).substring(2, 9);
     const defaultPre = scriptsRef.current.find(sc => sc.type === 'pre')?.id || null;
     const defaultPost = scriptsRef.current.find(sc => sc.type === 'post')?.id || null;
     const newConfig: PackageConfig = {
-      id: newId, targetPackage: pkg, enabled: true,
-      preScriptId: defaultPre, postScriptId: defaultPost,
-      preScriptEnabled: true, postScriptEnabled: true,
-      blockOriginalBundle: false, injectWebView: false,
-      enableWebViewDebugging: false, webViewUrl: '',
+      id: newId,
+      targetPackage: pkg,
+      enabled: true,
+      preScriptId: defaultPre,
+      postScriptId: defaultPost,
+      preScriptEnabled: true,
+      postScriptEnabled: true,
+      blockOriginalBundle: false,
+      injectWebView: false,
+      enableWebViewDebugging: false,
+      webViewUrl: '',
       hollowProcess: false,
     };
     const newConfigs = [...configsRef.current, newConfig];
@@ -1572,7 +920,7 @@ export default function App() {
     setConfigs(newConfigs);
     setSelectedConfigId(newId);
     setNewPackageInput('');
-    saveStateToNative(newConfigs, scriptsRef.current);
+    persistCurrentState({ configs: newConfigs });
   };
 
   const handleDeletePackage = (id: string) => {
@@ -1595,7 +943,7 @@ export default function App() {
         configsRef.current = filtered;
         setConfigs(filtered);
         if (selectedConfigId === id) setSelectedConfigId(filtered[0]?.id || null);
-        saveStateToNative(filtered, scriptsRef.current);
+        persistCurrentState({ configs: filtered });
       },
     });
   };
@@ -1621,17 +969,29 @@ export default function App() {
     }
     if (shouldDebounce) {
       configSaveTimerRef.current = setTimeout(() => {
-        saveStateToNative(configsRef.current, scriptsRef.current);
+        persistCurrentState();
       }, 350);
     } else {
-      saveStateToNative(updated, scriptsRef.current);
+      persistCurrentState({ configs: updated });
     }
   };
 
-  // ── Script Management ──────────────────────────────────────────────────────
+  const togglePackageLibrary = (libId: string) => {
+    if (!selectedConfig) return;
+    const currentIds = selectedConfig.dynamicLibraryIds || [];
+    const nextIds = currentIds.includes(libId)
+      ? currentIds.filter(id => id !== libId)
+      : [...currentIds, libId];
+    updateConfigField('dynamicLibraryIds', nextIds);
+  };
+
+  // ── Script Management ───────────────────────────────────────────────────────
   const handleAddNewScript = () => {
     const name = newScriptName.trim();
-    if (!name) { showNotice(t('common.error'), t('notice.emptyScriptNameMsg'), 'warning'); return; }
+    if (!name) {
+      showNotice(t('common.error'), t('notice.emptyScriptNameMsg'), 'warning');
+      return;
+    }
     const newId = `script-custom-${Math.random().toString(36).substring(2, 9)}`;
     const newScript: SavedScript = {
       id: newId,
@@ -1645,7 +1005,7 @@ export default function App() {
     setSelectedScriptId(newId);
     setNewScriptName('');
     setNewScriptCode('');
-    saveStateToNative(configsRef.current, updatedScripts);
+    persistCurrentState({ scripts: updatedScripts });
   };
 
   const handleUpdateScript = (id: string, updatedCode: string, updatedName?: string) => {
@@ -1657,12 +1017,15 @@ export default function App() {
     setScripts(updated);
     if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
     scriptSaveTimerRef.current = setTimeout(() => {
-      saveStateToNative(configsRef.current, scriptsRef.current);
+      persistCurrentState();
     }, 600);
   };
 
   const handleDeleteScript = (id: string) => {
-    if (id.startsWith('default-')) { showNotice(t('common.error'), t('notice.defaultScriptLockedMsg'), 'warning'); return; }
+    if (id.startsWith('default-')) {
+      showNotice(t('common.error'), t('notice.defaultScriptLockedMsg'), 'warning');
+      return;
+    }
     const target = scriptsRef.current.find(sc => sc.id === id);
     setConfirmDialog({
       visible: true,
@@ -1689,53 +1052,7 @@ export default function App() {
         setScripts(filteredScripts);
         setConfigs(updatedConfigs);
         if (selectedScriptId === id) setSelectedScriptId(filteredScripts[0]?.id || null);
-        saveStateToNative(updatedConfigs, filteredScripts);
-      },
-    });
-  };
-
-  const resetAllData = () => {
-    setConfirmDialog({
-      visible: true,
-      title: t('dialog.factoryResetTitle'),
-      subtitle: t('dialog.factoryResetSub'),
-      message: t('dialog.factoryResetMsg'),
-      confirmLabel: t('dialog.factoryResetConfirm'),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
-      onConfirm: async () => {
-        if (scriptSaveTimerRef.current) { clearTimeout(scriptSaveTimerRef.current); scriptSaveTimerRef.current = null; }
-        if (remoteSaveTimerRef.current) { clearTimeout(remoteSaveTimerRef.current); remoteSaveTimerRef.current = null; }
-        if (configSaveTimerRef.current) { clearTimeout(configSaveTimerRef.current); configSaveTimerRef.current = null; }
-        if (bundleOptSaveTimerRef.current) { clearTimeout(bundleOptSaveTimerRef.current); bundleOptSaveTimerRef.current = null; }
-
-        for (const b of bundlesRef.current) {
-          try { await XHermesModule?.deleteBundleFiles?.(b.id); } catch {}
-        }
-        for (const l of dynamicLibrariesRef.current) {
-          try { await XHermesModule?.deleteDynamicLibraryFile?.(l.fileName); } catch {}
-        }
-
-        xhmpClientRef.current?.disconnect();
-        try { await XHermesModule?.setDaemonRemoteEnabled?.(false); } catch {}
-
-        const freshRemote = createDefaultRemoteSettings();
-        configsRef.current = [];
-        scriptsRef.current = DEFAULT_SCRIPTS;
-        dynamicLibrariesRef.current = [];
-        bundlesRef.current = [];
-        remoteSettingsRef.current = freshRemote;
-
-        setConfigs([]);
-        setScripts(DEFAULT_SCRIPTS);
-        setDynamicLibraries([]);
-        setBundles([]);
-        setRemoteSettings(freshRemote);
-        setSelectedConfigId(null);
-        setSelectedScriptId(null);
-        setSelectedBundleDetailId(null);
-        await saveStateToNative([], DEFAULT_SCRIPTS, freshRemote, true, [], []);
-        showToast(t('toast.allDataReset'));
+        persistCurrentState({ configs: updatedConfigs, scripts: filteredScripts });
       },
     });
   };
@@ -1779,241 +1096,234 @@ export default function App() {
         </View>
       ) : (
         <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
-        <ThemeCtx.Provider value={themeCtxValue}>
-        <AppShell
-      themeMode={themeMode}
-      navLayout={navLayout}
-      uiOffset={uiOffset}
-      currentTab={currentTab}
-      onSelectTab={tab => {
-        setCurrentTab(tab);
-        if (tab === 'logs') hydrateRecentLogs();
-      }}
-      topBarTitle={topBarTitle}
-      appVersion={appVersion}
-      isActive={isActive}
-      daemonRunning={daemonRunning}
-      remoteState={remoteState}
-      updateCheck={updateCheck}
-      updateBannerDismissed={updateBannerDismissed}
-      onDismissUpdateBanner={() => setUpdateBannerDismissed(true)}
-      toastMessage={toastMessage}
-      toastOpacity={toastOpacity}
-      modals={
-        <>
-          <BundleDetailModal
-            bundle={selectedBundleDetail}
-            shizukuReady={shizukuReady}
-            onClose={() => setSelectedBundleDetailId(null)}
-            onToggleEnabled={(bundle, enabled) => {
-              handleToggleBundle(bundle.id, enabled);
-            }}
-            onUpdateOptions={(bundle, nextValues) => {
-              handleUpdateBundleOptions(bundle.id, nextValues);
-            }}
-            onRestartPackage={handleRestartPackage}
-            onDeleteBundle={handleDeleteBundle}
-            onInspectLibrarySymbols={lib => {
-              returnBundleDetailIdRef.current = selectedBundleDetailId;
-              setSelectedBundleDetailId(null);
-              handleInspectLibrarySymbols(lib);
-            }}
-          />
-
-          <SymbolsModal
-            lib={symbolsModalLib}
-            loading={symbolsLoading}
-            data={symbolsData}
-            error={symbolsError}
-            search={symbolsSearch}
-            onChangeSearch={setSymbolsSearch}
-            onClose={() => {
-              symbolsReqIdRef.current++;
-              setSymbolsModalLib(null);
-              if (returnBundleDetailIdRef.current) {
-                setSelectedBundleDetailId(returnBundleDetailIdRef.current);
-                returnBundleDetailIdRef.current = null;
-              }
-            }}
-          />
-
-          <ConfirmDialog
-            dialog={confirmDialog}
-            onClose={() => setConfirmDialog(null)}
-          />
-        </>
-      }
-    >
-          {currentTab === 'home' && (
-            <HomeScreen
-              isActive={isActive}
-              pulseAnim={pulseAnim}
-              moduleStatus={moduleStatus}
-              deviceAbi={deviceAbi}
-              shizukuStatus={shizukuStatus}
-              shizukuReady={shizukuReady}
-              logStreaming={logStreaming}
-              configs={configs}
-              bundles={bundles}
-              scripts={scripts}
-              activeHookCount={activeHookCount}
-              activeBundleCount={activeBundleCount}
-              onResetHookStatus={() => handleResetHookStatus(false)}
-              onOpenLogs={() => {
-                setCurrentTab('logs');
-                hydrateRecentLogs();
-              }}
-              onRequestShizukuPermission={handleRequestShizukuPermission}
-              onRefreshShizukuStatus={refreshShizukuStatus}
-              onNavigateTab={setCurrentTab}
-            />
-          )}
-
-          {currentTab === 'apps' && (
-            <AppsScreen
-              installedApps={installedApps}
-              installedAppsLoading={installedAppsLoading}
-              searchQuery={searchQuery}
-              onChangeSearchQuery={setSearchQuery}
-              filterRNOnly={filterRNOnly}
-              onToggleFilterRNOnly={setFilterRNOnly}
-              newPackageInput={newPackageInput}
-              onChangeNewPackageInput={setNewPackageInput}
-              onAddPackage={pkg => handleAddNewPackage(pkg ?? newPackageInput)}
-              configs={configs}
-              selectedConfigId={selectedConfigId}
-              onSelectConfig={setSelectedConfigId}
-              selectedConfig={selectedConfig}
-              hookedPackages={hookedPackages}
-              shizukuReady={shizukuReady}
-              onRestartPackage={handleRestartPackage}
-              onDeletePackage={handleDeletePackage}
-              onUpdateConfigField={updateConfigField}
-              scripts={scripts}
-              dynamicLibraries={dynamicLibraries}
-              deviceAbi={deviceAbi}
-              onTogglePackageLibrary={togglePackageLibrary}
-              fridaReleases={fridaReleases}
-              fridaReleasesLoading={fridaReleasesLoading}
-              fridaDownloadingVersion={fridaDownloadingVersion}
-              onFetchFridaReleases={fetchFridaReleases}
-              onDownloadFridaGadget={handleDownloadFridaGadget}
-            />
-          )}
-
-          {currentTab === 'modules' && (
-            <ModulesScreen
-              bundles={bundles}
-              shizukuReady={shizukuReady}
-              onPickAndInstallBundle={handlePickAndInstallBundle}
-              onOpenBundleDetail={b => setSelectedBundleDetailId(b.id)}
-              onToggleBundle={handleToggleBundle}
-              onRestartPackage={handleRestartPackage}
-              onDeleteBundle={handleDeleteBundle}
-            />
-          )}
-
-          {currentTab === 'scripts' && (
-            <ScriptsScreen
-              newScriptName={newScriptName}
-              onChangeNewScriptName={setNewScriptName}
-              newScriptType={newScriptType}
-              onChangeNewScriptType={setNewScriptType}
-              newScriptCode={newScriptCode}
-              onChangeNewScriptCode={setNewScriptCode}
-              onAddNewScript={handleAddNewScript}
-              scripts={scripts}
-              selectedScriptId={selectedScriptId}
-              selectedScript={selectedScript}
-              onSelectScript={sc => {
-                setSelectedScriptId(sc.id);
-              }}
-              onUpdateScript={(id, code) => handleUpdateScript(id, code)}
-              onDeleteScript={handleDeleteScript}
-              onShowToast={showToast}
-              dynamicLibraries={dynamicLibraries}
-              deviceAbi={deviceAbi}
-              newLibName={newLibName}
-              onChangeNewLibName={setNewLibName}
-              newLibExportHint={newLibExportHint}
-              onChangeNewLibExportHint={setNewLibExportHint}
-              newLibStage={newLibStage}
-              onChangeNewLibStage={setNewLibStage}
-              newLibAbi={newLibAbi}
-              onChangeNewLibAbi={setNewLibAbi}
-              onPickLibraryFile={handlePickLibraryFile}
-              onInspectLibrarySymbols={handleInspectLibrarySymbols}
-              onDeleteLibrary={handleDeleteLibrary}
-            />
-          )}
-
-          {currentTab === 'logs' && (
-            <LogsScreen
-              liveLogs={liveLogs}
-              logStreaming={logStreaming}
-              logFilterCat={logFilterCat}
-              onChangeFilterCat={setLogFilterCat}
-              shizukuReady={shizukuReady}
-              onToggleLogStream={handleToggleLogStream}
-              onRefreshLogs={hydrateRecentLogs}
-              onClearLogs={handleClearLogs}
-              onExportLogs={handleExportLogs}
-            />
-          )}
-
-          {currentTab === 'settings' && (
-            <SettingsScreen
-              uiOffset={uiOffset}
-              onChangeUiOffset={setUiOffset}
-              remoteSettings={remoteSettings}
-              remoteState={remoteState}
-              remoteError={remoteError}
-              onUpdateRemoteSetting={updateRemoteSetting}
-              onConnectRemoteNow={() => {
-                if (remoteSaveTimerRef.current) {
-                  clearTimeout(remoteSaveTimerRef.current);
-                  remoteSaveTimerRef.current = null;
-                }
-                const next = { ...remoteSettingsRef.current, enabled: true };
-                remoteSettingsRef.current = next;
-                setRemoteSettings(next);
-                saveStateToNative(configsRef.current, scriptsRef.current, next, true);
-                if (daemonBackendRef.current === 'privileged') {
-                  (async () => {
-                    try {
-                      await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
-                      await XHermesModule?.setDaemonRemoteEnabled?.(true);
-                    } catch {}
-                  })();
-                } else {
-                  xhmpClientRef.current?.connect(next);
-                }
-              }}
-              onScanQrPair={handleScanQrPair}
-              languageMode={languageMode}
-              onChangeLanguageMode={updateLanguageMode}
+          <ThemeCtx.Provider value={themeCtxValue}>
+            <AppShell
               themeMode={themeMode}
-              onChangeThemeMode={updateThemeMode}
               navLayout={navLayout}
-              onChangeNavLayout={updateNavLayout}
-              daemonRunning={daemonRunning}
-              daemonMode={daemonMode}
-              daemonBackend={daemonBackend}
-              onToggleDaemon={handleToggleDaemon}
-              onChangeDaemonMode={handleChangeDaemonMode}
-              onExportBackup={handleExportBackup}
-              onImportBackup={handleImportBackup}
+              uiOffset={uiOffset}
+              currentTab={currentTab}
+              onSelectTab={tab => {
+                setCurrentTab(tab);
+                if (tab === 'logs') hydrateRecentLogs();
+              }}
+              topBarTitle={topBarTitle}
               appVersion={appVersion}
-              updateCheck={updateCheck}
-              onCheckForUpdates={() => handleCheckForUpdates(false)}
-              deviceAbi={deviceAbi}
-              moduleStatus={moduleStatus}
               isActive={isActive}
-              onResetAllData={resetAllData}
-            />
-          )}
-        </AppShell>
-        </ThemeCtx.Provider>
+              daemonRunning={daemonRunning}
+              remoteState={remoteState}
+              updateCheck={updateCheck}
+              updateBannerDismissed={updateBannerDismissed}
+              onDismissUpdateBanner={() => setUpdateBannerDismissed(true)}
+              toastMessage={toastMessage}
+              toastOpacity={toastOpacity}
+              modals={
+                <>
+                  <BundleDetailModal
+                    bundle={selectedBundleDetail}
+                    shizukuReady={shizukuReady}
+                    onClose={() => setSelectedBundleDetailId(null)}
+                    onToggleEnabled={(bundle, enabled) => {
+                      handleToggleBundle(bundle.id, enabled);
+                    }}
+                    onUpdateOptions={(bundle, nextValues) => {
+                      handleUpdateBundleOptions(bundle.id, nextValues);
+                    }}
+                    onRestartPackage={handleRestartPackage}
+                    onDeleteBundle={handleDeleteBundle}
+                    onInspectLibrarySymbols={lib => {
+                      returnBundleDetailIdRef.current = selectedBundleDetailId;
+                      setSelectedBundleDetailId(null);
+                      handleInspectLibrarySymbols(lib);
+                    }}
+                  />
+
+                  <SymbolsModal
+                    lib={symbolsModalLib}
+                    loading={symbolsLoading}
+                    data={symbolsData}
+                    error={symbolsError}
+                    search={symbolsSearch}
+                    onChangeSearch={setSymbolsSearch}
+                    onClose={handleCloseSymbolsModal}
+                  />
+
+                  <ConfirmDialog
+                    dialog={confirmDialog}
+                    onClose={() => setConfirmDialog(null)}
+                  />
+                </>
+              }
+            >
+              {currentTab === 'home' && (
+                <HomeScreen
+                  isActive={isActive}
+                  pulseAnim={pulseAnim}
+                  moduleStatus={moduleStatus}
+                  deviceAbi={deviceAbi}
+                  shizukuStatus={shizukuStatus}
+                  shizukuReady={shizukuReady}
+                  logStreaming={logStreaming}
+                  configs={configs}
+                  bundles={bundles}
+                  scripts={scripts}
+                  activeHookCount={activeHookCount}
+                  activeBundleCount={activeBundleCount}
+                  onResetHookStatus={() => handleResetHookStatus(false)}
+                  onOpenLogs={() => {
+                    setCurrentTab('logs');
+                    hydrateRecentLogs();
+                  }}
+                  onRequestShizukuPermission={handleRequestShizukuPermission}
+                  onRefreshShizukuStatus={refreshShizukuStatus}
+                  onNavigateTab={setCurrentTab}
+                />
+              )}
+
+              {currentTab === 'apps' && (
+                <AppsScreen
+                  installedApps={installedApps}
+                  installedAppsLoading={installedAppsLoading}
+                  searchQuery={searchQuery}
+                  onChangeSearchQuery={setSearchQuery}
+                  filterRNOnly={filterRNOnly}
+                  onToggleFilterRNOnly={setFilterRNOnly}
+                  newPackageInput={newPackageInput}
+                  onChangeNewPackageInput={setNewPackageInput}
+                  onAddPackage={pkg => handleAddNewPackage(pkg ?? newPackageInput)}
+                  configs={configs}
+                  selectedConfigId={selectedConfigId}
+                  onSelectConfig={setSelectedConfigId}
+                  selectedConfig={selectedConfig}
+                  hookedPackages={hookedPackages}
+                  shizukuReady={shizukuReady}
+                  onRestartPackage={handleRestartPackage}
+                  onDeletePackage={handleDeletePackage}
+                  onUpdateConfigField={updateConfigField}
+                  scripts={scripts}
+                  dynamicLibraries={dynamicLibraries}
+                  deviceAbi={deviceAbi}
+                  onTogglePackageLibrary={togglePackageLibrary}
+                  fridaReleases={fridaReleases}
+                  fridaReleasesLoading={fridaReleasesLoading}
+                  fridaDownloadingVersion={fridaDownloadingVersion}
+                  onFetchFridaReleases={fetchFridaReleases}
+                  onDownloadFridaGadget={handleDownloadFridaGadget}
+                />
+              )}
+
+              {currentTab === 'modules' && (
+                <ModulesScreen
+                  bundles={bundles}
+                  shizukuReady={shizukuReady}
+                  onPickAndInstallBundle={handlePickAndInstallBundle}
+                  onOpenBundleDetail={b => setSelectedBundleDetailId(b.id)}
+                  onToggleBundle={handleToggleBundle}
+                  onRestartPackage={handleRestartPackage}
+                  onDeleteBundle={handleDeleteBundle}
+                />
+              )}
+
+              {currentTab === 'scripts' && (
+                <ScriptsScreen
+                  newScriptName={newScriptName}
+                  onChangeNewScriptName={setNewScriptName}
+                  newScriptType={newScriptType}
+                  onChangeNewScriptType={setNewScriptType}
+                  newScriptCode={newScriptCode}
+                  onChangeNewScriptCode={setNewScriptCode}
+                  onAddNewScript={handleAddNewScript}
+                  scripts={scripts}
+                  selectedScriptId={selectedScriptId}
+                  selectedScript={selectedScript}
+                  onSelectScript={sc => {
+                    setSelectedScriptId(sc.id);
+                  }}
+                  onUpdateScript={(id, code) => handleUpdateScript(id, code)}
+                  onDeleteScript={handleDeleteScript}
+                  onShowToast={showToast}
+                  dynamicLibraries={dynamicLibraries}
+                  deviceAbi={deviceAbi}
+                  newLibName={newLibName}
+                  onChangeNewLibName={setNewLibName}
+                  newLibExportHint={newLibExportHint}
+                  onChangeNewLibExportHint={setNewLibExportHint}
+                  newLibStage={newLibStage}
+                  onChangeNewLibStage={setNewLibStage}
+                  newLibAbi={newLibAbi}
+                  onChangeNewLibAbi={setNewLibAbi}
+                  onPickLibraryFile={handlePickLibraryFile}
+                  onInspectLibrarySymbols={handleInspectLibrarySymbols}
+                  onDeleteLibrary={handleDeleteLibrary}
+                />
+              )}
+
+              {currentTab === 'logs' && (
+                <LogsScreen
+                  liveLogs={liveLogs}
+                  logStreaming={logStreaming}
+                  logFilterCat={logFilterCat}
+                  onChangeFilterCat={setLogFilterCat}
+                  shizukuReady={shizukuReady}
+                  onToggleLogStream={handleToggleLogStream}
+                  onRefreshLogs={hydrateRecentLogs}
+                  onClearLogs={handleClearLogs}
+                  onExportLogs={handleExportLogs}
+                />
+              )}
+
+              {currentTab === 'settings' && (
+                <SettingsScreen
+                  uiOffset={uiOffset}
+                  onChangeUiOffset={setUiOffset}
+                  remoteSettings={remoteSettings}
+                  remoteState={remoteState}
+                  remoteError={remoteError}
+                  onUpdateRemoteSetting={updateRemoteSetting}
+                  onConnectRemoteNow={() => {
+                    if (remoteSaveTimerRef.current) {
+                      clearTimeout(remoteSaveTimerRef.current);
+                      remoteSaveTimerRef.current = null;
+                    }
+                    const next = { ...remoteSettingsRef.current, enabled: true };
+                    remoteSettingsRef.current = next;
+                    setRemoteSettings(next);
+                    persistCurrentState({ remote: next, fromRemote: true });
+                    if (daemonBackendRef.current === 'privileged') {
+                      (async () => {
+                        try {
+                          await XHermesModule?.syncRemoteSnapshotToDaemon?.(JSON.stringify(buildDaemonSnapshot()));
+                          await XHermesModule?.setDaemonRemoteEnabled?.(true);
+                        } catch {}
+                      })();
+                    } else {
+                      xhmpClientRef.current?.connect(next);
+                    }
+                  }}
+                  onScanQrPair={handleScanQrPair}
+                  languageMode={languageMode}
+                  onChangeLanguageMode={updateLanguageMode}
+                  themeMode={themeMode}
+                  onChangeThemeMode={updateThemeMode}
+                  navLayout={navLayout}
+                  onChangeNavLayout={updateNavLayout}
+                  daemonRunning={daemonRunning}
+                  daemonMode={daemonMode}
+                  daemonBackend={daemonBackend}
+                  onToggleDaemon={handleToggleDaemon}
+                  onChangeDaemonMode={handleChangeDaemonMode}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                  appVersion={appVersion}
+                  updateCheck={updateCheck}
+                  onCheckForUpdates={() => handleCheckForUpdates(false)}
+                  deviceAbi={deviceAbi}
+                  moduleStatus={moduleStatus}
+                  isActive={isActive}
+                  onResetAllData={resetAllData}
+                />
+              )}
+            </AppShell>
+          </ThemeCtx.Provider>
         </I18nProvider>
       )}
     </SafeAreaProvider>
