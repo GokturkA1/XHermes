@@ -1,63 +1,16 @@
+#include "jsi_adapter_common.h"
+
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
-#include <android/log.h>
-#include <jsi/jsi.h>
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
 
-#define LOG_TAG "XHermes-FFI"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-extern "C" {
-void xhermes_emit_event(const char* topic, const char* payload);
-int xhermes_rs_has_symbol(const char* lib_path, const char* sym_name);
-char* xhermes_rs_call_symbol_json(
-    const char* lib_path,
-    const char* sym_name,
-    const char* ret_type,
-    const char* arg_types_json,
-    const char* arg_values_json
-);
-char* xhermes_rs_drain_events(uint64_t after_id);
-char* xhermes_rs_ffi_control(const char* op, const char* payload_json);
-void xhermes_rs_free_string(char* ptr);
-}
-
 namespace {
 
 std::mutex g_jsiInstallMutex;
-
-struct RustOwnedString {
-    char* ptr;
-    explicit RustOwnedString(char* p) : ptr(p) {}
-    RustOwnedString(const RustOwnedString&) = delete;
-    RustOwnedString& operator=(const RustOwnedString&) = delete;
-    RustOwnedString(RustOwnedString&& other) noexcept : ptr(other.ptr) {
-        other.ptr = nullptr;
-    }
-    RustOwnedString& operator=(RustOwnedString&& other) noexcept {
-        if (this != &other) {
-            if (ptr) xhermes_rs_free_string(ptr);
-            ptr = other.ptr;
-            other.ptr = nullptr;
-        }
-        return *this;
-    }
-    ~RustOwnedString() {
-        if (ptr) {
-            xhermes_rs_free_string(ptr);
-        }
-    }
-    const char* c_str() const {
-        return ptr ? ptr : "{\"ok\":false,\"error\":\"Null Rust string\"}";
-    }
-};
 
 #if defined(__LP64__)
 using XElfDyn = Elf64_Dyn;
@@ -67,7 +20,16 @@ using XElfDyn = Elf32_Dyn;
 using XElfHalf = Elf32_Half;
 #endif
 
-bool hasDynSymInPhdr(const struct dl_phdr_info* info, const char* symName) {
+bool isRnSharedLibraryName(const char* name) {
+    if (!name || name[0] == '\0') return false;
+    return std::strstr(name, "libjsi.so") != nullptr ||
+           std::strstr(name, "libreactnative.so") != nullptr ||
+           std::strstr(name, "libhermesvm.so") != nullptr ||
+           std::strstr(name, "libhermes.so") != nullptr ||
+           std::strstr(name, "libhermestooling.so") != nullptr;
+}
+
+bool matchDynSymInPhdr(const struct dl_phdr_info* info, const char* needle, bool exactMatch) {
     if (!info || !info->dlpi_phdr || info->dlpi_phnum == 0) return false;
     const XElfDyn* dyn = nullptr;
     for (XElfHalf i = 0; i < info->dlpi_phnum; ++i) {
@@ -84,7 +46,9 @@ bool hasDynSymInPhdr(const struct dl_phdr_info* info, const char* symName) {
         if (d->d_tag == DT_STRTAB) {
             uintptr_t ptr = static_cast<uintptr_t>(d->d_un.d_ptr);
             strtab = reinterpret_cast<const char*>(
-                ptr >= static_cast<uintptr_t>(info->dlpi_addr) ? ptr : static_cast<uintptr_t>(info->dlpi_addr) + ptr
+                ptr >= static_cast<uintptr_t>(info->dlpi_addr)
+                    ? ptr
+                    : static_cast<uintptr_t>(info->dlpi_addr) + ptr
             );
         } else if (d->d_tag == DT_STRSZ) {
             strsz = static_cast<size_t>(d->d_un.d_val);
@@ -92,21 +56,27 @@ bool hasDynSymInPhdr(const struct dl_phdr_info* info, const char* symName) {
     }
     if (!strtab || strsz == 0 || strsz > 32 * 1024 * 1024) return false;
 
-    const size_t needleLen = std::strlen(symName);
+    const size_t needleLen = std::strlen(needle);
     size_t pos = 0;
     while (pos < strsz) {
         const char* cur = strtab + pos;
         size_t len = strnlen(cur, strsz - pos);
-        if (len == needleLen && std::memcmp(cur, symName, needleLen) == 0) {
-            return true;
+        if (exactMatch) {
+            if (len == needleLen && std::memcmp(cur, needle, needleLen) == 0) {
+                return true;
+            }
+        } else {
+            if (len >= needleLen && std::strstr(cur, needle) != nullptr) {
+                return true;
+            }
         }
         pos += len + 1;
     }
     return false;
 }
 
-bool findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr) {
-    if (dlsym(RTLD_DEFAULT, symName) != nullptr) {
+bool findSymbolInRnLibs(const char* symName, bool exactMatch = true, std::string* foundInOut = nullptr) {
+    if (exactMatch && dlsym(RTLD_DEFAULT, symName) != nullptr) {
         if (foundInOut) *foundInOut = "RTLD_DEFAULT";
         return true;
     }
@@ -114,26 +84,19 @@ bool findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr) 
     // Walk loaded ELF headers directly via dl_iterate_phdr so Android linker namespaces
     // (e.g. Xposed module clns vs target app clns) and RTLD_LOCAL never hide libjsi.so symbols.
     struct PhdrCtx {
-        const char* symName;
+        const char* needle;
+        bool exactMatch;
         bool found;
         std::string foundIn;
     };
-    PhdrCtx ctx{symName, false, ""};
+    PhdrCtx ctx{symName, exactMatch, false, ""};
     dl_iterate_phdr(
         [](struct dl_phdr_info* info, size_t, void* data) -> int {
             auto* c = static_cast<PhdrCtx*>(data);
-            if (!info || !info->dlpi_name || info->dlpi_name[0] == '\0') return 0;
-            const char* name = info->dlpi_name;
-            if (!std::strstr(name, "libjsi.so") &&
-                !std::strstr(name, "libreactnative.so") &&
-                !std::strstr(name, "libhermesvm.so") &&
-                !std::strstr(name, "libhermes.so") &&
-                !std::strstr(name, "libhermestooling.so")) {
-                return 0;
-            }
-            if (hasDynSymInPhdr(info, c->symName)) {
+            if (!info || !isRnSharedLibraryName(info->dlpi_name)) return 0;
+            if (matchDynSymInPhdr(info, c->needle, c->exactMatch)) {
                 c->found = true;
-                c->foundIn = name;
+                c->foundIn = info->dlpi_name;
                 return 1;
             }
             return 0;
@@ -146,173 +109,113 @@ bool findSymbolInRnLibs(const char* symName, std::string* foundInOut = nullptr) 
     return ctx.found;
 }
 
-bool isModernJsiAbiCompatible() {
-    // RN 0.80+ introduced ICast + Runtime::castInterface and Runtime::deleteProperty(Object, Value).
-    // RN 0.84+ also added Runtime::setRuntimeDataImpl / getRuntimeDataImpl to the vtable.
-    std::string libCast, libDel, libRtData;
-    bool hasCast = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime13castInterfaceERKNS0_4UUIDE", &libCast);
-    bool hasDel = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime14deletePropertyERKNS0_6ObjectERKNS0_5ValueE", &libDel);
-    bool hasRtData = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime18setRuntimeDataImplERKNS0_4UUIDEPKvPFvS6_E", &libRtData);
+bool findSizedSymbolInRnLibs(const char* sym64, const char* sym32, std::string* foundInOut = nullptr) {
+#if defined(__LP64__)
+    return findSymbolInRnLibs(sym64, true, foundInOut);
+#else
+    return findSymbolInRnLibs(sym32, true, foundInOut);
+#endif
+}
 
-    LOGI(
-        "JSI ABI probe: castInterface=%d(%s), deleteProperty=%d(%s), setRuntimeDataImpl=%d(%s)",
-        hasCast ? 1 : 0, libCast.c_str(),
-        hasDel ? 1 : 0, libDel.c_str(),
-        hasRtData ? 1 : 0, libRtData.c_str()
+enum class JsiAbiTier {
+    Unknown,
+    Pre79,   // RN 0.75 - 0.77 (71+ virtuals, no ICast, no createObjectWithPrototype; requires positive queueMicrotask + createValueFromJsonUtf8)
+    Rn79_80, // RN 0.79 - 0.80 (80 virtuals, UTF-16 + prototype, no ICast)
+    Rn81,    // RN 0.81        (82 virtuals, ICast + setRuntimeDataImpl, no deleteProperty)
+    Rn82_85, // RN 0.82 - 0.85 (88 virtuals, ICast + setRuntimeDataImpl + deleteProperty, no IRuntime/TypedArray)
+    Rn86_89, // RN 0.86 - 0.89 (109 virtuals, IRuntime : ICast + isTypedArray + detached)
+};
+
+const char* tierName(JsiAbiTier tier) {
+    switch (tier) {
+        case JsiAbiTier::Pre79:   return "abi_pre79 (RN 0.75-0.77)";
+        case JsiAbiTier::Rn79_80: return "abi_79_80 (RN 0.79-0.80)";
+        case JsiAbiTier::Rn81:    return "abi_81 (RN 0.81)";
+        case JsiAbiTier::Rn82_85: return "abi_82_85 (RN 0.82-0.85)";
+        case JsiAbiTier::Rn86_89: return "abi_86_89 (RN 0.86-0.89)";
+        case JsiAbiTier::Unknown: return "unknown";
+    }
+    return "unknown";
+}
+
+JsiAbiTier detectJsiAbiTier() {
+    // 1. RN 0.86-0.89 anchors (IRuntime : ICast + TypedArray / ArrayBuffer::detached)
+    const bool hasIsTypedArray = findSymbolInRnLibs("_ZNK8facebook3jsi7Runtime12isTypedArrayERKNS0_6ObjectE");
+    const bool hasDetached = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime8detachedERKNS0_11ArrayBufferE");
+
+    // 2. RN 0.81+ ICast & RuntimeData anchors, RN 0.82+ deleteProperty anchor
+    const bool hasCast = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime13castInterfaceERKNS0_4UUIDE");
+    const bool hasRtData = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime18setRuntimeDataImplERKNS0_4UUIDEPKvPFvS6_E");
+    const bool hasDel = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime14deletePropertyERKNS0_6ObjectERKNS0_5ValueE");
+
+    // 3. RN 0.78+ / 0.79+ prototype & UTF-16 anchors
+    const bool hasCreateObjProto = findSymbolInRnLibs("_ZN8facebook3jsi7Runtime25createObjectWithPrototypeERKNS0_5ValueE");
+    const bool hasUtf16Prop = findSizedSymbolInRnLibs(
+        "_ZN8facebook3jsi7Runtime25createPropNameIDFromUtf16EPKDsm",
+        "_ZN8facebook3jsi7Runtime25createPropNameIDFromUtf16EPKDsj"
     );
-    return hasCast && hasDel && hasRtData;
+
+    // 4. Positive anchors for RN 0.75-0.77 (prevents matching <=0.74 or non-standard JSI)
+    const bool hasJsonUtf8 = findSizedSymbolInRnLibs(
+        "_ZN8facebook3jsi7Runtime23createValueFromJsonUtf8EPKhm",
+        "_ZN8facebook3jsi7Runtime23createValueFromJsonUtf8EPKhj"
+    );
+    const bool hasQueueMicrotask = findSymbolInRnLibs("14queueMicrotaskERK", /*exactMatch=*/false);
+
+    JsiAbiTier detected = JsiAbiTier::Unknown;
+    if (hasCast && hasIsTypedArray && hasDetached) {
+        detected = JsiAbiTier::Rn86_89;
+    } else if (hasCast && hasRtData && hasDel && !hasIsTypedArray && !hasDetached) {
+        detected = JsiAbiTier::Rn82_85;
+    } else if (hasCast && hasRtData && !hasDel && !hasIsTypedArray && !hasDetached) {
+        detected = JsiAbiTier::Rn81;
+    } else if (hasUtf16Prop && hasCreateObjProto && !hasCast && !hasRtData && !hasDel && !hasIsTypedArray) {
+        detected = JsiAbiTier::Rn79_80;
+    } else if (hasJsonUtf8 && hasQueueMicrotask && !hasCreateObjProto && !hasUtf16Prop &&
+               !hasCast && !hasRtData && !hasDel && !hasIsTypedArray) {
+        detected = JsiAbiTier::Pre79;
+    }
+
+    XH_LOGI(
+        "JSI ABI probe -> %s [typedArr=%d detached=%d cast=%d rtData=%d del=%d utf16=%d objProto=%d jsonUtf8=%d microtask=%d]",
+        tierName(detected),
+        hasIsTypedArray ? 1 : 0,
+        hasDetached ? 1 : 0,
+        hasCast ? 1 : 0,
+        hasRtData ? 1 : 0,
+        hasDel ? 1 : 0,
+        hasUtf16Prop ? 1 : 0,
+        hasCreateObjProto ? 1 : 0,
+        hasJsonUtf8 ? 1 : 0,
+        hasQueueMicrotask ? 1 : 0
+    );
+    return detected;
 }
 
 } // namespace
 
 extern "C" int xhermes_jsi_install_cpp(uintptr_t runtimePtr) {
     if (runtimePtr == 0) {
-        LOGW("xhermes_jsi_install_cpp called with null runtime pointer.");
+        XH_LOGW("xhermes_jsi_install_cpp called with null runtime pointer.");
         return 0;
     }
 
     std::lock_guard<std::mutex> lock(g_jsiInstallMutex);
 
-    if (!isModernJsiAbiCompatible()) {
-        LOGI("Target process uses pre-ICast JSI ABI; skipping direct JSI install (loopback fallback active).");
-        return 0;
+    switch (detectJsiAbiTier()) {
+        case JsiAbiTier::Rn86_89:
+            return xhermes_jsi_install_86_89(runtimePtr);
+        case JsiAbiTier::Rn82_85:
+            return xhermes_jsi_install_82_85(runtimePtr);
+        case JsiAbiTier::Rn81:
+            return xhermes_jsi_install_81(runtimePtr);
+        case JsiAbiTier::Rn79_80:
+            return xhermes_jsi_install_79_80(runtimePtr);
+        case JsiAbiTier::Pre79:
+            return xhermes_jsi_install_pre79(runtimePtr);
+        case JsiAbiTier::Unknown:
+            XH_LOGI("Target process JSI ABI did not match any verified vtable tier; using HTTP loopback fallback.");
+            return 0;
     }
-
-    try {
-        auto* rt = reinterpret_cast<facebook::jsi::Runtime*>(runtimePtr);
-        auto global = rt->global();
-        if (global.hasProperty(*rt, "__xhermesJsiCall")) {
-            return 1;
-        }
-
-        // 1. __xhermesJsiHas(libPath, symbolName) -> boolean
-        auto hasName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiHas");
-        auto hasFn = facebook::jsi::Function::createFromHostFunction(
-            *rt,
-            hasName,
-            2,
-            [](facebook::jsi::Runtime& r,
-               const facebook::jsi::Value&,
-               const facebook::jsi::Value* args,
-               size_t count) -> facebook::jsi::Value {
-                if (count < 2 || !args[0].isString() || !args[1].isString()) {
-                    return facebook::jsi::Value(false);
-                }
-                std::string libPath = args[0].asString(r).utf8(r);
-                std::string symName = args[1].asString(r).utf8(r);
-                return facebook::jsi::Value(
-                    xhermes_rs_has_symbol(libPath.c_str(), symName.c_str()) != 0
-                );
-            }
-        );
-        global.setProperty(*rt, hasName, std::move(hasFn));
-
-        // 2. __xhermesJsiCall(libPath, symbolName, retType, argTypesJson, argValuesJson) -> string (JSON)
-        auto callName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiCall");
-        auto callFn = facebook::jsi::Function::createFromHostFunction(
-            *rt,
-            callName,
-            5,
-            [](facebook::jsi::Runtime& r,
-               const facebook::jsi::Value&,
-               const facebook::jsi::Value* args,
-               size_t count) -> facebook::jsi::Value {
-                if (count < 3 || !args[0].isString() || !args[1].isString() || !args[2].isString()) {
-                    return facebook::jsi::String::createFromUtf8(
-                        r, "{\"ok\":false,\"error\":\"Invalid JSI FFI arguments\"}"
-                    );
-                }
-                std::string libPath = args[0].asString(r).utf8(r);
-                std::string symName = args[1].asString(r).utf8(r);
-                std::string retType = args[2].asString(r).utf8(r);
-                std::string typesJson = (count >= 4 && args[3].isString()) ? args[3].asString(r).utf8(r) : "[]";
-                std::string valsJson = (count >= 5 && args[4].isString()) ? args[4].asString(r).utf8(r) : "[]";
-
-                RustOwnedString res(xhermes_rs_call_symbol_json(
-                    libPath.c_str(),
-                    symName.c_str(),
-                    retType.c_str(),
-                    typesJson.c_str(),
-                    valsJson.c_str()
-                ));
-                return facebook::jsi::String::createFromUtf8(r, res.c_str());
-            }
-        );
-        global.setProperty(*rt, callName, std::move(callFn));
-
-        // 3. __xhermesJsiEvents(afterId) -> string (JSON)
-        auto eventsName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiEvents");
-        auto eventsFn = facebook::jsi::Function::createFromHostFunction(
-            *rt,
-            eventsName,
-            1,
-            [](facebook::jsi::Runtime& r,
-               const facebook::jsi::Value&,
-               const facebook::jsi::Value* args,
-               size_t count) -> facebook::jsi::Value {
-                uint64_t afterId = 0;
-                if (count >= 1 && args[0].isNumber()) {
-                    double d = args[0].asNumber();
-                    if (std::isfinite(d) && d > 0.0 && d < 18446744073709551616.0) {
-                        afterId = static_cast<uint64_t>(d);
-                    }
-                }
-                RustOwnedString res(xhermes_rs_drain_events(afterId));
-                return facebook::jsi::String::createFromUtf8(r, res.c_str());
-            }
-        );
-        global.setProperty(*rt, eventsName, std::move(eventsFn));
-
-        // 4. __xhermesJsiEmit(topic, payload) -> boolean
-        auto emitName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiEmit");
-        auto emitFn = facebook::jsi::Function::createFromHostFunction(
-            *rt,
-            emitName,
-            2,
-            [](facebook::jsi::Runtime& r,
-               const facebook::jsi::Value&,
-               const facebook::jsi::Value* args,
-               size_t count) -> facebook::jsi::Value {
-                std::string topic = (count >= 1 && args[0].isString()) ? args[0].asString(r).utf8(r) : "";
-                std::string payload = (count >= 2 && args[1].isString()) ? args[1].asString(r).utf8(r) : "";
-                xhermes_emit_event(topic.c_str(), payload.c_str());
-                return facebook::jsi::Value(true);
-            }
-        );
-        global.setProperty(*rt, emitName, std::move(emitFn));
-
-        // 5. __xhermesJsiCtl(op, payloadJson) -> string (JSON)
-        auto ctlName = facebook::jsi::PropNameID::forAscii(*rt, "__xhermesJsiCtl");
-        auto ctlFn = facebook::jsi::Function::createFromHostFunction(
-            *rt,
-            ctlName,
-            2,
-            [](facebook::jsi::Runtime& r,
-               const facebook::jsi::Value&,
-               const facebook::jsi::Value* args,
-               size_t count) -> facebook::jsi::Value {
-                if (count < 1 || !args[0].isString()) {
-                    return facebook::jsi::String::createFromUtf8(
-                        r, "{\"ok\":false,\"error\":\"Invalid JSI control operation\"}"
-                    );
-                }
-                std::string op = args[0].asString(r).utf8(r);
-                std::string payloadJson = (count >= 2 && args[1].isString())
-                    ? args[1].asString(r).utf8(r)
-                    : "{}";
-                RustOwnedString res(xhermes_rs_ffi_control(op.c_str(), payloadJson.c_str()));
-                return facebook::jsi::String::createFromUtf8(r, res.c_str());
-            }
-        );
-        global.setProperty(*rt, ctlName, std::move(ctlFn));
-
-        LOGI("Installed Rust-backed synchronous JSI HostFunctions (__xhermesJsiCall/Has/Events/Emit/Ctl) on Hermes runtime.");
-        return 1;
-    } catch (const std::exception& e) {
-        LOGE("xhermes_jsi_install_cpp exception: %s", e.what());
-        return 0;
-    } catch (...) {
-        LOGE("xhermes_jsi_install_cpp unknown exception.");
-        return 0;
-    }
+    return 0;
 }
