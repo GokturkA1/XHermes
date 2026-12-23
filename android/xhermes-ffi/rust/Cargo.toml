@@ -3,7 +3,7 @@ name = "xhermes_ffi_core"
 version = "2.3.2"
 edition = "2021"
 description = "Memory-safe Rust FFI (libffi) & Native Event core for XHermes"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "xhermes_ffi_core"
