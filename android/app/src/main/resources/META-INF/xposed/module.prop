@@ -1,7 +1,7 @@
 id=net.gokturka.xhermes.module
 name=XHermes
-version=v3.0.1
-versionCode=301
+version=v3.1.0
+versionCode=310
 author=GokturkA
 description=React Native (Hermes/JSC) JS & Native (.so) enjeksiyonu, Frida Gadget, Canlı REPL, WebView izolasyonu ve uzak yönetim modülü.
 minApiVersion=101
