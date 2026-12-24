@@ -159,10 +159,6 @@ jobs:
           ./gradlew ${{ steps.profile.outputs.gradle_tasks }} :app:printBuildMetadata --no-daemon --build-cache \
             -PreactNativeArchitectures=${{ steps.profile.outputs.target_abis }}
 
-      - name: Cleanup Release Keystore
-        if: always()
-        run: rm -f android/app/release.keystore
-
       - name: Verify native libraries & Rust FFI exports in Release APK
         env:
           TARGET_ABIS: ${{ steps.profile.outputs.target_abis }}
@@ -195,6 +191,41 @@ jobs:
           fi
           rm -rf "${TMP_SO}"
 
+      - name: Build per-ABI Release APKs (tag releases)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+          XHERMES_KEYSTORE_PATH: release.keystore
+          XHERMES_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          XHERMES_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          XHERMES_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist-apks
+          # Preserve universal Release APK before per-ABI builds overwrite app-release.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "dist-apks/XHermes-${TAG}-release.apk"
+
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            echo "Building single-ABI Release APK for ${abi}..."
+            (
+              cd android
+              ./gradlew :app:assembleRelease --no-daemon --build-cache -PreactNativeArchitectures="${abi}"
+            )
+            OUT_APK="dist-apks/XHermes-${TAG}-${abi}-release.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "${OUT_APK}"
+            unzip -l "${OUT_APK}" | grep -q "lib/${abi}/libappmodules.so"
+            unzip -l "${OUT_APK}" | grep -q "lib/${abi}/libxhermes_ffi.so"
+            for other in arm64-v8a armeabi-v7a x86_64 x86; do
+              if [ "${other}" != "${abi}" ] && unzip -l "${OUT_APK}" | grep -q "lib/${other}/"; then
+                echo "ERROR: ${OUT_APK} unexpectedly contains lib/${other}/!" >&2
+                exit 1
+              fi
+            done
+          done
+
+      - name: Cleanup Release Keystore
+        if: always()
+        run: rm -f android/app/release.keystore
+
       - name: Prepare APK artifacts & build-info.json
         id: artifacts
         env:
@@ -219,7 +250,7 @@ jobs:
             PREFIX="XHermes-${SAFE_VERSION}-${TARGET_ABIS}"
           fi
 
-          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+          if [ ! -f "dist-apks/${PREFIX}-release.apk" ] && [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
             cp android/app/build/outputs/apk/release/app-release.apk "dist-apks/${PREFIX}-release.apk"
           fi
           if [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
@@ -315,7 +346,10 @@ jobs:
             exit 1
           fi
 
-          RELEASE_APK="$(find dist-apks -maxdepth 1 -type f -name '*-release.apk' | head -n 1)"
+          RELEASE_APK="dist-apks/XHermes-${MAIN_TAG}-release.apk"
+          if [ ! -f "${RELEASE_APK}" ]; then
+            RELEASE_APK="$(find dist-apks -maxdepth 1 -type f -name '*-release.apk' | head -n 1)"
+          fi
           if [ -z "${RELEASE_APK}" ] || [ ! -f "${RELEASE_APK}" ]; then
             echo "ERROR: Release APK not found under dist-apks/" >&2
             exit 1
