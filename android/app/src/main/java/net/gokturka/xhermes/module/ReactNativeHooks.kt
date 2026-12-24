@@ -99,7 +99,8 @@ internal class ReactNativeHooks(
             }
         } catch (_: Throwable) {}
 
-        var hookedAny = false
+        var legacyHooked = false
+        var bridgelessHooked = false
 
         // 1. Legacy: CatalystInstanceImpl.loadScriptFromAssets
         try {
@@ -132,9 +133,13 @@ internal class ReactNativeHooks(
                 }
             }
             XLog.i("XHermes: Legacy API (CatalystInstanceImpl.loadScriptFromAssets) hooked successfully.")
-            hookedAny = true
+            legacyHooked = true
         } catch (t: Throwable) {
-            XLog.i("XHermes: CatalystInstanceImpl.loadScriptFromAssets hook failed: " + t.message)
+            if (t is ClassNotFoundException) {
+                XLog.d("XHermes: Legacy CatalystInstanceImpl not present in this app.")
+            } else {
+                XLog.i("XHermes: CatalystInstanceImpl.loadScriptFromAssets hook skipped: ${t.message}")
+            }
         }
 
         // 2. Bridgeless: ReactInstance.loadJSBundle
@@ -163,10 +168,18 @@ internal class ReactNativeHooks(
                 }
             }
             XLog.i("XHermes: Bridgeless API (ReactInstance.loadJSBundle) hooked successfully.")
-            hookedAny = true
+            bridgelessHooked = true
         } catch (t: Throwable) {
-            XLog.i("XHermes: ReactInstance.loadJSBundle hook failed: " + t.message)
+            if (legacyHooked && t is ClassNotFoundException) {
+                XLog.d("XHermes: Bridgeless ReactInstance not present (Legacy RN active).")
+            } else if (t is ClassNotFoundException) {
+                XLog.d("XHermes: Bridgeless ReactInstance not present in this app.")
+            } else {
+                XLog.i("XHermes: ReactInstance.loadJSBundle hook skipped: ${t.message}")
+            }
         }
+
+        val hookedAny = legacyHooked || bridgelessHooked
 
         if (hookedAny && rnHooksInstalled.compareAndSet(false, true)) {
             setupUniversalAssetAndUIProtection(classLoader)

@@ -96,7 +96,7 @@ object XposedRemoteStore {
         var svc = activeService
         if (svc == null) {
             try {
-                bindLatch.await(450L, TimeUnit.MILLISECONDS)
+                bindLatch.await(2000L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
@@ -104,12 +104,17 @@ object XposedRemoteStore {
         }
         if (svc != null) {
             publishReplEndpointNow(appCtx, svc)
+        } else {
+            Log.w(TAG, "ensureReplReady: XposedService not bound yet; loopback REPL endpoint could not be published.")
         }
     }
 
     private fun publishReplEndpointNow(context: Context, service: XposedService) {
         try {
-            if ((service.frameworkProperties and XposedService.PROP_CAP_REMOTE) == 0L) return
+            if ((service.frameworkProperties and XposedService.PROP_CAP_REMOTE) == 0L) {
+                Log.w(TAG, "publishReplEndpointNow: framework lacks PROP_CAP_REMOTE; skipping RemotePreferences publish.")
+                return
+            }
             val endpoint = ReplLoopbackServer.ensureStarted(context) ?: return
             val replPrefs = service.getRemotePreferences(RemoteIpcNames.REMOTE_REPL_GROUP)
             val curPort = try { replPrefs.getInt(RemoteIpcNames.KEY_REPL_PORT, 0) } catch (_: Throwable) { 0 }
@@ -118,7 +123,7 @@ object XposedRemoteStore {
                 replPrefs.edit()
                     .putInt(RemoteIpcNames.KEY_REPL_PORT, endpoint.first)
                     .putString(RemoteIpcNames.KEY_REPL_TOKEN, endpoint.second)
-                    .apply()
+                    .commit()
                 Log.i(TAG, "Published loopback REPL endpoint (127.0.0.1:${endpoint.first}) to LibXposed RemotePreferences.")
             }
         } catch (t: Throwable) {

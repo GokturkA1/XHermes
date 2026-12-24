@@ -1,0 +1,5 @@
+• Android 11+ AppsFilter altında REPL zaman aşımı ham 127.0.0.1 soketleri ve senkron RemotePreferences commit ile düzeltildi.
+• Ayrıcalıklı AIDL daemon modundaki çift log satırı sorunu giderildi.
+• Pre-bundle betikleri için güvenli Hermes console stub'ı eklendi.
+• Legacy RN hook log gürültüsü azaltıldı; CodeEditor araç çubuğu ve LogsScreen filtre kırpılmaları düzeltildi.
+• Universal APK'ya ek olarak 4 tekli ABI release APK'sı (<30 MB) eklendi.

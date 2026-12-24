@@ -6,6 +6,40 @@ package net.gokturka.xhermes.module
  */
 internal object HermesPreludeTransportJs {
     const val CORE_TRANSPORT_JS: String = """
+  if (typeof root.console === 'undefined') {
+    var _preLog = function(level) {
+      return function() {
+        try {
+          if (typeof root.nativeLoggingHook === 'function') {
+            var parts = [];
+            for (var i = 0; i < arguments.length; i++) {
+              var a = arguments[i];
+              parts.push(typeof a === 'string' ? a : (function(v) {
+                try { return JSON.stringify(v); } catch (_) { return String(v); }
+              })(a));
+            }
+            root.nativeLoggingHook(parts.join(' '), level);
+          }
+        } catch (_) {}
+      };
+    };
+    root.console = {
+      log: _preLog(1),
+      info: _preLog(1),
+      debug: _preLog(0),
+      warn: _preLog(2),
+      error: _preLog(3),
+      trace: _preLog(1),
+      assert: function(cond) {
+        if (!cond) {
+          var rest = Array.prototype.slice.call(arguments, 1);
+          _preLog(3).apply(null, rest.length ? rest : ['Assertion failed']);
+        }
+      },
+      __xhermesStub: true
+    };
+  }
+
   function findLib(nameOrId) {
     if (!nameOrId) return null;
     for (var i = 0; i < libs.length; i++) {

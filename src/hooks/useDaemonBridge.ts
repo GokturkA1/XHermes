@@ -264,7 +264,10 @@ export function useDaemonBridge({
     const logSub = emitter.addListener('XHermesLogEntry', (entry: any) => {
       if (!entry) return;
       appendLiveLog(entry);
-      xhmpClientRef.current?.notify('logs.entry', entry);
+      // In privileged AIDL daemon mode, XHermesShizukuService already forwards logs.entry directly over WebSocket.
+      if (daemonBackendRef.current !== 'privileged') {
+        xhmpClientRef.current?.notify('logs.entry', entry);
+      }
     });
     const shizukuSub = emitter.addListener('XHermesShizukuStateChanged', (raw: string) => {
       try {

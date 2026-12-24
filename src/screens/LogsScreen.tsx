@@ -1,5 +1,5 @@
 import React, { useContext, useMemo } from 'react';
-import { FlatList, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Platform, Text, TouchableOpacity, View } from 'react-native';
 import { Pill } from '../components/UiPrimitives';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
@@ -105,7 +105,7 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
           </TouchableOpacity>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 4, marginTop: 10 }}>
           {([
             { k: 'all', label: t('logs.filterAll') },
             { k: 'xhermes', label: 'XHermes' },
@@ -120,7 +120,7 @@ export const LogsScreen: React.FC<LogsScreenProps> = ({
               onPress={() => onChangeFilterCat(f.k)}
             />
           ))}
-        </ScrollView>
+        </View>
       </View>
 
       <FlatList

@@ -1,0 +1,5 @@
+• Fixed Live Hermes REPL timeout under Android 11+ AppsFilter by using raw 127.0.0.1 sockets in TargetReplClient and synchronous RemotePreferences commit.
+• Fixed duplicate log lines in privileged AIDL daemon mode.
+• Added a safe pre-bundle console stub in the Hermes prelude for early scripts.
+• Reduced legacy React Native hook log noise and fixed UI clipping in CodeEditor toolbar and LogsScreen filters.
+• Added single-ABI release APKs (<30 MB each) alongside the universal release APK.

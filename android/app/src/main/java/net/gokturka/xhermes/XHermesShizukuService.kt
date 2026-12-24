@@ -428,7 +428,12 @@ class XHermesShizukuService() : IXHermesShizukuService.Stub() {
                                     }
                                 }
                                 try {
-                                    relayLogSink?.invoke(parsed)
+                                    val sink = relayLogSink
+                                    if (sink != null) {
+                                        sink.invoke(parsed)
+                                    } else if (activeCallback != null) {
+                                        xhmpRelay.sendNotification("logs.entry", parsed.toString())
+                                    }
                                 } catch (_: Throwable) {}
                             }
                             val cb = activeCallback
