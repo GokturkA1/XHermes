@@ -1,0 +1,2 @@
+• Fixed missing local React Native assets (require('./img.png')) after hook injection by preserving and restoring mSourceURL across Legacy (CatalystInstanceImpl) and Bridgeless (ReactInstance) bundle hooks.
+• Added -PIS_FDROID=true build flag with FridaGadgetDownloader stub and RN feature gates for official F-Droid build compliance.

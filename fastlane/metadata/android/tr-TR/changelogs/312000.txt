@@ -1,0 +1,2 @@
+• Hook sonrası kaybolan yerel React Native görselleri (require('./img.png')), Legacy (CatalystInstanceImpl) ve Bridgeless (ReactInstance) kancalarında mSourceURL korunup geri yüklenerek düzeltildi.
+• Resmi F-Droid derleme uyumu için -PIS_FDROID=true bayrağı, FridaGadgetDownloader stub'ı ve RN özellik kısıtlamaları eklendi.

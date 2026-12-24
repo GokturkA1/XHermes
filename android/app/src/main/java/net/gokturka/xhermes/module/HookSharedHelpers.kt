@@ -341,7 +341,72 @@ object HookSharedHelpers {
         }
     }
 
-    private fun invokeLoadScriptFromFile(catalystInstance: Any, path: String, loadSynchronously: Boolean) {
+    private fun findSourceUrlField(target: Any): java.lang.reflect.Field? {
+        var cur: Class<*>? = target.javaClass
+        while (cur != null && cur != Any::class.java) {
+            for (name in arrayOf("mSourceURL", "sourceURL")) {
+                try {
+                    val f = cur.getDeclaredField(name)
+                    if (f.type == String::class.java) {
+                        f.isAccessible = true
+                        return f
+                    }
+                } catch (_: NoSuchFieldException) {}
+            }
+            cur = cur.superclass
+        }
+        return null
+    }
+
+    fun readSourceUrl(rnHost: Any): String? {
+        try {
+            val getter = rnHost.javaClass.getMethod("getSourceURL")
+            val v = getter.invoke(rnHost) as? String
+            if (!v.isNullOrBlank()) return v
+        } catch (_: Throwable) {}
+        try {
+            val v = findSourceUrlField(rnHost)?.get(rnHost) as? String
+            if (!v.isNullOrBlank()) return v
+        } catch (_: Throwable) {}
+        return null
+    }
+
+    fun restoreSourceUrl(rnHost: Any, originalSourceUrl: String?): Boolean {
+        if (originalSourceUrl.isNullOrBlank()) return false
+        var restored = false
+        try {
+            val field = findSourceUrlField(rnHost)
+            if (field != null) {
+                field.set(rnHost, originalSourceUrl)
+                restored = true
+            }
+        } catch (_: Throwable) {}
+        // Also restore cached mSourceURL on BridgelessReactContext / ReactContext if referenced
+        try {
+            var cur: Class<*>? = rnHost.javaClass
+            while (cur != null && cur != Any::class.java) {
+                for (ctxFieldName in arrayOf("mBridgelessReactContext", "mReactContext")) {
+                    try {
+                        val cf = cur.getDeclaredField(ctxFieldName)
+                        cf.isAccessible = true
+                        val ctxObj = cf.get(rnHost)
+                        if (ctxObj != null) {
+                            findSourceUrlField(ctxObj)?.set(ctxObj, originalSourceUrl)
+                        }
+                    } catch (_: Throwable) {}
+                }
+                cur = cur.superclass
+            }
+        } catch (_: Throwable) {}
+        return restored || readSourceUrl(rnHost) == originalSourceUrl
+    }
+
+    private fun invokeLoadScriptFromFile(
+        catalystInstance: Any,
+        path: String,
+        loadSynchronously: Boolean,
+        originalSourceUrl: String? = null,
+    ) {
         val fileLoadMethod = findAccessibleMethod(
             catalystInstance.javaClass,
             "loadScriptFromFile",
@@ -349,10 +414,25 @@ object HookSharedHelpers {
             String::class.java,
             Boolean::class.javaPrimitiveType!!
         )
-        fileLoadMethod.invoke(catalystInstance, path, path, loadSynchronously)
+        // Preserve readable script path in stack traces when we can restore mSourceURL afterwards;
+        // if mSourceURL is obfuscated/unlocatable, pass originalSourceUrl directly so local assets never break.
+        val canRestoreField = originalSourceUrl != null && findSourceUrlField(catalystInstance) != null
+        val sourceUrlArg = if (canRestoreField) path else (originalSourceUrl ?: path)
+        try {
+            fileLoadMethod.invoke(catalystInstance, path, sourceUrlArg, loadSynchronously)
+        } finally {
+            if (originalSourceUrl != null) {
+                restoreSourceUrl(catalystInstance, originalSourceUrl)
+            }
+        }
     }
 
-    private fun invokeBridgelessFileLoad(reactInstance: Any, jsBundleLoaderClass: Class<*>, path: String) {
+    private fun invokeBridgelessFileLoad(
+        reactInstance: Any,
+        jsBundleLoaderClass: Class<*>,
+        path: String,
+        originalSourceUrl: String? = null,
+    ) {
         val createFileLoaderMethod = findAccessibleMethod(
             jsBundleLoaderClass,
             "createFileLoader",
@@ -360,18 +440,31 @@ object HookSharedHelpers {
             String::class.java,
             Boolean::class.javaPrimitiveType!!
         )
-        val loader = createFileLoaderMethod.invoke(null, path, path, false)
+        val canRestoreField = originalSourceUrl != null && findSourceUrlField(reactInstance) != null
+        val sourceUrlArg = if (canRestoreField) path else (originalSourceUrl ?: path)
+        val loader = createFileLoaderMethod.invoke(null, path, sourceUrlArg, false)
         val loadMethod = findAccessibleMethod(reactInstance.javaClass, "loadJSBundle", jsBundleLoaderClass)
-        loadMethod.invoke(reactInstance, loader)
+        try {
+            loadMethod.invoke(reactInstance, loader)
+        } finally {
+            if (originalSourceUrl != null) {
+                restoreSourceUrl(reactInstance, originalSourceUrl)
+            }
+        }
     }
 
-    fun doPreInjection(appCtx: Context?, catalystInstance: Any, loadSynchronously: Boolean) {
+    fun doPreInjection(
+        appCtx: Context?,
+        catalystInstance: Any,
+        loadSynchronously: Boolean,
+        originalSourceUrl: String? = null,
+    ) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
             tryInstallJsiBridge(catalystInstance)
             val preludePath = appCtx?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
-                invokeLoadScriptFromFile(catalystInstance, preludePath, loadSynchronously)
+                invokeLoadScriptFromFile(catalystInstance, preludePath, loadSynchronously, originalSourceUrl)
                 XLog.i("XHermes: (Legacy) Injected Hermes runtime prelude (__XHermes).")
             }
         } catch (t: Throwable) {
@@ -382,20 +475,25 @@ object HookSharedHelpers {
         if (ConfigManager.preScriptEnabled && prePath != null) {
             try {
                 XLog.i("XHermes: (Legacy) Loading pre-injection JS payload: $prePath")
-                invokeLoadScriptFromFile(catalystInstance, prePath, loadSynchronously)
+                invokeLoadScriptFromFile(catalystInstance, prePath, loadSynchronously, originalSourceUrl)
             } catch (t: Throwable) {
                 XLog.e("Legacy pre-injection failed", t)
             }
         }
     }
 
-    fun doPostInjection(appCtx: Context?, catalystInstance: Any, loadSynchronously: Boolean) {
+    fun doPostInjection(
+        appCtx: Context?,
+        catalystInstance: Any,
+        loadSynchronously: Boolean,
+        originalSourceUrl: String? = null,
+    ) {
         try {
             ConfigManager.loadLibrariesForStage("after_bundle")
             // Always run lightweight post-bootstrap so REPL & pre-script onEvent pollers start after InitializeCore
             val bootstrapPath = appCtx?.let { ConfigManager.writePostBootstrapFile(it) }
             if (bootstrapPath != null) {
-                invokeLoadScriptFromFile(catalystInstance, bootstrapPath, loadSynchronously)
+                invokeLoadScriptFromFile(catalystInstance, bootstrapPath, loadSynchronously, originalSourceUrl)
             }
         } catch (t: Throwable) {
             XLog.e("Legacy post-bootstrap / after_bundle library injection failed", t)
@@ -405,20 +503,25 @@ object HookSharedHelpers {
         if (ConfigManager.postScriptEnabled && postPath != null) {
             try {
                 XLog.i("XHermes: (Legacy) Loading post-injection JS payload: $postPath")
-                invokeLoadScriptFromFile(catalystInstance, postPath, loadSynchronously)
+                invokeLoadScriptFromFile(catalystInstance, postPath, loadSynchronously, originalSourceUrl)
             } catch (t: Throwable) {
                 XLog.e("Legacy post-injection failed", t)
             }
         }
     }
 
-    fun doPreInjectionBridgeless(appCtx: Context?, reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+    fun doPreInjectionBridgeless(
+        appCtx: Context?,
+        reactInstance: Any,
+        jsBundleLoaderClass: Class<*>,
+        originalSourceUrl: String? = null,
+    ) {
         try {
             ConfigManager.loadLibrariesForStage("before_bundle")
             tryInstallJsiBridge(reactInstance)
             val preludePath = appCtx?.let { ConfigManager.writeHermesPreludeFile(it) }
             if (preludePath != null) {
-                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, preludePath)
+                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, preludePath, originalSourceUrl)
                 XLog.i("XHermes: (Bridgeless) Injected Hermes runtime prelude (__XHermes).")
             }
         } catch (t: Throwable) {
@@ -429,20 +532,25 @@ object HookSharedHelpers {
         if (ConfigManager.preScriptEnabled && prePath != null) {
             try {
                 XLog.i("XHermes: (Bridgeless) Loading pre-injection JS payload: $prePath")
-                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, prePath)
+                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, prePath, originalSourceUrl)
             } catch (t: Throwable) {
                 XLog.e("Bridgeless pre-injection failed", t)
             }
         }
     }
 
-    fun doPostInjectionBridgeless(appCtx: Context?, reactInstance: Any, jsBundleLoaderClass: Class<*>) {
+    fun doPostInjectionBridgeless(
+        appCtx: Context?,
+        reactInstance: Any,
+        jsBundleLoaderClass: Class<*>,
+        originalSourceUrl: String? = null,
+    ) {
         try {
             ConfigManager.loadLibrariesForStage("after_bundle")
             // Always run lightweight post-bootstrap so REPL & pre-script onEvent pollers start after InitializeCore
             val bootstrapPath = appCtx?.let { ConfigManager.writePostBootstrapFile(it) }
             if (bootstrapPath != null) {
-                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, bootstrapPath)
+                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, bootstrapPath, originalSourceUrl)
             }
         } catch (t: Throwable) {
             XLog.e("Bridgeless post-bootstrap / after_bundle library injection failed", t)
@@ -452,7 +560,7 @@ object HookSharedHelpers {
         if (ConfigManager.postScriptEnabled && postPath != null) {
             try {
                 XLog.i("XHermes: (Bridgeless) Loading post-injection JS payload: $postPath")
-                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, postPath)
+                invokeBridgelessFileLoad(reactInstance, jsBundleLoaderClass, postPath, originalSourceUrl)
             } catch (t: Throwable) {
                 XLog.e("Bridgeless post-injection failed", t)
             }

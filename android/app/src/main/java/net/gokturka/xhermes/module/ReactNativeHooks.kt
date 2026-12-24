@@ -114,21 +114,27 @@ internal class ReactNativeHooks(
             safeHookMethod(loadMethod).intercept { chain ->
                 if (HookGuard.isInHook.get() == true) return@intercept chain.proceed()
                 val thisObj = chain.thisObject ?: return@intercept chain.proceed()
+                val originalAssetUrl = (chain.args.getOrNull(1) as? String)?.takeIf { it.isNotBlank() }
                 val loadSynchronously = (chain.args.getOrNull(2) as? Boolean) ?: false
+                var resolvedSourceUrl: String? = originalAssetUrl
                 try {
                     HookGuard.isInHook.set(true)
                     XLog.i("XHermes: CatalystInstanceImpl.loadScriptFromAssets called. Executing pre-injection...")
-                    HookSharedHelpers.doPreInjection(appContextProvider(), thisObj, loadSynchronously)
+                    HookSharedHelpers.doPreInjection(appContextProvider(), thisObj, loadSynchronously, originalAssetUrl)
                     val result = if (ConfigManager.blockOriginalBundle) {
                         XLog.i("XHermes: Blocking original bundle load.")
                         null
                     } else {
                         chain.proceed()
                     }
+                    resolvedSourceUrl = HookSharedHelpers.readSourceUrl(thisObj) ?: originalAssetUrl
                     XLog.i("XHermes: CatalystInstanceImpl.loadScriptFromAssets completed. Executing post-injection...")
-                    HookSharedHelpers.doPostInjection(appContextProvider(), thisObj, loadSynchronously)
+                    HookSharedHelpers.doPostInjection(appContextProvider(), thisObj, loadSynchronously, resolvedSourceUrl)
                     result
                 } finally {
+                    if (resolvedSourceUrl != null) {
+                        HookSharedHelpers.restoreSourceUrl(thisObj, resolvedSourceUrl)
+                    }
                     HookGuard.isInHook.set(false)
                 }
             }
@@ -150,20 +156,28 @@ internal class ReactNativeHooks(
             safeHookMethod(loadMethod).intercept { chain ->
                 if (HookGuard.isInHook.get() == true) return@intercept chain.proceed()
                 val thisObj = chain.thisObject ?: return@intercept chain.proceed()
+                val preSourceUrl = HookSharedHelpers.readSourceUrl(thisObj)
+                var resolvedSourceUrl: String? = preSourceUrl
                 try {
                     HookGuard.isInHook.set(true)
                     XLog.i("XHermes: ReactInstance.loadJSBundle called. Executing pre-injection...")
-                    HookSharedHelpers.doPreInjectionBridgeless(appContextProvider(), thisObj, jsBundleLoaderClass)
+                    HookSharedHelpers.doPreInjectionBridgeless(appContextProvider(), thisObj, jsBundleLoaderClass, preSourceUrl)
                     val result = if (ConfigManager.blockOriginalBundle) {
                         XLog.i("XHermes: Blocking original bundle load (Bridgeless).")
                         null
                     } else {
                         chain.proceed()
                     }
+                    resolvedSourceUrl = (result as? String)?.takeIf { it.isNotBlank() }
+                        ?: HookSharedHelpers.readSourceUrl(thisObj)
+                        ?: preSourceUrl
                     XLog.i("XHermes: ReactInstance.loadJSBundle completed. Executing post-injection...")
-                    HookSharedHelpers.doPostInjectionBridgeless(appContextProvider(), thisObj, jsBundleLoaderClass)
+                    HookSharedHelpers.doPostInjectionBridgeless(appContextProvider(), thisObj, jsBundleLoaderClass, resolvedSourceUrl)
                     result
                 } finally {
+                    if (resolvedSourceUrl != null) {
+                        HookSharedHelpers.restoreSourceUrl(thisObj, resolvedSourceUrl)
+                    }
                     HookGuard.isInHook.set(false)
                 }
             }
