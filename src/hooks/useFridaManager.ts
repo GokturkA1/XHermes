@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { NativeModules } from 'react-native';
 import type { DialogTone } from '../components/ConfirmDialog';
+import { IS_FDROID } from '../constants/buildFlags';
 import { fetchWithTimeout } from './useUpdateChecker';
 import type {
   DynamicLibrary,
@@ -42,6 +43,7 @@ export function useFridaManager({
   const [fridaDownloadingVersion, setFridaDownloadingVersion] = useState<string | null>(null);
 
   const fetchFridaReleases = useCallback(async () => {
+    if (IS_FDROID) return;
     setFridaReleasesLoading(true);
     try {
       const res = await fetchWithTimeout('https://api.github.com/repos/frida/frida/releases?per_page=8', {
@@ -84,7 +86,7 @@ export function useFridaManager({
 
   const handleDownloadFridaGadget = useCallback(
     async (version: string, downloadUrl?: string) => {
-      if (fridaDownloadingVersion) return;
+      if (IS_FDROID || fridaDownloadingVersion) return;
       if (!XHermesModule?.downloadFridaGadget) {
         showNotice(t('common.error'), t('notice.fridaDownloadErrorTitle'), 'danger');
         return;

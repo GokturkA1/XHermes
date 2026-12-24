@@ -106,10 +106,11 @@ if (exactTag.isEmpty()) {
     commitsSinceTag = countStr.isInteger() ? countStr.toInteger() : 0
 }
 
+def isFdroid = (findProperty("IS_FDROID") ?: System.getenv("IS_FDROID") ?: "false").toString().toBoolean()
 def isCi = (System.getenv("CI") == "true") || (System.getenv("GITHUB_ACTIONS") == "true") || (System.getenv("JENKINS_URL") != null)
 def isPr = (System.getenv("GITHUB_EVENT_NAME") == "pull_request") || (System.getenv("CHANGE_ID") != null)
 def buildChannel = (findProperty("XHERMES_CHANNEL") ?: System.getenv("XHERMES_CHANNEL") ?: (
-    !exactTag.isEmpty() ? "stable" : (isPr ? "pr" : (isCi ? "ci" : "local"))
+    (githubRef.isEmpty() && isFdroid) ? "fdroid" : (!exactTag.isEmpty() ? "stable" : (isPr ? "pr" : (isCi ? "ci" : "local")))
 )).toString().trim()
 
 def ciBuildNumber = (findProperty("XHERMES_BUILD_NUMBER") ?: System.getenv("XHERMES_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: System.getenv("BUILD_NUMBER") ?: "${commitsSinceTag}").toString().trim()
@@ -117,7 +118,7 @@ def buildTime = (findProperty("XHERMES_BUILD_TIME") ?: System.getenv("XHERMES_BU
 def builtAbis = (findProperty("reactNativeArchitectures") ?: "armeabi-v7a,arm64-v8a,x86,x86_64").toString().trim()
 
 def computedVersionCode = (baseVersionCode * 1000) + Math.min(Math.max(commitsSinceTag, 0), 999)
-def computedVersionName = buildChannel == "stable"
+def computedVersionName = (buildChannel == "stable" || (buildChannel == "fdroid" && !exactTag.isEmpty()))
     ? baseVersionName
     : (buildChannel == "local"
         ? "${baseVersionName}-local+${gitSha}"
@@ -129,6 +130,11 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "net.gokturka.xhermes"
+    sourceSets {
+        main {
+            java.srcDir(isFdroid ? "src/fdroid/java" : "src/standard/java")
+        }
+    }
     buildFeatures {
         aidl true
         buildConfig true
@@ -139,6 +145,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode computedVersionCode
         versionName computedVersionName
+        buildConfigField "boolean", "IS_FDROID", isFdroid.toString()
         buildConfigField "String", "XHERMES_BASE_VERSION", "\"${baseVersionName}\""
         buildConfigField "String", "XHERMES_BUILD_CHANNEL", "\"${buildChannel}\""
         buildConfigField "String", "XHERMES_GIT_SHA", "\"${gitSha}\""

@@ -1,6 +1,7 @@
 import React, { useContext, useState } from 'react';
 import { Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Pill, SettingRow } from '../components/UiPrimitives';
+import { IS_FDROID } from '../constants/buildFlags';
 import { LanguageMode, useI18n } from '../i18n';
 import { NavLayoutMode, ThemeCtx, ThemeMode } from '../theme/theme';
 import {
@@ -333,48 +334,50 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         </View>
       </View>
 
-      {/* Update Checker */}
-      <View style={s.card}>
-        <Text style={s.cardTitle}>{t('settings.updateTitle')}</Text>
-        <Text style={s.cardDesc}>
-          {t('settings.currentVersion', { version: appVersion.versionName, code: appVersion.versionCode })}
-        </Text>
-        {Boolean(updateCheck.error) && (
-          <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>
-            {t('common.error')}: {updateCheck.error}
+      {/* Update Checker (disabled in F-Droid builds) */}
+      {!IS_FDROID && (
+        <View style={s.card}>
+          <Text style={s.cardTitle}>{t('settings.updateTitle')}</Text>
+          <Text style={s.cardDesc}>
+            {t('settings.currentVersion', { version: appVersion.versionName, code: appVersion.versionCode })}
           </Text>
-        )}
-        {Boolean(updateCheck.latestVersion && !updateCheck.error) && (
-          <Text style={[s.hintText, { color: updateCheck.hasUpdate ? C.warning : C.success, marginBottom: 8 }]}>
-            {updateCheck.hasUpdate
-              ? t('settings.newVersionAvailable', { version: updateCheck.latestVersion || '' })
-              : t('settings.upToDate', { version: updateCheck.latestVersion || '' })}
-          </Text>
-        )}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TouchableOpacity
-            style={[s.btnPrimary, { flex: 1 }, updateCheck.checking && { opacity: 0.5 }]}
-            disabled={updateCheck.checking}
-            onPress={onCheckForUpdates}
-          >
-            <Text style={s.btnPrimaryText} numberOfLines={1}>
-              {updateCheck.checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
+          {Boolean(updateCheck.error) && (
+            <Text style={[s.hintText, { color: C.error, marginBottom: 8 }]}>
+              {t('common.error')}: {updateCheck.error}
             </Text>
-          </TouchableOpacity>
-          {Boolean(updateCheck.hasUpdate && updateCheck.releaseUrl) && (
-            <TouchableOpacity
-              style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
-              onPress={() => {
-                if (updateCheck.releaseUrl) {
-                  Linking.openURL(updateCheck.releaseUrl).catch(() => {});
-                }
-              }}
-            >
-              <Text style={s.refreshBtnText} numberOfLines={1}>{t('settings.githubRelease')}</Text>
-            </TouchableOpacity>
           )}
+          {Boolean(updateCheck.latestVersion && !updateCheck.error) && (
+            <Text style={[s.hintText, { color: updateCheck.hasUpdate ? C.warning : C.success, marginBottom: 8 }]}>
+              {updateCheck.hasUpdate
+                ? t('settings.newVersionAvailable', { version: updateCheck.latestVersion || '' })
+                : t('settings.upToDate', { version: updateCheck.latestVersion || '' })}
+            </Text>
+          )}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              style={[s.btnPrimary, { flex: 1 }, updateCheck.checking && { opacity: 0.5 }]}
+              disabled={updateCheck.checking}
+              onPress={onCheckForUpdates}
+            >
+              <Text style={s.btnPrimaryText} numberOfLines={1}>
+                {updateCheck.checking ? t('settings.checkingUpdates') : t('settings.checkUpdates')}
+              </Text>
+            </TouchableOpacity>
+            {Boolean(updateCheck.hasUpdate && updateCheck.releaseUrl) && (
+              <TouchableOpacity
+                style={[s.refreshBtn, { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 11 }]}
+                onPress={() => {
+                  if (updateCheck.releaseUrl) {
+                    Linking.openURL(updateCheck.releaseUrl).catch(() => {});
+                  }
+                }}
+              >
+                <Text style={s.refreshBtnText} numberOfLines={1}>{t('settings.githubRelease')}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
-      </View>
+      )}
 
       {/* About */}
       <View style={s.card}>

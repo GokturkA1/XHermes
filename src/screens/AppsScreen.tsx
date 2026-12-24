@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Divider, Pill, SettingRow } from '../components/UiPrimitives';
+import { IS_FDROID } from '../constants/buildFlags';
 import { ICONS } from '../constants/defaults';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
@@ -422,7 +423,11 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
               loadStage: 'early',
               ...(selectedConfig.fridaGadget || {}),
             };
-            const activeSource: FridaGadgetSource = fg.source === 'custom' ? 'custom' : 'official';
+            const activeSource: FridaGadgetSource = IS_FDROID
+              ? 'custom'
+              : fg.source === 'custom'
+                ? 'custom'
+                : 'official';
             const updateFg = (patch: Partial<FridaGadgetConfig>) => {
               onUpdateConfigField('fridaGadget', { ...fg, ...patch });
             };
@@ -447,32 +452,36 @@ export const AppsScreen: React.FC<AppsScreenProps> = ({
                   description={t('apps.fridaDesc')}
                   value={fg.enabled}
                   onToggle={val => {
-                    updateFg({ enabled: val });
-                    if (val && activeSource === 'official' && fridaReleases.length === 0 && !fridaReleasesLoading) {
+                    updateFg(IS_FDROID ? { enabled: val, source: 'custom' } : { enabled: val });
+                    if (!IS_FDROID && val && activeSource === 'official' && fridaReleases.length === 0 && !fridaReleasesLoading) {
                       onFetchFridaReleases();
                     }
                   }}
                 />
                 {fg.enabled && (
                   <View style={{ marginTop: 8 }}>
-                    <Text style={s.miniLabel}>{t('apps.fridaSource')}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
-                      <Pill
-                        label={t('apps.fridaSourceOfficial')}
-                        selected={activeSource === 'official'}
-                        onPress={() => {
-                          updateFg({ source: 'official' });
-                          if (fridaReleases.length === 0 && !fridaReleasesLoading) {
-                            onFetchFridaReleases();
-                          }
-                        }}
-                      />
-                      <Pill
-                        label={t('apps.fridaSourceCustom')}
-                        selected={activeSource === 'custom'}
-                        onPress={() => updateFg({ source: 'custom' })}
-                      />
-                    </View>
+                    {!IS_FDROID && (
+                      <>
+                        <Text style={s.miniLabel}>{t('apps.fridaSource')}</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: 8 }}>
+                          <Pill
+                            label={t('apps.fridaSourceOfficial')}
+                            selected={activeSource === 'official'}
+                            onPress={() => {
+                              updateFg({ source: 'official' });
+                              if (fridaReleases.length === 0 && !fridaReleasesLoading) {
+                                onFetchFridaReleases();
+                              }
+                            }}
+                          />
+                          <Pill
+                            label={t('apps.fridaSourceCustom')}
+                            selected={activeSource === 'custom'}
+                            onPress={() => updateFg({ source: 'custom' })}
+                          />
+                        </View>
+                      </>
+                    )}
 
                     {activeSource === 'official' ? (
                       <View style={{ marginBottom: 8 }}>

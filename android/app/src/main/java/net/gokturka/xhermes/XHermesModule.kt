@@ -65,6 +65,10 @@ class XHermesModule(reactContext: ReactApplicationContext) : ReactContextBaseJav
 
     override fun getName(): String = "XHermesModule"
 
+    override fun getConstants(): Map<String, Any> = mapOf(
+        "IS_FDROID" to BuildConfig.IS_FDROID,
+    )
+
     @ReactMethod
     fun saveConfigs(configsJson: String, promise: Promise) {
         try {

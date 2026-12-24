@@ -1,4 +1,5 @@
 import { MutableRefObject, useCallback, useState } from 'react';
+import { IS_FDROID } from '../constants/buildFlags';
 import { compareSemver } from '../constants/defaults';
 import { AppVersionInfo, UpdateCheckState } from '../types/xhermes';
 
@@ -24,10 +25,11 @@ interface UseUpdateCheckerOptions {
 
 export function useUpdateChecker({ appVersionRef, showToast, t }: UseUpdateCheckerOptions) {
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckState>({ checking: false });
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(IS_FDROID);
 
   const handleCheckForUpdates = useCallback(
     async (silent = false, currentVersionOverride?: string) => {
+      if (IS_FDROID) return;
       if (!silent) setUpdateCheck({ checking: true, error: null });
       try {
         const res = await fetchWithTimeout(
