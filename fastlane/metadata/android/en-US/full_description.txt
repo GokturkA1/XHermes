@@ -1,0 +1,14 @@
+XHermes is a LibXposed API 101/102 module for Vector, modern LSPosed, and NPatch (rootless) designed for Android React Native (Hermes, Static Hermes, and JSC) instrumentation, debugging, and reverse engineering.
+
+Key Features:
+• JavaScript Bundle Interception: Inject custom Pre-Scripts and Post-Scripts, block or replace the original React Native bundle, and combine multiple .xhermes module packages without conflicts.
+• Native .so Injection & Rust + libffi + JSI FFI: Load native libraries via System.load() (JNI_OnLoad supported) and call plain extern "C" functions synchronously from Hermes JS via globalThis.__XHermes using vendored multi-ABI JSI adapters with automatic loopback HTTP fallback.
+• Pointer & Introspection Toolkit: Inspect ELF symbols, resolve native addresses, check loaded libraries, and marshal strings, TypedArrays, or aligned C structs safely from JS.
+• Frida Gadget Ready Mode: Download official ABI-matched Frida Gadget binaries from GitHub Releases or attach custom .so builds with auto-generated configuration (Listen, Wait-on-Load, and Script modes).
+• Live Hermes REPL & Log Streaming: Evaluate JavaScript live inside target apps and stream filtered logs across the Android UI, Web Studio, VS Code, and MCP via XHMP v1 (with optional Shizuku / Sui / Nightzuku AIDL daemon).
+• WebView Isolation & Hollow Process: Replace target app UI with an isolated full-screen WebView and control lifecycle/back navigation safely.
+• In-App Syntax-Highlighted Editor & Backup/Restore: Edit scripts directly on-device with syntax highlighting, Dark/Light Material You themes, English/Turkish UI, and JSON backup export/import.
+
+Requirements:
+• Android 7.0+ with Vector / modern LSPosed (rooted) or NPatch (rootless) supporting LibXposed API 101/102.
+• Optional: Shizuku / Sui / Nightzuku for background daemon mode, one-tap target app restart, and live logcat streaming.

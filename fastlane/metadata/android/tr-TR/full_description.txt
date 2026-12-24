@@ -1,0 +1,14 @@
+XHermes; Vector, modern LSPosed ve NPatch (rootsuz) için geliştirilmiş, Android React Native (Hermes, Static Hermes ve JSC) uygulamalarında betik enjeksiyonu, hata ayıklama ve tersine mühendislik sağlayan bir LibXposed API 101/102 modülüdür.
+
+Öne Çıkan Özellikler:
+• JavaScript Bundle Müdahalesi: Özel Pre-Script ve Post-Script betikleri enjekte edin, orijinal React Native paketini engelleyin veya değiştirin ve birden fazla .xhermes modül paketini çakışmasız yönetin.
+• Native .so Enjeksiyonu & Rust + libffi + JSI FFI: System.load() ile native kütüphaneler yükleyin (JNI_OnLoad destekli) ve vendored çoklu-ABI JSI adaptörleri + otomatik loopback HTTP yedeği sayesinde globalThis.__XHermes üzerinden senkron C fonksiyonları çağırın.
+• Pointer & İnceleme Araç Seti: ELF sembollerini inceleyin, bellek adreslerini çözün ve JS içinden string, TypedArray veya hizalı C struct tamponlarını güvenle yönetin.
+• Frida Gadget Hazır Modu: GitHub Releases üzerinden ABI uyumlu resmi Frida Gadget paketlerini otomatik indirin veya özel .so dosyalarıyla Listen, Wait-on-Load ve Script modlarını yapılandırın.
+• Canlı Hermes REPL & Log Akışı: Çalışan hedef uygulamalarda anlık JS ifadeleri çalıştırın ve Android arayüzü, Web Studio, VS Code ve MCP üzerinden XHMP v1 ile canlı log akışını izleyin.
+• WebView İzolasyonu & Hollow Process: Hedef uygulama arayüzünü tam ekran izole WebView ile değiştirin ve yaşam döngüsünü güvenle yönetin.
+• Uygulama İçi Kod Editörü & Yedekleme: Sözdizimi renklendirmeli editör, Koyu/Açık Material You temaları, Türkçe/İngilizce arayüz ve JSON yedekleme/geri yükleme desteği.
+
+Gereksinimler:
+• LibXposed API 101/102 destekli Vector / modern LSPosed (rootlu) veya NPatch (rootsuz) ile Android 7.0+.
+• Opsiyonel: Arka plan daemon modu, tek dokunuşla hedef uygulama yeniden başlatma ve canlı logcat akışı için Shizuku / Sui / Nightzuku.

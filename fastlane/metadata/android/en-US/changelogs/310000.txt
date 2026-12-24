@@ -1,0 +1,4 @@
+• Vendored multi-ABI JSI support (RN 0.75–0.89) with 5 namespace-isolated C++20 adapters and safe loopback HTTP fallback for older/unknown versions.
+• Removed node_modules JSI build dependency (self-contained third_party/jsi with Meta MIT license).
+• Modularized Android UI hooks, theme styles, Hermes prelude JS, AIDL relay, and FFI bridge internals.
+• Updated xhermes_ffi_core license metadata to Apache-2.0 and synced documentation.

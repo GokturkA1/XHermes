@@ -1,0 +1,4 @@
+• RN 0.75–0.89 için 5 namespace-izole C++20 adaptörlü vendored çoklu-ABI JSI desteği ve eski/bilinmeyen sürümler için güvenli loopback HTTP fallback.
+• node_modules JSI derleme bağımlılığı kaldırıldı (Meta MIT lisanslı third_party/jsi).
+• Android UI hook'ları, tema stilleri, Hermes prelude JS, AIDL relay ve FFI köprüsü modülerleştirildi.
+• xhermes_ffi_core lisans metadatası Apache-2.0 olarak güncellendi ve dokümanlar senkronize edildi.
