@@ -204,7 +204,7 @@ export function useDaemonBridge({
         return false;
       }
     },
-    [persistCurrentState, setDaemonBackendSync, showNotice, showToast, t],
+    [daemonModeRef, daemonPrefRef, persistCurrentState, setDaemonBackendSync, showNotice, showToast, t],
   );
 
   const handleChangeDaemonMode = useCallback(
@@ -222,7 +222,7 @@ export function useDaemonBridge({
         await persistCurrentState({ fromRemote: true });
       }
     },
-    [handleToggleDaemon, persistCurrentState],
+    [daemonModeRef, daemonPrefRef, handleToggleDaemon, persistCurrentState],
   );
 
   const buildDaemonSnapshot = useCallback(
@@ -343,6 +343,8 @@ export function useDaemonBridge({
   }, [
     appendLiveLog,
     checkModuleActive,
+    daemonModeRef,
+    daemonPrefRef,
     fetchHookedPackages,
     hydrateRecentLogs,
     refreshDaemonStatus,

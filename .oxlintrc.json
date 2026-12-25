@@ -1,0 +1,26 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "jest"],
+  "env": {
+    "es2022": true,
+    "browser": true,
+    "node": true
+  },
+  "ignorePatterns": [
+    "android/**",
+    "ios/**",
+    "node_modules/**",
+    "coverage/**",
+    "dist/**",
+    "build/**",
+    "third_party/**",
+    "fastlane/**",
+    "distribution/**"
+  ],
+  "rules": {
+    "react/react-in-jsx-scope": "off",
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/immutability": "off"
+  }
+}

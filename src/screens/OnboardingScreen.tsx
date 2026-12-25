@@ -27,7 +27,7 @@ interface OnboardingScreenProps {
 type NotifPermState = 'granted' | 'not_granted' | 'not_required';
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
-  themeMode,
+  themeMode: _themeMode,
   shizukuStatus,
   onRequestShizukuPermission,
   onRefreshShizukuStatus,

@@ -38,7 +38,7 @@ export interface AppShellProps {
 }
 
 export const AppShell: React.FC<AppShellProps> = ({
-  themeMode,
+  themeMode: _themeMode,
   navLayout,
   uiOffset,
   currentTab,

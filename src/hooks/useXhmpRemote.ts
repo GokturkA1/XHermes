@@ -629,6 +629,7 @@ export function useXhmpRemote(opts: UseXhmpRemoteOptions) {
     opts.clientRef.current = client;
     return () => {
       client.disconnect(true);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       opts.clientRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

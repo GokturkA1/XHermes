@@ -128,9 +128,10 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Run TypeScript typecheck, i18n check & Jest unit tests
+      - name: Run TypeScript typecheck, lint, i18n check & Jest unit tests
         run: |
           npm run typecheck
+          npm run lint
           npm run check:i18n
           npm test
 

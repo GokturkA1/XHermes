@@ -741,7 +741,9 @@ export default function App() {
       if (scriptSaveTimerRef.current) clearTimeout(scriptSaveTimerRef.current);
       if (remoteSaveTimerRef.current) clearTimeout(remoteSaveTimerRef.current);
       if (configSaveTimerRef.current) clearTimeout(configSaveTimerRef.current);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       if (bundleOptSaveTimerRef.current) clearTimeout(bundleOptSaveTimerRef.current);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       xhmpClientRef.current?.disconnect(true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
