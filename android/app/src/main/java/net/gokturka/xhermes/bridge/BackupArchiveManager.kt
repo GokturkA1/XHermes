@@ -5,7 +5,7 @@ import android.net.Uri
 import net.gokturka.xhermes.SettingsProvider
 import net.gokturka.xhermes.util.AtomicFileUtil
 import net.gokturka.xhermes.util.LibraryStorageUtil
-import net.gokturka.xhermes.xposed.XposedRemoteStore
+import net.gokturka.xhermes.util.XposedRemoteStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
