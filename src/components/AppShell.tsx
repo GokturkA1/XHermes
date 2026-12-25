@@ -1,16 +1,15 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext } from 'react';
 import {
   Animated,
-  Keyboard,
   KeyboardAvoidingView,
   Linking,
-  Platform,
   ScrollView,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { KEYBOARD_AVOIDING_BEHAVIOR, useKeyboardState } from '../hooks/useKeyboardState';
 import { useI18n } from '../i18n';
 import { NavLayoutMode, ThemeCtx, ThemeMode } from '../theme/theme';
 import { AppVersionInfo, RemoteConnectionState, UpdateCheckState } from '../types/xhermes';
@@ -60,16 +59,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const { C, s } = useContext(ThemeCtx);
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
-
-  useEffect(() => {
-    const showSub = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
-    const hideSub = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
+  const { isKeyboardVisible } = useKeyboardState();
 
   const navTabs: NavTabItem[] = [
     { key: 'home', label: t('nav.home'), shortLabel: t('nav.homeShort') },
@@ -81,7 +71,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   ];
 
   const topPad = Math.max(12, insets.top + 8 + uiOffset);
-  const toastBottom = (navLayout === 'floating' && !keyboardVisible ? 96 : 24) + insets.bottom;
+  const toastBottom = (navLayout === 'floating' && !isKeyboardVisible ? 96 : 24) + insets.bottom;
 
   return (
     <View style={s.root}>
@@ -96,7 +86,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={KEYBOARD_AVOIDING_BEHAVIOR}
         style={{ flex: 1 }}
       >
         <View style={{ flex: 1, flexDirection: navLayout === 'sidebar' ? 'row' : 'column' }}>
@@ -297,7 +287,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </View>
 
           {/* ── Floating Rounded Bottom Navigation Bar ───────────────── */}
-          {navLayout === 'floating' && !keyboardVisible && (
+          {navLayout === 'floating' && !isKeyboardVisible && (
             <FloatingNavBar
               tabs={navTabs}
               currentTab={currentTab}

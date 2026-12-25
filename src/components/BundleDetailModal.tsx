@@ -12,6 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideView } from './AnimatedViews';
 import { Pill, SettingRow } from './UiPrimitives';
+import { KEYBOARD_AVOIDING_BEHAVIOR } from '../hooks/useKeyboardState';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { DynamicLibrary, InstalledBundle } from '../types/xhermes';
@@ -86,7 +87,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
           </View>
 
           <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            behavior={KEYBOARD_AVOIDING_BEHAVIOR}
             style={{ flex: 1 }}
           >
             <ScrollView

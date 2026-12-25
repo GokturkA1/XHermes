@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedModalCard } from './AnimatedViews';
+import { KEYBOARD_AVOIDING_BEHAVIOR } from '../hooks/useKeyboardState';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { DynamicLibrary, LibrarySymbolsData } from '../types/xhermes';
@@ -109,7 +110,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
       onRequestClose={onClose}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={KEYBOARD_AVOIDING_BEHAVIOR}
         style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}
       >
         <AnimatedModalCard

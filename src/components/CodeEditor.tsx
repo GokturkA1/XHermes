@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { KEYBOARD_AVOIDING_BEHAVIOR } from '../hooks/useKeyboardState';
 import { useI18n } from '../i18n';
 import { TOKEN_COLORS, tokenizeJavaScript } from '../utils/jsHighlighter';
 
@@ -353,7 +354,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         <View style={styles.modalRoot}>
           <StatusBar barStyle="light-content" />
           <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            behavior={KEYBOARD_AVOIDING_BEHAVIOR}
             style={{ flex: 1 }}>
             <View style={[styles.modalTopBar, { paddingTop: Math.max(12, insets.top + 8) }]}>
               <Text style={styles.modalTitle} numberOfLines={1}>{effectiveTitle}</Text>
