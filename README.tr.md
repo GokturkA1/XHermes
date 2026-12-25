@@ -37,7 +37,7 @@
   - **Canlı Hermes REPL (`repl.eval`)**: Web Studio, VS Code (`XHermes: Evaluate JS in Target App`) ve MCP (`xhermes_eval`) üzerinden çalışan hedef uygulamanın Hermes motorunda anlık JS ifadeleri çalıştırıp sonuçları inceleyebilirsiniz.
   - **ELF Exported Sembol Görüntüleyici**: Eklenen her `.so` dosyasının `.dynsym` tablosundaki fonksiyon ve nesne sembollerini uygulama içinden arayarak listeler.
   - Detaylı `JNI_OnLoad`, `extern "C"` FFI, JSI ve `globalThis.__XHermes` API rehberi için bkz: **[Wiki — FFI & Native (TR)](https://github.com/GokturkA1/XHermes/wiki/FFI-and-Native-TR)** ([docs/FFI_AND_NATIVE.tr.md](docs/FFI_AND_NATIVE.tr.md)).
-- **Frida Gadget Hazır Modu (Resmi GitHub İndirme & Custom Mod)**:
+- **Frida Gadget Enjeksiyonu (Resmi GitHub İndirme & Custom Mod)**:
   - Hedef uygulama kartından tek dokunuşla **Frida Gadget** etkinleştirilebilir (`libfrida-gadget.so` + otomatik üretilen `libfrida-gadget.config.so`).
   - **GitHub (Resmi Otomatik)**: `frida/frida` sürümlerini doğrudan listeler, cihaz ABI'sine uygun `.so.xz` paketini indirip yerel `.xz` çözücüyle açar ve sürüm geçişini yönetir.
   - **Custom Frida (`.so`)**: Kullanıcının kendi eklediği özel `libfrida-gadget.so` ikilileriyle de çalışır.
@@ -58,11 +58,12 @@
 - **Canlı Log Akışı (`logs.entry`) & Arkaplan Daemon Servisi**:
   - Shizuku / Sui UserService üzerinden `XHermes`, `XHermesFFI`, `ReactNativeJS`, `Vector` ve `LSPosed-Bridge` logcat çıktılarını özel **Loglar** sekmesinde canlı izleme, kategoriye göre filtreleme, paylaşma ve eşzamanlı olarak Web Studio / VS Code / MCP istemcilerine aktarma.
   - **Arkaplan Daemon (`XHermesDaemonService`)**: Android Foreground Service desteğiyle başka bir uygulamaya geçtiğinizde veya ekran kapandığında uzak sunucu bağlantısı ve canlı log toplama akışı kesintisiz çalışmaya devam eder.
-- **Özelleştirilebilir MD3 Arayüz & Modül Detay Ekranı**:
-  - **Görünüm & Stil**: Ayarlar sekmesinden **Koyu / Açık Tema** ve **Yüzen Alt Çubuk (Floating Navbar) / Kenar Çubuğu (Sidebar)** arasında anlık geçiş.
+- **İlk Açılış Ekranı & Özelleştirilebilir MD3 Arayüz**:
+  - **İlk Kurulum (`OnboardingScreen`)**: Uygulama ilk kez açıldığında kontrollü ve isteğe bağlı Bildirim (Android 13+) ve Shizuku / Sui / Nightzuku izin adımlarıyla sade karşılama akışı.
+  - **Görünüm & Stil**: Ayarlar sekmesinden **Koyu / Açık Tema** ve **Yüzen Alt Çubuk (kayan hap) / Kenar Çubuğu (Sidebar)** arasında anlık geçiş.
   - **Modül Detay Ekranı**: Kurulu `.xhermes` modüllerinin metadata, hedef ayarlar, gömülü `.so` listesi ve Pre/Post betik önizlemelerini uygulama içinden inceleme ve hedef uygulamayı tek dokunuşla yeniden başlatma.
-- **Yedekleme / Geri Yükleme & Otomatik Güncelleme Kontrolü**:
-  - Tüm hedef uygulama ayarlarını ve özel betikleri tek bir `.json` dosyası olarak dışa aktarma ve geri yükleme (Android, Web Studio, VS Code ve MCP uyumlu).
+- **Hibrit `.zip` / `.json` Yedekleme & Otomatik Güncelleme Kontrolü**:
+  - Özel `.so` kütüphaneleri veya kurulu `.xhermes` modülleri varsa bunları tek bir streaming `.zip` arşivine (büyük resmi `frida-gadget-*.so` dosyaları hariç tutularak), yoksa hafif `.json` dosyasına dışa aktarır; SAF `fsync()` + geri okuma bütünlük doğrulaması ve otomatik `.zip`/`.json` algılamalı içe aktarma sunar.
   - Uygulama açılışında GitHub Releases API üzerinden sessiz otomatik sürüm kontrolü ve yeni sürüm varsa üst bildirim çubuğu (**İndir ↗**); ayrıca Ayarlar sekmesinden manuel kontrol.
 - **Orijinal Paketi Engelleme (Block Original Bundle)**: Hedef uygulamanın kendi JavaScript bundle'ının yüklenmesini kancalar üzerinden iptal eder.
 - **Optimize WebView Enjeksiyonu & `ReactActivityDelegate` İzolasyonu**: React Native Activity açılışında `ReactActivityDelegate` / `ReactDelegate` bağımlılıklarını ve telemetri/üçüncü parti kütüphane istisnalarını izole ederek ekrana tam yaşam döngüsü destekli (`onResume`, `onPause`, `onDestroy`, `onBackPressed`, üçüncü parti çerez, `WebChromeClient` ve Chrome DevTools debugging) `android.webkit.WebView` yerleştirir.
@@ -120,6 +121,7 @@ React Native mimarisi (Hermes veya JSC motoru) kullanan uygulamalarda çalışma
 
 ## 🔗 Ekosistem Depoları & Dokümantasyon
 
+- **📦 Xposed Modules Repo:** [Xposed-Modules-Repo/net.gokturka.xhermes](https://github.com/Xposed-Modules-Repo/net.gokturka.xhermes)
 - **📚 Dokümantasyon (GitHub Wiki):** [XHermes Wiki (TR)](https://github.com/GokturkA1/XHermes/wiki/Home-TR) | [English](https://github.com/GokturkA1/XHermes/wiki)
 - **🔒 Güvenlik Politikası:** [SECURITY.tr.md](SECURITY.tr.md) | [SECURITY.md](SECURITY.md)
 - **Uzak Yönetim Sunucusu & Web Dashboard:** [XHermes-Remote-Server](https://github.com/GokturkA1/XHermes-Remote-Server)
@@ -153,5 +155,16 @@ npm install
 
 cd android
 ./gradlew assembleDebug assembleRelease
+
+# F-Droid uyumlu derleme (GitHub Frida otomatik indirme ve güncelleme kontrolünü devre dışı bırakır)
+./gradlew assembleRelease -PIS_FDROID=true
 ```
 *Derlenen APK konumları: `android/app/build/outputs/apk/debug/app-debug.apk` ve `android/app/build/outputs/apk/release/app-release.apk`*
+
+---
+
+## 📄 Lisans
+
+- **Ana Uygulama ve Xposed Modülü:** [GPL-3.0-only](LICENSE)
+- **Native Rust FFI Çekirdeği (`android/xhermes-ffi/rust/`):** Apache-2.0
+- **Vendored React Native JSI Başlıkları (`android/xhermes-ffi/third_party/jsi/`):** MIT (Meta Platforms, Inc.)

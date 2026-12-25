@@ -1,0 +1,4 @@
+• İlk açılış Onboarding ekranı (Bildirim & Shizuku/Sui izinleri), kayan hap FloatingNavBar ve hafif native-driver animasyonları eklendi.
+• Özel .so kütüphaneleri ve .xhermes modüllerini destekleyen, SAF fsync + bütünlük doğrulamalı ZIP/JSON hibrit yedekleme (BackupArchiveManager) eklendi.
+• Android 15+ edge-to-edge klavye çakışması ve StatusBar log spamı düzeltildi.
+• Fastlane ekran görüntüleri ve yedekleme/Frida arayüz etiketleri güncellendi.

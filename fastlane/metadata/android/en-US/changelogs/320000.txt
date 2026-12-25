@@ -1,0 +1,4 @@
+• Added first-launch Onboarding screen (Notification & Shizuku/Sui permissions), sliding pill FloatingNavBar, and lightweight native-driver animations.
+• Added streaming ZIP/JSON hybrid backup & restore (BackupArchiveManager) supporting custom .so libs and .xhermes bundles with SAF fsync + integrity verification.
+• Fixed Android 15+ edge-to-edge keyboard avoidance and StatusBar log spam.
+• Updated Fastlane screenshots and refined backup/Frida UI labels.

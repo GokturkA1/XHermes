@@ -37,7 +37,7 @@
   - **Live Hermes REPL (`repl.eval`)**: Evaluate live JavaScript expressions inside the running target app's Hermes VM from Web Studio, VS Code (`XHermes: Evaluate JS in Target App`), or MCP (`xhermes_eval`).
   - **ELF Exported Symbol Inspector**: Parses `.dynsym` tables directly on-device, in Web Studio, and in VS Code to search and inspect exported functions/objects of any `.so` (including `.so` files embedded inside `.xhermes` bundles).
   - For the complete `JNI_OnLoad`, `extern "C"` FFI, JSI, and `globalThis.__XHermes` API reference, see: **[Wiki — FFI & Native](https://github.com/GokturkA1/XHermes/wiki/FFI-and-Native)** ([docs/FFI_AND_NATIVE.md](docs/FFI_AND_NATIVE.md)).
-- **Frida Gadget Ready Mode (Official GitHub Auto-Download & Custom Mode)**:
+- **Frida Gadget Injection (Official GitHub Auto-Download & Custom Mode)**:
   - One-tap **Frida Gadget** activation per target app (`libfrida-gadget.so` + auto-generated `libfrida-gadget.config.so`).
   - **GitHub (Official Auto)**: Lists `frida/frida` releases, downloads the ABI-matched `.so.xz` asset, decompresses it locally, validates ELF + SHA-256, and manages version switching.
   - **Custom Frida (`.so`)**: Also supports user-supplied custom `libfrida-gadget.so` binaries.
@@ -58,11 +58,12 @@
 - **Live Log Streaming (`logs.entry`) & Background Daemon Service**:
   - Streams `XHermes`, `XHermes-FFI`, `ReactNativeJS`, `Vector`, and `LSPosed-Bridge` logcat output to the dedicated **Logs** tab (with category filters & export) and simultaneously to Web Studio, VS Code, and MCP clients.
   - **Background Daemon (`XHermesDaemonService`)**: Android Foreground Service keeps remote connections and live log collection active even when switching apps or locking the screen.
-- **Customizable MD3 UI & Module Details Screen**:
-  - **Appearance & Navigation**: Switch between **Dark / Light Theme** and **Floating Bottom Navbar / Sidebar** in Settings.
+- **First-Launch Onboarding & Customizable MD3 UI**:
+  - **Onboarding Screen (`OnboardingScreen`)**: Clean first-launch welcome flow with optional, user-controlled Notification (Android 13+) and Shizuku / Sui / Nightzuku permission steps.
+  - **Appearance & Navigation**: Switch between **Dark / Light Theme** and **Floating Bottom Navbar (sliding pill) / Sidebar** in Settings.
   - **Module Details**: Inspect installed `.xhermes` metadata, target settings, embedded `.so` libraries + exported symbols, and Pre/Post script previews, and restart the target app directly.
-- **Backup / Restore & Auto-Update Check**:
-  - Export and restore all target app profiles and custom scripts as a single `.json` file (compatible with Android, Web Studio, VS Code, and MCP).
+- **Hybrid `.zip` / `.json` Backup & Restore & Auto-Update Check**:
+  - Automatically exports a streaming `.zip` archive (including custom `.so` libraries and installed `.xhermes` bundles while excluding large official `frida-gadget-*.so` binaries) when native libraries or modules are present, or a lightweight `.json` file otherwise — with SAF `fsync()` + read-back integrity verification and auto-detected `.zip`/`.json` import.
   - Silent startup update check via GitHub Releases API with a dismissible top banner (**Download ↗**) plus manual check in Settings.
 - **Block Original Bundle**: Cancels loading of the target app's original JavaScript bundle at hook level.
 - **Optimized WebView Injection & `ReactActivityDelegate` Isolation**: Isolates `ReactActivityDelegate` / `ReactDelegate` lifecycle methods and third-party telemetry exceptions to render a full-lifecycle `android.webkit.WebView` (`onResume`, `onPause`, `onDestroy`, `onBackPressed`, third-party cookies, `WebChromeClient`, and Chrome DevTools debugging).
@@ -122,6 +123,7 @@ XHermes hooks into target app runtimes at a low level; depending on the target a
 
 ## 🔗 Ecosystem & Documentation
 
+- **📦 Xposed Modules Repo:** [Xposed-Modules-Repo/net.gokturka.xhermes](https://github.com/Xposed-Modules-Repo/net.gokturka.xhermes)
 - **📚 Documentation (GitHub Wiki):** [XHermes Wiki](https://github.com/GokturkA1/XHermes/wiki) | [Türkçe Wiki](https://github.com/GokturkA1/XHermes/wiki/Home-TR)
 - **🔒 Security Policy:** [SECURITY.md](SECURITY.md) | [SECURITY.tr.md](SECURITY.tr.md)
 - **🗺️ Roadmap / TODO:** [TODO.md](TODO.md) | [TODO.tr.md](TODO.tr.md)
@@ -156,5 +158,16 @@ npm install
 
 cd android
 ./gradlew assembleDebug assembleRelease
+
+# F-Droid compliant build (omits GitHub Frida auto-download & update checker)
+./gradlew assembleRelease -PIS_FDROID=true
 ```
 *Output APKs: `android/app/build/outputs/apk/debug/app-debug.apk` and `android/app/build/outputs/apk/release/app-release.apk`*
+
+---
+
+## 📄 License
+
+- **Main App & Xposed Module:** [GPL-3.0-only](LICENSE)
+- **Native Rust FFI Core (`android/xhermes-ffi/rust/`):** Apache-2.0
+- **Vendored React Native JSI Headers (`android/xhermes-ffi/third_party/jsi/`):** MIT (Meta Platforms, Inc.)
