@@ -207,4 +207,38 @@ describe('settingsSerializer', () => {
     expect(fridaEntry.fridaGadget.address).toBe('0.0.0.0');
     expect(fridaEntry.fridaGadget.port).toBe(27042);
   });
+
+  test('persists optional onboardingCompleted in uiPrefs while remaining backwards-compatible when omitted', () => {
+    const withOnboarding = buildNativeConfigsPayload({
+      configs: [],
+      scripts: [],
+      remote: { enabled: false, serverUrl: '', token: '', deviceId: 'd1', deviceName: 'Dev' },
+      libraries: [],
+      bundles: [],
+      uiPrefs: {
+        themeMode: 'dark',
+        navLayout: 'floating',
+        language: 'tr',
+        daemonEnabled: true,
+        daemonMode: 'auto',
+        onboardingCompleted: true,
+      },
+    });
+    const metaWith = withOnboarding.find(x => x.targetPackage === '__xhermes_metadata__');
+    expect(JSON.parse(metaWith.webViewUrl).uiPrefs.onboardingCompleted).toBe(true);
+
+    const withoutOnboarding = buildNativeConfigsPayload({
+      configs: [],
+      scripts: [],
+      remote: { enabled: false, serverUrl: '', token: '', deviceId: 'd1', deviceName: 'Dev' },
+      libraries: [],
+      bundles: [],
+      uiPrefs: {
+        themeMode: 'light',
+        navLayout: 'sidebar',
+      },
+    });
+    const metaWithout = withoutOnboarding.find(x => x.targetPackage === '__xhermes_metadata__');
+    expect(JSON.parse(metaWithout.webViewUrl).uiPrefs.onboardingCompleted).toBeUndefined();
+  });
 });

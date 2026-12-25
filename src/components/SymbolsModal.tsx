@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AnimatedModalCard } from './AnimatedViews';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 import { DynamicLibrary, LibrarySymbolsData } from '../types/xhermes';
@@ -111,7 +112,8 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'flex-end' }}
       >
-        <View
+        <AnimatedModalCard
+          visible={lib !== null}
           style={{
             backgroundColor: C.surface,
             borderTopLeftRadius: 28,
@@ -226,7 +228,7 @@ export const SymbolsModal: React.FC<SymbolsModalProps> = ({
               }}
             />
           )}
-        </View>
+        </AnimatedModalCard>
       </KeyboardAvoidingView>
     </Modal>
   );

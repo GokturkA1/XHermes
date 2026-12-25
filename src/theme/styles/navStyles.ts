@@ -66,8 +66,6 @@ export const createNavStyles = (C: ThemePalette) =>
     },
     navIndicatorActive: {
       backgroundColor: C.primaryContainer,
-      borderWidth: 1,
-      borderColor: C.outlineVar,
     },
     navLabel: {
       fontSize: 11,

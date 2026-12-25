@@ -1,5 +1,6 @@
 import React, { useContext } from 'react';
 import { Modal, Platform, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { AnimatedModalCard } from './AnimatedViews';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
 
@@ -75,7 +76,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
           padding: 24,
         }}
       >
-        <View
+        <AnimatedModalCard
+          visible={dialog.visible}
           style={{
             width: '100%',
             maxWidth: 380,
@@ -186,7 +188,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ dialog, onClose })
               </Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </AnimatedModalCard>
       </View>
     </Modal>
   );

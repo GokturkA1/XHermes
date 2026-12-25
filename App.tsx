@@ -31,6 +31,7 @@ import { AppsScreen } from './src/screens/AppsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LogsScreen } from './src/screens/LogsScreen';
 import { ModulesScreen } from './src/screens/ModulesScreen';
+import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { ScriptsScreen } from './src/screens/ScriptsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import {
@@ -64,9 +65,11 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
   const [navLayout, setNavLayout] = useState<NavLayoutMode>('floating');
   const [languageMode, setLanguageMode] = useState<LanguageMode>('system');
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(false);
 
   const daemonPrefRef = useRef<boolean>(true);
   const daemonModeRef = useRef<DaemonMode>('auto');
+  const onboardingCompletedRef = useRef<boolean>(false);
   const pendingPairingUrlRef = useRef<string | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const toastAnimRef = useRef<Animated.CompositeAnimation | null>(null);
@@ -261,6 +264,7 @@ export default function App() {
                 language: languageModeRef.current,
                 daemonEnabled: daemonPrefRef.current,
                 daemonMode: daemonModeRef.current,
+                onboardingCompleted: onboardingCompletedRef.current,
               },
             });
             await XHermesModule.saveConfigs(JSON.stringify(payload));
@@ -667,16 +671,32 @@ export default function App() {
                       setDaemonMode(extra.uiPrefs.daemonMode);
                       daemonModeRef.current = extra.uiPrefs.daemonMode;
                     }
+                    const done =
+                      typeof extra.uiPrefs.onboardingCompleted === 'boolean'
+                        ? extra.uiPrefs.onboardingCompleted
+                        : true;
+                    onboardingCompletedRef.current = done;
+                    setOnboardingCompleted(done);
+                  } else {
+                    onboardingCompletedRef.current = true;
+                    setOnboardingCompleted(true);
                   }
                 } else {
                   const nextRemote = { ...remoteSettingsRef.current, ...extra };
                   remoteSettingsRef.current = nextRemote;
                   setRemoteSettings(nextRemote);
+                  onboardingCompletedRef.current = true;
+                  setOnboardingCompleted(true);
                 }
               } catch {}
+            } else {
+              onboardingCompletedRef.current = true;
+              setOnboardingCompleted(true);
             }
           } else {
             reconstructLegacyConfig(parsed);
+            onboardingCompletedRef.current = true;
+            setOnboardingCompleted(true);
           }
         }
       }
@@ -1097,6 +1117,19 @@ export default function App() {
       ) : (
         <I18nProvider languageMode={languageMode} onChangeLanguageMode={updateLanguageMode}>
           <ThemeCtx.Provider value={themeCtxValue}>
+            {!onboardingCompleted ? (
+              <OnboardingScreen
+                themeMode={themeMode}
+                shizukuStatus={shizukuStatus}
+                onRequestShizukuPermission={handleRequestShizukuPermission}
+                onRefreshShizukuStatus={refreshShizukuStatus}
+                onComplete={() => {
+                  onboardingCompletedRef.current = true;
+                  setOnboardingCompleted(true);
+                  persistCurrentState({ fromRemote: true });
+                }}
+              />
+            ) : (
             <AppShell
               themeMode={themeMode}
               navLayout={navLayout}
@@ -1323,6 +1356,7 @@ export default function App() {
                 />
               )}
             </AppShell>
+            )}
           </ThemeCtx.Provider>
         </I18nProvider>
       )}

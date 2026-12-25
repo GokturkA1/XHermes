@@ -15,6 +15,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '../i18n';
 import { NavLayoutMode, ThemeCtx, ThemeMode } from '../theme/theme';
 import { AppVersionInfo, RemoteConnectionState, UpdateCheckState } from '../types/xhermes';
+import { AnimatedStatusBadge, FadeSlideView } from './AnimatedViews';
+import { FloatingNavBar, NavTabItem } from './FloatingNavBar';
 import { NavIcon, NavTabKey } from './NavIcons';
 
 export interface AppShellProps {
@@ -70,7 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     };
   }, []);
 
-  const navTabs: { key: NavTabKey; label: string; shortLabel: string }[] = [
+  const navTabs: NavTabItem[] = [
     { key: 'home', label: t('nav.home'), shortLabel: t('nav.homeShort') },
     { key: 'apps', label: t('nav.apps'), shortLabel: t('nav.appsShort') },
     { key: 'modules', label: t('nav.modules'), shortLabel: t('nav.modulesShort') },
@@ -202,22 +204,24 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <Text style={s.topRemoteText}>WS</Text>
                   </TouchableOpacity>
                 )}
-                <View
-                  style={[
-                    s.topStatusPill,
-                    { backgroundColor: isActive ? C.successContainer : C.errorContainer },
-                  ]}
-                >
-                  <View style={[s.topDot, { backgroundColor: isActive ? C.success : C.error }]} />
-                  <Text
+                <AnimatedStatusBadge statusKey={isActive}>
+                  <View
                     style={[
-                      s.topStatusText,
-                      { color: isActive ? C.success : C.error },
+                      s.topStatusPill,
+                      { backgroundColor: isActive ? C.successContainer : C.errorContainer },
                     ]}
                   >
-                    {isActive ? t('status.active') : t('status.inactive')}
-                  </Text>
-                </View>
+                    <View style={[s.topDot, { backgroundColor: isActive ? C.success : C.error }]} />
+                    <Text
+                      style={[
+                        s.topStatusText,
+                        { color: isActive ? C.success : C.error },
+                      ]}
+                    >
+                      {isActive ? t('status.active') : t('status.inactive')}
+                    </Text>
+                  </View>
+                </AnimatedStatusBadge>
               </View>
             </View>
 
@@ -287,53 +291,25 @@ export const AppShell: React.FC<AppShellProps> = ({
               </View>
             )}
 
-            {children}
+            <FadeSlideView
+              transitionKey={currentTab}
+              direction="up"
+              distance={6}
+              duration={160}
+              style={{ flex: 1 }}
+            >
+              {children}
+            </FadeSlideView>
           </View>
 
           {/* ── Floating Rounded Bottom Navigation Bar ───────────────── */}
           {navLayout === 'floating' && !keyboardVisible && (
-            <View
-              style={[
-                s.floatingNavWrap,
-                {
-                  paddingBottom: Math.max(14, insets.bottom + 8),
-                  paddingLeft: 12 + insets.left,
-                  paddingRight: 12 + insets.right,
-                },
-              ]}
-            >
-              <View style={s.floatingNav}>
-                {navTabs.map(tab => {
-                  const active = currentTab === tab.key;
-                  return (
-                    <TouchableOpacity
-                      key={tab.key}
-                      style={s.navItem}
-                      onPress={() => onSelectTab(tab.key)}
-                      activeOpacity={0.75}
-                    >
-                      <View style={[s.navIndicator, active && s.navIndicatorActive]}>
-                        <NavIcon
-                          name={tab.key}
-                          active={active}
-                          color={active ? C.onPrimaryContainer : C.onSurfaceVar}
-                          bgColor={active ? C.primaryContainer : C.surfaceContainer}
-                        />
-                      </View>
-                      <Text
-                        style={[s.navLabel, active && s.navLabelActive]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.78}
-                        allowFontScaling={false}
-                      >
-                        {tab.shortLabel}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </View>
+            <FloatingNavBar
+              tabs={navTabs}
+              currentTab={currentTab}
+              onSelectTab={onSelectTab}
+              insets={insets}
+            />
           )}
         </View>
       </KeyboardAvoidingView>

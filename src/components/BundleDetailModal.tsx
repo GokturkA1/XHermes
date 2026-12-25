@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { FadeSlideView } from './AnimatedViews';
 import { Pill, SettingRow } from './UiPrimitives';
 import { useI18n } from '../i18n';
 import { ThemeCtx } from '../theme/theme';
@@ -50,7 +51,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
   return (
     <Modal visible={Boolean(bundle)} statusBarTranslucent animationType="slide" onRequestClose={onClose}>
       {bundle && (
-        <View style={s.root}>
+        <FadeSlideView transitionKey={bundle.id} direction="up" distance={10} duration={180} style={s.root}>
           <View
             style={[
               s.topBar,
@@ -356,7 +357,7 @@ export const BundleDetailModal: React.FC<BundleDetailModalProps> = ({
             )}
             </ScrollView>
           </KeyboardAvoidingView>
-        </View>
+        </FadeSlideView>
       )}
     </Modal>
   );

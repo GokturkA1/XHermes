@@ -14,6 +14,7 @@ export interface UiPreferencesPayload {
   language?: string;
   daemonEnabled?: boolean;
   daemonMode?: 'auto' | 'privileged' | 'foreground';
+  onboardingCompleted?: boolean;
 }
 
 function sanitizeCommentHeader(raw: string): string {
