@@ -284,6 +284,7 @@
   "toast.remoteBundleInstalled": "Uzak modül kuruldu: {name}",
   "toast.backupExported": "Yedek kaydedildi: {file}",
   "toast.backupImported": "Yedek yüklendi ({apps} uyg., {scripts} script)",
+  "toast.backupArchiveImported": "Yedek yüklendi ({apps} uyg., {scripts} script, {libs} .so, {bundles} modül)",
   "toast.bundleUpdated": "Modül güncellendi: {name}",
   "toast.bundleInstalled": "Modül kuruldu: {name}",
   "toast.hooksReset": "Kanca durumu temizlendi",

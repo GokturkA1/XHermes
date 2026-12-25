@@ -284,6 +284,7 @@
   "toast.remoteBundleInstalled": "Remote module installed: {name}",
   "toast.backupExported": "Backup saved: {file}",
   "toast.backupImported": "Backup restored ({apps} apps, {scripts} scripts)",
+  "toast.backupArchiveImported": "Backup restored ({apps} apps, {scripts} scripts, {libs} libs, {bundles} modules)",
   "toast.bundleUpdated": "Module updated: {name}",
   "toast.bundleInstalled": "Module installed: {name}",
   "toast.hooksReset": "Hook status cleared",

@@ -14,7 +14,6 @@ import net.gokturka.xhermes.util.AtomicFileUtil
 import net.gokturka.xhermes.util.LibraryStorageUtil
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * Coordinates SAF file pickers (`.so`, `.xhermes`/`.zip` bundles, JSON backup)
@@ -41,6 +40,7 @@ class ActivityPickerCoordinator(
     private var pendingBackupSavePromise: Promise? = null
     private var pendingBackupSaveContent: String = ""
     private var pendingBackupSaveFileName: String = ""
+    private var pendingBackupSaveAsZip: Boolean = false
     private var pendingQrPromise: Promise? = null
 
     val activityEventListener = object : BaseActivityEventListener() {
@@ -119,13 +119,20 @@ class ActivityPickerCoordinator(
         }
     }
 
-    fun launchSaveBackup(suggestedFileName: String, jsonContent: String, promise: Promise) {
+    fun launchSaveBackup(
+        suggestedFileName: String,
+        jsonContent: String,
+        promise: Promise,
+        asZip: Boolean = false,
+    ) {
         val activity = reactContext.currentActivity ?: run {
             promise.reject("NO_ACTIVITY", "Active screen unavailable.")
             return
         }
-        val safeName = suggestedFileName.trim().ifEmpty { "xhermes-backup.json" }
-            .let { if (it.endsWith(".json", ignoreCase = true)) it else "$it.json" }
+        val ext = if (asZip) ".zip" else ".json"
+        val defaultName = if (asZip) "xhermes-backup.zip" else "xhermes-backup.json"
+        val safeName = suggestedFileName.trim().ifEmpty { defaultName }
+            .let { if (it.endsWith(ext, ignoreCase = true)) it else "$it$ext" }
         synchronized(promiseLock) {
             if (pendingBackupSavePromise != null) {
                 promise.reject("SAVE_IN_PROGRESS", "A backup save dialog is already open.")
@@ -134,11 +141,12 @@ class ActivityPickerCoordinator(
             pendingBackupSavePromise = promise
             pendingBackupSaveContent = jsonContent
             pendingBackupSaveFileName = safeName
+            pendingBackupSaveAsZip = asZip
         }
         try {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "application/json"
+                type = if (asZip) "application/zip" else "application/json"
                 putExtra(Intent.EXTRA_TITLE, safeName)
             }
             activity.startActivityForResult(intent, REQUEST_SAVE_BACKUP)
@@ -147,6 +155,7 @@ class ActivityPickerCoordinator(
                 pendingBackupSavePromise = null
                 pendingBackupSaveContent = ""
                 pendingBackupSaveFileName = ""
+                pendingBackupSaveAsZip = false
             }
             promise.reject("SAVE_LAUNCH_ERROR", e.message, e)
         }
@@ -192,6 +201,7 @@ class ActivityPickerCoordinator(
             pendingBackupSavePromise = null
             pendingBackupSaveContent = ""
             pendingBackupSaveFileName = ""
+            pendingBackupSaveAsZip = false
             pendingQrPromise?.reject("MODULE_INVALIDATED", "Module invalidated")
             pendingQrPromise = null
         }
@@ -232,22 +242,25 @@ class ActivityPickerCoordinator(
             return
         }
         runIo(promise, "BACKUP_PICK_ERROR") {
-            val bytes = reactContext.contentResolver.openInputStream(uri)?.use {
-                AtomicFileUtil.readBytesBounded(it, LibraryStorageUtil.MAX_BACKUP_JSON_BYTES, "Backup file")
-            } ?: throw Exception("Failed to read selected backup file.")
-            promise.resolve(String(bytes, Charsets.UTF_8))
+            val backupJson = BackupArchiveManager.readBackupFromUri(reactContext, uri)
+            promise.resolve(backupJson)
         }
     }
 
     private fun handleSaveBackupResult(resultCode: Int, data: Intent?) {
-        val (promise, content, fallbackName) = synchronized(promiseLock) {
-            val p = pendingBackupSavePromise
-            val c = pendingBackupSaveContent
-            val n = pendingBackupSaveFileName
+        val promise: Promise?
+        val content: String
+        val fallbackName: String
+        val asZip: Boolean
+        synchronized(promiseLock) {
+            promise = pendingBackupSavePromise
+            content = pendingBackupSaveContent
+            fallbackName = pendingBackupSaveFileName
+            asZip = pendingBackupSaveAsZip
             pendingBackupSavePromise = null
             pendingBackupSaveContent = ""
             pendingBackupSaveFileName = ""
-            Triple(p, c, n)
+            pendingBackupSaveAsZip = false
         }
         if (promise == null) return
         val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
@@ -256,55 +269,11 @@ class ActivityPickerCoordinator(
             return
         }
         runIo(promise, "BACKUP_SAVE_ERROR") {
-            val bytes = content.toByteArray(Charsets.UTF_8)
-            if (bytes.isEmpty()) {
-                throw Exception("Backup payload is empty.")
+            if (asZip) {
+                BackupArchiveManager.writeZipBackupToUri(reactContext, uri, content)
+            } else {
+                BackupArchiveManager.writeJsonBackupToUri(reactContext, uri, content)
             }
-            val pfd = try {
-                reactContext.contentResolver.openFileDescriptor(uri, "rwt")
-            } catch (_: Throwable) {
-                null
-            } ?: try {
-                reactContext.contentResolver.openFileDescriptor(uri, "wt")
-            } catch (_: Throwable) {
-                null
-            } ?: throw Exception("Failed to open destination file for writing.")
-
-            pfd.use { descriptor ->
-                FileOutputStream(descriptor.fileDescriptor).use { out ->
-                    out.write(bytes)
-                    out.flush()
-                    try {
-                        descriptor.fileDescriptor.sync()
-                    } catch (_: Throwable) {
-                        // Virtual SAF providers backed by pipes may not support fsync; read-back verifies integrity below.
-                    }
-                }
-            }
-
-            val verifyBytes = reactContext.contentResolver.openInputStream(uri)?.use {
-                AtomicFileUtil.readBytesBounded(it, LibraryStorageUtil.MAX_BACKUP_JSON_BYTES, "Backup verification")
-            } ?: throw Exception("Failed to verify saved backup file.")
-
-            val firstMeaningful = verifyBytes.firstOrNull { b ->
-                b != ' '.code.toByte() && b != '\n'.code.toByte() && b != '\r'.code.toByte() && b != '\t'.code.toByte()
-            }
-            val lastMeaningful = verifyBytes.lastOrNull { b ->
-                b != ' '.code.toByte() && b != '\n'.code.toByte() && b != '\r'.code.toByte() && b != '\t'.code.toByte()
-            }
-            if (
-                verifyBytes.isEmpty() ||
-                verifyBytes.size != bytes.size ||
-                firstMeaningful == null ||
-                lastMeaningful == null ||
-                firstMeaningful == 0.toByte() ||
-                lastMeaningful == 0.toByte()
-            ) {
-                throw Exception(
-                    "Backup verification failed: written file is empty or corrupted (expected ${bytes.size} bytes, read ${verifyBytes.size} bytes)."
-                )
-            }
-
             promise.resolve(queryDisplayName(uri) ?: fallbackName)
         }
     }

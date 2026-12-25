@@ -69,18 +69,41 @@ export function useBackupManager({
   t,
 }: UseBackupManagerParams) {
   const handleExportBackup = useCallback(async () => {
-    const payload = {
-      schemaVersion: 1,
+    const officialFridaIds = new Set<string>();
+    for (const cfg of configsRef.current) {
+      if (cfg.fridaGadget?.source === 'official' && cfg.fridaGadget.libraryId) {
+        officialFridaIds.add(cfg.fridaGadget.libraryId);
+      }
+    }
+    const hasCustomLibraries = dynamicLibrariesRef.current.some(lib => {
+      const baseName = (lib.fileName || '').split('/').pop()?.toLowerCase() || '';
+      const isOfficialFrida =
+        officialFridaIds.has(lib.id) || (baseName.startsWith('frida-gadget-') && baseName.endsWith('.so'));
+      return !isOfficialFrida && Boolean(lib.fileName);
+    });
+    const hasBundles = bundlesRef.current.length > 0;
+    const shouldExportArchive = Boolean(
+      (hasCustomLibraries || hasBundles) && XHermesModule?.saveBackupArchive,
+    );
+
+    const payload: Record<string, any> = {
+      schemaVersion: shouldExportArchive ? 2 : 1,
       appVersion: appVersion.versionName,
       exportedAt: new Date().toISOString(),
       configs: configsRef.current,
       scripts: scriptsRef.current.filter(sc => !sc.id.startsWith('default-')),
       librariesMeta: dynamicLibrariesRef.current,
+      ...(shouldExportArchive ? { bundlesMeta: bundlesRef.current } : {}),
     };
     const safeVersion = String(appVersion.versionName || 'backup').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fileName = `xhermes-backup-v${safeVersion}.json`;
+    const fileName = `xhermes-backup-v${safeVersion}.${shouldExportArchive ? 'zip' : 'json'}`;
     const jsonStr = JSON.stringify(payload, null, 2);
     try {
+      if (shouldExportArchive && XHermesModule?.saveBackupArchive) {
+        const savedName = await XHermesModule.saveBackupArchive(fileName, jsonStr);
+        showToast(t('toast.backupExported', { file: savedName || fileName }));
+        return;
+      }
       if (XHermesModule?.saveBackupJson) {
         const savedName = await XHermesModule.saveBackupJson(fileName, jsonStr);
         showToast(t('toast.backupExported', { file: savedName || fileName }));
@@ -94,26 +117,36 @@ export function useBackupManager({
       if (e?.code === 'SAVE_CANCELLED') return;
       showNotice(t('notice.exportErrorTitle'), e?.message || t('notice.exportErrorMsg'), 'danger');
     }
-  }, [appVersion.versionName, configsRef, dynamicLibrariesRef, scriptsRef, showNotice, showToast, t]);
+  }, [appVersion.versionName, bundlesRef, configsRef, dynamicLibrariesRef, scriptsRef, showNotice, showToast, t]);
 
   const handleImportBackup = useCallback(async () => {
     try {
-      if (!XHermesModule?.pickBackupJson) {
+      const pickFn = XHermesModule?.pickBackupFile || XHermesModule?.pickBackupJson;
+      if (!pickFn) {
         showNotice(t('common.error'), t('notice.filePickerUnsupported'), 'danger');
         return;
       }
-      const raw = await XHermesModule.pickBackupJson();
+      const raw = await pickFn();
       if (typeof raw !== 'string' || !raw.trim() || raw.includes('\u0000')) {
         showNotice(t('notice.invalidBackupTitle'), t('notice.corruptedBackupMsg'), 'danger');
         return;
       }
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.configs) && !Array.isArray(parsed.scripts))) {
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        (!Array.isArray(parsed.configs) &&
+          !Array.isArray(parsed.scripts) &&
+          !Array.isArray(parsed.librariesMeta) &&
+          !Array.isArray(parsed.bundlesMeta))
+      ) {
         showNotice(t('notice.invalidBackupTitle'), t('notice.invalidBackupMsg'), 'warning');
         return;
       }
       const incomingConfigs = Array.isArray(parsed.configs) ? (parsed.configs as any[]) : [];
       const incomingScripts = Array.isArray(parsed.scripts) ? (parsed.scripts as any[]) : [];
+      const incomingLibs = Array.isArray(parsed.librariesMeta) ? (parsed.librariesMeta as any[]) : [];
+      const incomingBundles = Array.isArray(parsed.bundlesMeta) ? (parsed.bundlesMeta as any[]) : [];
 
       if (scriptSaveTimerRef.current) {
         clearTimeout(scriptSaveTimerRef.current);
@@ -169,17 +202,117 @@ export function useBackupManager({
         importedConfigs++;
       }
 
+      const mergedLibs = [...dynamicLibrariesRef.current];
+      let importedLibs = 0;
+      for (const rawLib of incomingLibs) {
+        if (typeof rawLib?.id !== 'string' || !rawLib.id.trim()) continue;
+        if (typeof rawLib.fileName !== 'string' || !rawLib.fileName.trim()) continue;
+        const cleanLib: DynamicLibrary = {
+          id: rawLib.id.trim(),
+          name: typeof rawLib.name === 'string' && rawLib.name.trim() ? rawLib.name.trim() : rawLib.fileName.trim(),
+          fileName: rawLib.fileName.trim(),
+          abi: rawLib.abi || 'any',
+          loadStage: rawLib.loadStage || 'early',
+          enabled: rawLib.enabled !== false,
+          ...(typeof rawLib.sizeBytes === 'number' ? { sizeBytes: rawLib.sizeBytes } : {}),
+          ...(typeof rawLib.sha256 === 'string' && rawLib.sha256 ? { sha256: rawLib.sha256 } : {}),
+          ...(typeof rawLib.sourcePath === 'string' && rawLib.sourcePath ? { sourcePath: rawLib.sourcePath } : {}),
+          ...(typeof rawLib.hermesExportHint === 'string' && rawLib.hermesExportHint
+            ? { hermesExportHint: rawLib.hermesExportHint }
+            : {}),
+        };
+        const idx = mergedLibs.findIndex(
+          l => l.id === cleanLib.id || l.fileName.toLowerCase() === cleanLib.fileName.toLowerCase(),
+        );
+        if (idx >= 0) mergedLibs[idx] = cleanLib;
+        else mergedLibs.push(cleanLib);
+        importedLibs++;
+      }
+
+      const mergedBundles = [...bundlesRef.current];
+      let importedBundles = 0;
+      for (const rawBnd of incomingBundles) {
+        if (typeof rawBnd?.id !== 'string' || !rawBnd.id.trim()) continue;
+        if (typeof rawBnd.targetPackage !== 'string' || !rawBnd.targetPackage.trim()) continue;
+        const cleanBundle: InstalledBundle = {
+          id: rawBnd.id.trim(),
+          manifestVersion: typeof rawBnd.manifestVersion === 'number' ? rawBnd.manifestVersion : 1,
+          name: typeof rawBnd.name === 'string' && rawBnd.name.trim() ? rawBnd.name.trim() : rawBnd.id.trim(),
+          version: typeof rawBnd.version === 'string' && rawBnd.version.trim() ? rawBnd.version.trim() : '1.0.0',
+          author: typeof rawBnd.author === 'string' ? rawBnd.author : '',
+          description: typeof rawBnd.description === 'string' ? rawBnd.description : '',
+          targetPackage: rawBnd.targetPackage.trim(),
+          enabled: rawBnd.enabled !== false,
+          installedAt: typeof rawBnd.installedAt === 'number' ? rawBnd.installedAt : Date.now(),
+          settings: {
+            blockOriginalBundle: Boolean(rawBnd.settings?.blockOriginalBundle),
+            injectWebView: Boolean(rawBnd.settings?.injectWebView),
+            enableWebViewDebugging: Boolean(rawBnd.settings?.enableWebViewDebugging),
+            webViewUrl: typeof rawBnd.settings?.webViewUrl === 'string' ? rawBnd.settings.webViewUrl : '',
+            hollowProcess: Boolean(rawBnd.settings?.hollowProcess),
+          },
+          preScript: typeof rawBnd.preScript === 'string' ? rawBnd.preScript : '',
+          postScript: typeof rawBnd.postScript === 'string' ? rawBnd.postScript : '',
+          ...(typeof rawBnd.preScriptFile === 'string' ? { preScriptFile: rawBnd.preScriptFile } : {}),
+          ...(typeof rawBnd.postScriptFile === 'string' ? { postScriptFile: rawBnd.postScriptFile } : {}),
+          libraries: Array.isArray(rawBnd.libraries) ? rawBnd.libraries : [],
+          ...(Array.isArray(rawBnd.optionsSchema) ? { optionsSchema: rawBnd.optionsSchema } : {}),
+          ...(rawBnd.optionValues && typeof rawBnd.optionValues === 'object'
+            ? { optionValues: rawBnd.optionValues }
+            : {}),
+        };
+        const idx = mergedBundles.findIndex(b => b.id === cleanBundle.id);
+        if (idx >= 0) mergedBundles[idx] = cleanBundle;
+        else mergedBundles.push(cleanBundle);
+        importedBundles++;
+      }
+
       scriptsRef.current = mergedScripts;
       configsRef.current = mergedConfigs;
+      dynamicLibrariesRef.current = mergedLibs;
+      bundlesRef.current = mergedBundles;
       setScripts(mergedScripts);
       setConfigs(mergedConfigs);
-      await persistCurrentState({ configs: mergedConfigs, scripts: mergedScripts, fromRemote: true });
-      showToast(t('toast.backupImported', { apps: importedConfigs, scripts: importedScripts }));
+      setDynamicLibraries(mergedLibs);
+      setBundles(mergedBundles);
+      await persistCurrentState({
+        configs: mergedConfigs,
+        scripts: mergedScripts,
+        libraries: mergedLibs,
+        bundles: mergedBundles,
+        fromRemote: true,
+      });
+      if (importedLibs > 0 || importedBundles > 0) {
+        showToast(
+          t('toast.backupArchiveImported', {
+            apps: importedConfigs,
+            scripts: importedScripts,
+            libs: importedLibs,
+            bundles: importedBundles,
+          }),
+        );
+      } else {
+        showToast(t('toast.backupImported', { apps: importedConfigs, scripts: importedScripts }));
+      }
     } catch (e: any) {
       if (e?.code === 'PICK_CANCELLED') return;
       showNotice(t('notice.restoreErrorTitle'), e?.message || t('notice.restoreErrorMsg'), 'danger');
     }
-  }, [configsRef, persistCurrentState, scriptSaveTimerRef, scriptsRef, setConfigs, setScripts, showNotice, showToast, t]);
+  }, [
+    bundlesRef,
+    configsRef,
+    dynamicLibrariesRef,
+    persistCurrentState,
+    scriptSaveTimerRef,
+    scriptsRef,
+    setBundles,
+    setConfigs,
+    setDynamicLibraries,
+    setScripts,
+    showNotice,
+    showToast,
+    t,
+  ]);
 
   const resetAllData = useCallback(() => {
     setConfirmDialog({
