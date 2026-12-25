@@ -43,7 +43,11 @@ import {
   ThemeMode,
 } from './src/theme/theme';
 import { parsePairingPayload } from './src/utils/pairing';
-import { buildNativeConfigsPayload, reconstructLegacyConfigs } from './src/utils/settingsSerializer';
+import {
+  buildNativeConfigsPayload,
+  reconstructLegacyConfigs,
+  resolveOnboardingCompletedFromConfigs,
+} from './src/utils/settingsSerializer';
 import {
   AppVersionInfo,
   DynamicLibrary,
@@ -613,7 +617,13 @@ export default function App() {
         const json = await XHermesModule.getConfigs();
         if (json?.trim()) {
           const parsed = JSON.parse(json);
-          const metadata = parsed.find((item: any) => item.targetPackage === '__xhermes_metadata__');
+          const onboardingDone = resolveOnboardingCompletedFromConfigs(parsed);
+          onboardingCompletedRef.current = onboardingDone;
+          setOnboardingCompleted(onboardingDone);
+
+          const metadata = Array.isArray(parsed)
+            ? parsed.find((item: any) => item.targetPackage === '__xhermes_metadata__')
+            : undefined;
           if (metadata) {
             const loadedScripts = JSON.parse(metadata.preScript);
             const loadedConfigs = JSON.parse(metadata.postScript);
@@ -671,32 +681,16 @@ export default function App() {
                       setDaemonMode(extra.uiPrefs.daemonMode);
                       daemonModeRef.current = extra.uiPrefs.daemonMode;
                     }
-                    const done =
-                      typeof extra.uiPrefs.onboardingCompleted === 'boolean'
-                        ? extra.uiPrefs.onboardingCompleted
-                        : true;
-                    onboardingCompletedRef.current = done;
-                    setOnboardingCompleted(done);
-                  } else {
-                    onboardingCompletedRef.current = true;
-                    setOnboardingCompleted(true);
                   }
                 } else {
                   const nextRemote = { ...remoteSettingsRef.current, ...extra };
                   remoteSettingsRef.current = nextRemote;
                   setRemoteSettings(nextRemote);
-                  onboardingCompletedRef.current = true;
-                  setOnboardingCompleted(true);
                 }
               } catch {}
-            } else {
-              onboardingCompletedRef.current = true;
-              setOnboardingCompleted(true);
             }
-          } else {
+          } else if (Array.isArray(parsed) && parsed.length > 0) {
             reconstructLegacyConfig(parsed);
-            onboardingCompletedRef.current = true;
-            setOnboardingCompleted(true);
           }
         }
       }

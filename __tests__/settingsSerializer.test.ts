@@ -1,4 +1,8 @@
-import { buildNativeConfigsPayload, reconstructLegacyConfigs } from '../src/utils/settingsSerializer';
+import {
+  buildNativeConfigsPayload,
+  reconstructLegacyConfigs,
+  resolveOnboardingCompletedFromConfigs,
+} from '../src/utils/settingsSerializer';
 
 describe('settingsSerializer', () => {
   test('buildNativeConfigsPayload merges manual configs + enabled bundles and appends metadata', () => {
@@ -240,5 +244,48 @@ describe('settingsSerializer', () => {
     });
     const metaWithout = withoutOnboarding.find(x => x.targetPackage === '__xhermes_metadata__');
     expect(JSON.parse(metaWithout.webViewUrl).uiPrefs.onboardingCompleted).toBeUndefined();
+  });
+
+  test('resolveOnboardingCompletedFromConfigs keeps fresh install false and upgrades true', () => {
+    // Fresh install: native getConfigs() returns "[]"
+    expect(resolveOnboardingCompletedFromConfigs([])).toBe(false);
+    expect(resolveOnboardingCompletedFromConfigs(null)).toBe(false);
+
+    // Explicit false in metadata keeps onboarding visible
+    expect(
+      resolveOnboardingCompletedFromConfigs([
+        {
+          targetPackage: '__xhermes_metadata__',
+          webViewUrl: JSON.stringify({ uiPrefs: { onboardingCompleted: false } }),
+        },
+      ]),
+    ).toBe(false);
+
+    // Explicit true in metadata skips onboarding
+    expect(
+      resolveOnboardingCompletedFromConfigs([
+        {
+          targetPackage: '__xhermes_metadata__',
+          webViewUrl: JSON.stringify({ uiPrefs: { onboardingCompleted: true } }),
+        },
+      ]),
+    ).toBe(true);
+
+    // Upgraded install: metadata exists without onboardingCompleted field
+    expect(
+      resolveOnboardingCompletedFromConfigs([
+        {
+          targetPackage: '__xhermes_metadata__',
+          webViewUrl: JSON.stringify({ uiPrefs: { themeMode: 'dark' } }),
+        },
+      ]),
+    ).toBe(true);
+
+    // Non-empty legacy config array (no metadata) skips onboarding
+    expect(
+      resolveOnboardingCompletedFromConfigs([
+        { id: 'legacy-1', targetPackage: 'com.legacy.app', enabled: true },
+      ]),
+    ).toBe(true);
   });
 });

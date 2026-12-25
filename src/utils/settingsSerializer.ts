@@ -17,6 +17,35 @@ export interface UiPreferencesPayload {
   onboardingCompleted?: boolean;
 }
 
+/**
+ * Resolves whether first-launch onboarding has already been completed from a
+ * parsed native configs array:
+ * - Empty / non-array (`[]` on fresh install) => `false`
+ * - Metadata entry with explicit boolean `uiPrefs.onboardingCompleted` => that value
+ * - Existing metadata entry without `onboardingCompleted` (upgrade from older version) => `true`
+ * - Non-empty legacy config array without metadata => `true`
+ */
+export function resolveOnboardingCompletedFromConfigs(parsed: unknown): boolean {
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return false;
+  }
+  const metadata = parsed.find((item: any) => item?.targetPackage === '__xhermes_metadata__');
+  if (!metadata) {
+    return parsed.some((item: any) => item && typeof item === 'object');
+  }
+  if (typeof metadata.webViewUrl === 'string' && metadata.webViewUrl.trim().startsWith('{')) {
+    try {
+      const extra = JSON.parse(metadata.webViewUrl);
+      if (typeof extra?.uiPrefs?.onboardingCompleted === 'boolean') {
+        return extra.uiPrefs.onboardingCompleted;
+      }
+    } catch {
+      // Treat existing metadata with unparseable extra as an upgraded install
+    }
+  }
+  return true;
+}
+
 function sanitizeCommentHeader(raw: string): string {
   return String(raw || '')
     .replace(/\*\//g, '* /')
