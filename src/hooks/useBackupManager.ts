@@ -103,6 +103,10 @@ export function useBackupManager({
         return;
       }
       const raw = await XHermesModule.pickBackupJson();
+      if (typeof raw !== 'string' || !raw.trim() || raw.includes('\u0000')) {
+        showNotice(t('notice.invalidBackupTitle'), t('notice.corruptedBackupMsg'), 'danger');
+        return;
+      }
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.configs) && !Array.isArray(parsed.scripts))) {
         showNotice(t('notice.invalidBackupTitle'), t('notice.invalidBackupMsg'), 'warning');

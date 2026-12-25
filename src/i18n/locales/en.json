@@ -329,6 +329,7 @@
   "notice.filePickerUnsupported": "File picker is not supported in this build.",
   "notice.invalidBackupTitle": "Invalid Backup",
   "notice.invalidBackupMsg": "The selected file is not a valid XHermes backup JSON file.",
+  "notice.corruptedBackupMsg": "The selected backup file is empty or corrupted (contains null bytes). Please export a fresh backup and try again.",
   "notice.exportErrorTitle": "Export Error",
   "notice.exportErrorMsg": "Could not save backup file.",
   "notice.restoreErrorTitle": "Restore Error",

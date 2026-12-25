@@ -1,6 +1,8 @@
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  Animated,
   AppState,
+  Easing,
   PermissionsAndroid,
   Platform,
   ScrollView,
@@ -42,6 +44,40 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     Platform.OS === 'android' && Number(Platform.Version) >= 33 ? 'not_granted' : 'not_required',
   );
   const [requestingNotif, setRequestingNotif] = useState(false);
+
+  const exitOpacity = useRef(new Animated.Value(1)).current;
+  const exitScale = useRef(new Animated.Value(1)).current;
+  const exitingRef = useRef(false);
+  const exitAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+
+  useEffect(() => {
+    return () => {
+      exitAnimRef.current?.stop();
+    };
+  }, []);
+
+  const handleFinish = useCallback(() => {
+    if (exitingRef.current) return;
+    exitingRef.current = true;
+    const anim = Animated.parallel([
+      Animated.timing(exitOpacity, {
+        toValue: 0,
+        duration: 190,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(exitScale, {
+        toValue: 0.96,
+        duration: 190,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    exitAnimRef.current = anim;
+    anim.start(() => {
+      onComplete();
+    });
+  }, [exitOpacity, exitScale, onComplete]);
 
   const checkNotifPermission = useCallback(async () => {
     if (Platform.OS !== 'android' || Number(Platform.Version) < 33) {
@@ -127,7 +163,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   ];
 
   return (
-    <View style={[s.root, { paddingTop: Math.max(18, insets.top + 12) }]}>
+    <Animated.View
+      style={[
+        s.root,
+        {
+          paddingTop: Math.max(18, insets.top + 12),
+          opacity: exitOpacity,
+          transform: [{ scale: exitScale }],
+        },
+      ]}
+    >
       <StatusBar
         barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'}
         backgroundColor={C.bg}
@@ -156,7 +201,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             />
           ))}
         </View>
-        <TouchableOpacity onPress={onComplete} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}>
+        <TouchableOpacity onPress={handleFinish} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}>
           <Text style={{ color: C.onSurfaceVar, fontSize: 13, fontWeight: '600' }}>
             {t('onboarding.skip')}
           </Text>
@@ -425,7 +470,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             if (step === 0) {
               goToStep(1);
             } else {
-              onComplete();
+              handleFinish();
             }
           }}
           activeOpacity={0.85}
@@ -435,6 +480,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           </Text>
         </TouchableOpacity>
       </View>
-    </View>
+    </Animated.View>
   );
 };

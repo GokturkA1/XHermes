@@ -14,6 +14,7 @@ import net.gokturka.xhermes.util.AtomicFileUtil
 import net.gokturka.xhermes.util.LibraryStorageUtil
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Coordinates SAF file pickers (`.so`, `.xhermes`/`.zip` bundles, JSON backup)
@@ -256,15 +257,54 @@ class ActivityPickerCoordinator(
         }
         runIo(promise, "BACKUP_SAVE_ERROR") {
             val bytes = content.toByteArray(Charsets.UTF_8)
-            val stream = try {
-                reactContext.contentResolver.openOutputStream(uri, "wt")
-            } catch (_: Throwable) {
-                reactContext.contentResolver.openOutputStream(uri)
-            } ?: throw Exception("Failed to open destination file for writing.")
-            stream.use { out ->
-                out.write(bytes)
-                out.flush()
+            if (bytes.isEmpty()) {
+                throw Exception("Backup payload is empty.")
             }
+            val pfd = try {
+                reactContext.contentResolver.openFileDescriptor(uri, "rwt")
+            } catch (_: Throwable) {
+                null
+            } ?: try {
+                reactContext.contentResolver.openFileDescriptor(uri, "wt")
+            } catch (_: Throwable) {
+                null
+            } ?: throw Exception("Failed to open destination file for writing.")
+
+            pfd.use { descriptor ->
+                FileOutputStream(descriptor.fileDescriptor).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    try {
+                        descriptor.fileDescriptor.sync()
+                    } catch (_: Throwable) {
+                        // Virtual SAF providers backed by pipes may not support fsync; read-back verifies integrity below.
+                    }
+                }
+            }
+
+            val verifyBytes = reactContext.contentResolver.openInputStream(uri)?.use {
+                AtomicFileUtil.readBytesBounded(it, LibraryStorageUtil.MAX_BACKUP_JSON_BYTES, "Backup verification")
+            } ?: throw Exception("Failed to verify saved backup file.")
+
+            val firstMeaningful = verifyBytes.firstOrNull { b ->
+                b != ' '.code.toByte() && b != '\n'.code.toByte() && b != '\r'.code.toByte() && b != '\t'.code.toByte()
+            }
+            val lastMeaningful = verifyBytes.lastOrNull { b ->
+                b != ' '.code.toByte() && b != '\n'.code.toByte() && b != '\r'.code.toByte() && b != '\t'.code.toByte()
+            }
+            if (
+                verifyBytes.isEmpty() ||
+                verifyBytes.size != bytes.size ||
+                firstMeaningful == null ||
+                lastMeaningful == null ||
+                firstMeaningful == 0.toByte() ||
+                lastMeaningful == 0.toByte()
+            ) {
+                throw Exception(
+                    "Backup verification failed: written file is empty or corrupted (expected ${bytes.size} bytes, read ${verifyBytes.size} bytes)."
+                )
+            }
+
             promise.resolve(queryDisplayName(uri) ?: fallbackName)
         }
     }

@@ -329,6 +329,7 @@
   "notice.filePickerUnsupported": "Dosya seçici bu sürümde desteklenmiyor.",
   "notice.invalidBackupTitle": "Geçersiz Yedek",
   "notice.invalidBackupMsg": "Seçilen dosya geçerli bir XHermes yedek JSON dosyası değil.",
+  "notice.corruptedBackupMsg": "Seçilen yedek dosyası boş veya bozuk (null byte içeriyor). Lütfen yeni bir yedek dışa aktarıp tekrar deneyin.",
   "notice.exportErrorTitle": "Dışa Aktarma Hatası",
   "notice.exportErrorMsg": "Yedek dosyası kaydedilemedi.",
   "notice.restoreErrorTitle": "Geri Yükleme Hatası",
