@@ -6,7 +6,6 @@ import {
   PermissionsAndroid,
   Platform,
   ScrollView,
-  StatusBar,
   Text,
   TouchableOpacity,
   View,
@@ -173,11 +172,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
         },
       ]}
     >
-      <StatusBar
-        barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'}
-        backgroundColor={C.bg}
-      />
-
       {/* Top Step Indicator & Skip */}
       <View
         style={{

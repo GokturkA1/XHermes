@@ -6,7 +6,6 @@ import {
   Linking,
   Platform,
   ScrollView,
-  StatusBar,
   Text,
   TouchableOpacity,
   View,
@@ -86,11 +85,6 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <View style={s.root}>
-      <StatusBar
-        barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'}
-        backgroundColor={C.bg}
-      />
-
       {/* ── Toast ──────────────────────────────────────────────────────── */}
       {Boolean(toastMessage) && (
         <Animated.View

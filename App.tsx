@@ -64,6 +64,12 @@ import pkgJson from './package.json';
 
 const { XHermesModule } = NativeModules;
 
+const AppStatusBar = React.memo(
+  ({ barStyle }: { barStyle: 'dark-content' | 'light-content' }) => (
+    <StatusBar barStyle={barStyle} />
+  ),
+);
+
 // ── Main App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>('dark');
@@ -1099,12 +1105,9 @@ export default function App() {
       initialMetrics={initialWindowMetrics}
       style={{ flex: 1, backgroundColor: C.bg }}
     >
+      <AppStatusBar barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'} />
       {loading && configs.length === 0 ? (
         <View style={s.loadingWrap}>
-          <StatusBar
-            barStyle={themeMode === 'light' ? 'dark-content' : 'light-content'}
-            backgroundColor={C.bg}
-          />
           <ActivityIndicator size="large" color={C.primary} />
           <Text style={s.loadingText}>{t('common.loading')}</Text>
         </View>

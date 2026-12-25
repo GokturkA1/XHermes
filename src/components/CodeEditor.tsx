@@ -351,7 +351,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         statusBarTranslucent
         onRequestClose={() => setFullscreen(false)}>
         <View style={styles.modalRoot}>
-          <StatusBar barStyle="light-content" backgroundColor="#1D1B20" />
+          <StatusBar barStyle="light-content" />
           <KeyboardAvoidingView
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
             style={{ flex: 1 }}>
