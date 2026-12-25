@@ -18,20 +18,8 @@ Builds:
     subdir: android/app
     sudo:
       - apt-get update
-      - apt-get install -y autoconf automake libtool make curl ca-certificates build-essential
-        xz-utils rustup
-      - NODE_URL=https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz
-      - NODE_SHA=69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec
-      - curl -fsSL -o /tmp/node.tar.xz "$NODE_URL"
-      - echo "$NODE_SHA  /tmp/node.tar.xz" | sha256sum -c -
-      - tar -xJ --strip-components=1 -C /usr/local -f /tmp/node.tar.xz
-      - rm -f /tmp/node.tar.xz
-      - JDK_URL=https://api.adoptium.net/v3/binary/version/jdk-17.0.14+7/linux/x64/jdk/hotspot/normal/eclipse
-      - JDK_SHA=a3af83983fb94dd7d11b13ba2dba0fb6819dc2caaf87e6937afd22ad4680ae9a
-      - curl -fsSL -o /tmp/jdk17.tar.gz "$JDK_URL"
-      - echo "$JDK_SHA  /tmp/jdk17.tar.gz" | sha256sum -c -
-      - tar -xz -C /usr/lib/jvm -f /tmp/jdk17.tar.gz
-      - rm -f /tmp/jdk17.tar.gz
+      - apt-get install -y autoconf automake libtool make build-essential nodejs npm
+        rustup
     gradle:
       - yes
     prebuild:
@@ -42,6 +30,8 @@ Builds:
       - cargo fetch --manifest-path ../xhermes-ffi/rust/Cargo.toml
       - pushd ../..
       - npm ci
+      - find node_modules/@react-native/gradle-plugin -name '*.kt*' -exec sed -i 's/jvmToolchain(17)/jvmToolchain(21)/g;s/VERSION_17/VERSION_21/g'
+        {} +
       - rm -rf node_modules/react-native/React node_modules/fb-dotslash node_modules/hermes-compiler/hermesc/osx-bin
         node_modules/hermes-compiler/hermesc/win64-bin node_modules/react-native/ReactAndroid/publish.gradle
       - popd
