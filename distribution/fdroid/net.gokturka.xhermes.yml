@@ -1,0 +1,68 @@
+Categories:
+  - Development
+License: GPL-3.0-only
+AuthorName: GokturkA1
+SourceCode: https://github.com/GokturkA1/XHermes
+IssueTracker: https://github.com/GokturkA1/XHermes/issues
+Changelog: https://github.com/GokturkA1/XHermes/releases
+
+AutoName: XHermes
+
+RepoType: git
+Repo: https://github.com/GokturkA1/XHermes.git
+
+Builds:
+  - versionName: 3.2.0
+    versionCode: 320000
+    commit: 52e100c8d5561547c93ae9bb608ec40c1bc7d2a1
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y autoconf automake libtool make curl ca-certificates build-essential
+        xz-utils rustup
+      - NODE_URL=https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz
+      - NODE_SHA=69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec
+      - curl -fsSL -o /tmp/node.tar.xz "$NODE_URL"
+      - echo "$NODE_SHA  /tmp/node.tar.xz" | sha256sum -c -
+      - tar -xJ --strip-components=1 -C /usr/local -f /tmp/node.tar.xz
+      - rm -f /tmp/node.tar.xz
+      - JDK_URL=https://api.adoptium.net/v3/binary/version/jdk-17.0.14+7/linux/x64/jdk/hotspot/normal/eclipse
+      - JDK_SHA=a3af83983fb94dd7d11b13ba2dba0fb6819dc2caaf87e6937afd22ad4680ae9a
+      - curl -fsSL -o /tmp/jdk17.tar.gz "$JDK_URL"
+      - echo "$JDK_SHA  /tmp/jdk17.tar.gz" | sha256sum -c -
+      - tar -xz -C /usr/lib/jvm -f /tmp/jdk17.tar.gz
+      - rm -f /tmp/jdk17.tar.gz
+    gradle:
+      - yes
+    prebuild:
+      - sed -i '/api\.xposed\.info/d;/hasReleaseKeystore/d' build.gradle
+      - rustup default 1.101.0
+      - rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android
+        x86_64-linux-android
+      - cargo fetch --manifest-path ../xhermes-ffi/rust/Cargo.toml
+      - pushd ../..
+      - npm ci
+      - rm -rf node_modules/react-native/React node_modules/fb-dotslash node_modules/hermes-compiler/hermesc/osx-bin
+        node_modules/hermes-compiler/hermesc/win64-bin node_modules/react-native/ReactAndroid/publish.gradle
+      - popd
+    scanignore:
+      - node_modules/hermes-compiler/hermesc/linux64-bin/hermesc
+      - node_modules/react-native-safe-area-context/android/build.gradle
+    build:
+      - export PATH="$HOME/.cargo/bin:$PATH"
+      - export ANDROID_NDK_HOME=$$NDK$$
+      - export CARGO_NET_OFFLINE=true
+      - chmod +x ../xhermes-ffi/build-rust.sh
+      - ../xhermes-ffi/build-rust.sh
+    ndk: r27b
+    gradleprops:
+      - IS_FDROID=true
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[\d.]+$
+VercodeOperation:
+  - '%c * 1000'
+UpdateCheckData: android/app/build.gradle|def baseVersionCode = (\d+)|.|def baseVersionName
+  = "([^"]+)"
+CurrentVersion: 3.2.0
+CurrentVersionCode: 320000
