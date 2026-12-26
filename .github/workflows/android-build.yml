@@ -404,10 +404,21 @@ jobs:
     name: Build F-Droid Reproducible APK
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    env:
+      GRADLE_USER_HOME: /home/vagrant/.gradle
+      LC_ALL: C.UTF-8
+      TZ: UTC
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Prepare F-Droid-matching build paths (/home/vagrant & /opt/android-sdk)
+        run: |
+          sudo mkdir -p /home/vagrant/build/net.gokturka.xhermes /home/vagrant/.gradle
+          sudo chown -R "$(id -u):$(id -g)" /home/vagrant
+          sudo ln -sfn "${ANDROID_HOME}" /opt/android-sdk
+          cp -a . /home/vagrant/build/net.gokturka.xhermes
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -466,10 +477,13 @@ jobs:
           done
 
       - name: Build Rust FFI core staticlibs (all 4 ABIs, Rust 1.101.0)
+        working-directory: /home/vagrant/build/net.gokturka.xhermes
         env:
           XHERMES_ABIS: armeabi-v7a,arm64-v8a,x86,x86_64
+          ANDROID_HOME: /opt/android-sdk
+          ANDROID_SDK_ROOT: /opt/android-sdk
         run: |
-          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.1.12297006"
+          export ANDROID_NDK_HOME="/opt/android-sdk/ndk/27.1.12297006"
           chmod +x android/xhermes-ffi/build-rust.sh
           ./android/xhermes-ffi/build-rust.sh
 
@@ -477,14 +491,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install Node dependencies & align RNGP to JDK 21
+        working-directory: /home/vagrant/build/net.gokturka.xhermes
         run: |
           npm ci
           find node_modules/@react-native/gradle-plugin -name '*.kt*' -exec sed -i 's/jvmToolchain(17)/jvmToolchain(21)/g;s/VERSION_17/VERSION_21/g' {} +
 
       - name: Make gradlew executable
+        working-directory: /home/vagrant/build/net.gokturka.xhermes
         run: chmod +x android/gradlew
 
       - name: Decode Release Keystore (if configured)
+        working-directory: /home/vagrant/build/net.gokturka.xhermes
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
@@ -493,8 +510,10 @@ jobs:
           fi
 
       - name: Build F-Droid Release APK (-PIS_FDROID=true)
-        working-directory: android
+        working-directory: /home/vagrant/build/net.gokturka.xhermes/android
         env:
+          ANDROID_HOME: /opt/android-sdk
+          ANDROID_SDK_ROOT: /opt/android-sdk
           XHERMES_KEYSTORE_PATH: release.keystore
           XHERMES_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           XHERMES_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
@@ -504,7 +523,7 @@ jobs:
 
       - name: Cleanup Release Keystore
         if: always()
-        run: rm -f android/app/release.keystore
+        run: rm -f /home/vagrant/build/net.gokturka.xhermes/android/app/release.keystore
 
       - name: Prepare F-Droid Release APK artifact
         env:
@@ -512,7 +531,7 @@ jobs:
         run: |
           mkdir -p dist-fdroid
           OUT="dist-fdroid/XHermes-${TAG}-fdroid-release.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "${OUT}"
+          cp /home/vagrant/build/net.gokturka.xhermes/android/app/build/outputs/apk/release/app-release.apk "${OUT}"
           ls -lh "${OUT}"
           sha256sum "${OUT}"
 
@@ -541,4 +560,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release upload "${TAG}" "dist-fdroid/XHermes-${TAG}-fdroid-release.apk" --clobber
+          gh release upload "${TAG}" "dist-fdroid/XHermes-${TAG}-fdroid-release.apk" --repo "${{ github.repository }}" --clobber

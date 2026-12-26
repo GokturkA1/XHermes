@@ -1,0 +1,3 @@
+• resources.arsc içine derleme sunucusunun yerel IP adresinin gömülmesini önlemek için android/gradle.properties içine reactNativeDevServerIp=127.0.0.1 sabitlendi.
+• GitHub Actions F-Droid reproducible build ortamı (/home/vagrant/build/net.gokturka.xhermes, GRADLE_USER_HOME, /opt/android-sdk, LC_ALL=C.UTF-8, TZ=UTC) birebir byte-eşitlik için hizalandı.
+• XHermes-v*-fdroid-release.apk otomatik Release yükleme (--repo) adımı düzeltildi.

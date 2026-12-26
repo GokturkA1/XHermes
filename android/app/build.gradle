@@ -87,8 +87,8 @@ def runGit = { List<String> args ->
     }
 }
 
-def baseVersionName = "3.2.3"
-def baseVersionCode = 323
+def baseVersionName = "3.2.4"
+def baseVersionCode = 324
 
 def isFdroid = (findProperty("IS_FDROID") ?: System.getenv("IS_FDROID") ?: "false").toString().toBoolean()
 
