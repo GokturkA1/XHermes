@@ -12,9 +12,9 @@ RepoType: git
 Repo: https://github.com/GokturkA1/XHermes.git
 
 Builds:
-  - versionName: 3.2.1
-    versionCode: 321000
-    commit: a7a83bd91fd63c65d2e2742dbc5717a1af5ddfc4
+  - versionName: 3.2.2
+    versionCode: 322000
+    commit: 85adf690736b108ccb2aca9c507d2cdee6b7bfdc
     subdir: android/app
     sudo:
       - apt-get update
@@ -54,5 +54,5 @@ VercodeOperation:
   - '%c * 1000'
 UpdateCheckData: android/app/build.gradle|def baseVersionCode = (\d+)|.|def baseVersionName
   = "([^"]+)"
-CurrentVersion: 3.2.1
-CurrentVersionCode: 321000
+CurrentVersion: 3.2.2
+CurrentVersionCode: 322000
