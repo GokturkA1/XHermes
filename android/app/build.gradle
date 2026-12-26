@@ -87,8 +87,8 @@ def runGit = { List<String> args ->
     }
 }
 
-def baseVersionName = "3.2.0"
-def baseVersionCode = 320
+def baseVersionName = "3.2.1"
+def baseVersionCode = 321
 
 def rawSha = (findProperty("XHERMES_GIT_SHA") ?: System.getenv("XHERMES_GIT_SHA") ?: System.getenv("GITHUB_SHA") ?: System.getenv("GIT_COMMIT") ?: runGit(["rev-parse", "--short=7", "HEAD"]) ?: "unknown").toString().trim()
 def gitSha = rawSha.length() > 7 ? rawSha.substring(0, 7) : (rawSha.isEmpty() ? "unknown" : rawSha)
@@ -118,7 +118,7 @@ def buildTime = (findProperty("XHERMES_BUILD_TIME") ?: System.getenv("XHERMES_BU
 def builtAbis = (findProperty("reactNativeArchitectures") ?: "armeabi-v7a,arm64-v8a,x86,x86_64").toString().trim()
 
 def computedVersionCode = (baseVersionCode * 1000) + Math.min(Math.max(commitsSinceTag, 0), 999)
-def computedVersionName = (buildChannel == "stable" || (buildChannel == "fdroid" && !exactTag.isEmpty()))
+def computedVersionName = (buildChannel == "stable" || buildChannel == "fdroid")
     ? baseVersionName
     : (buildChannel == "local"
         ? "${baseVersionName}-local+${gitSha}"

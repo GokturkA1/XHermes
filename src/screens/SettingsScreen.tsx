@@ -391,8 +391,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {Boolean(appVersion.channel) && (
           <View style={s.aboutRow}>
             <Text style={s.aboutLabel}>{t('settings.aboutChannel')}</Text>
-            <Text style={[s.aboutValue, { color: appVersion.channel === 'stable' ? C.success : C.warning }]}>
-              {(appVersion.channel || '').toUpperCase()}{appVersion.branch ? ` (${appVersion.branch})` : ''}
+            <Text style={[s.aboutValue, { color: appVersion.channel === 'stable' || appVersion.channel === 'fdroid' ? C.success : C.warning }]}>
+              {(appVersion.channel || '').toUpperCase()}{appVersion.branch && appVersion.branch !== 'unknown' ? ` (${appVersion.branch})` : ''}
             </Text>
           </View>
         )}

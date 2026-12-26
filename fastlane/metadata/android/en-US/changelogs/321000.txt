@@ -1,0 +1,4 @@
+• Fixed F-Droid builds producing a "-fdroid.0+unknown" versionName when built without .git metadata; F-Droid releases now always report the clean release version.
+• Hid "(unknown)" branch suffix in Settings → About and styled the FDROID channel badge in green alongside STABLE.
+• Replaced ESLint with oxlint across the repository and CI workflow.
+• Added and updated the official F-Droid build recipe (Debian nodejs/npm + default JDK 21).

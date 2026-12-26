@@ -1,0 +1,4 @@
+• .git klasörü olmadan derlenen F-Droid sürümlerinde versionName'in "-fdroid.0+unknown" olarak görünmesi düzeltildi; artık temiz sürüm adı üretiliyor.
+• Ayarlar → Hakkında bölümünde "(unknown)" dal etiketi gizlendi ve FDROID kanal rozeti STABLE gibi yeşil renklendirildi.
+• Repo ve CI akışında ESLint yerine oxlint'e geçildi.
+• Resmi F-Droid derleme tarifi (Debian nodejs/npm + varsayılan JDK 21) eklendi ve güncellendi.
