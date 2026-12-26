@@ -1,0 +1,3 @@
+• Made IS_FDROID=true builds fully deterministic (fixed BuildConfig channel, versionName, git/time metadata, and remapped Rust build paths) for F-Droid Reproducible Builds.
+• Added a dedicated F-Droid reproducible build job in GitHub Actions publishing XHermes-v*-fdroid-release.apk alongside standard & per-ABI releases.
+• Prepared official F-Droid Reproducible Builds metadata (System category + Binaries + AllowedAPKSigningKeys).

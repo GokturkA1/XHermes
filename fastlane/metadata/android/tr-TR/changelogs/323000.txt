@@ -1,0 +1,3 @@
+• F-Droid Reproducible Builds uyumu için IS_FDROID=true derlemeleri tamamen deterministik hale getirildi (sabit BuildConfig alanları ve Rust yol eşlemesi).
+• GitHub Actions'a standart ve tekli ABI APK'ların yanında XHermes-v*-fdroid-release.apk üreten ayrı bir F-Droid reproducible build işi eklendi.
+• Resmi F-Droid Reproducible Builds metaverisi (System kategorisi, Binaries ve AllowedAPKSigningKeys) hazırlandı.

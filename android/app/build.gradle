@@ -87,18 +87,20 @@ def runGit = { List<String> args ->
     }
 }
 
-def baseVersionName = "3.2.2"
-def baseVersionCode = 322
+def baseVersionName = "3.2.3"
+def baseVersionCode = 323
 
-def rawSha = (findProperty("XHERMES_GIT_SHA") ?: System.getenv("XHERMES_GIT_SHA") ?: System.getenv("GITHUB_SHA") ?: System.getenv("GIT_COMMIT") ?: runGit(["rev-parse", "--short=7", "HEAD"]) ?: "unknown").toString().trim()
+def isFdroid = (findProperty("IS_FDROID") ?: System.getenv("IS_FDROID") ?: "false").toString().toBoolean()
+
+def rawSha = isFdroid ? "unknown" : (findProperty("XHERMES_GIT_SHA") ?: System.getenv("XHERMES_GIT_SHA") ?: System.getenv("GITHUB_SHA") ?: System.getenv("GIT_COMMIT") ?: runGit(["rev-parse", "--short=7", "HEAD"]) ?: "unknown").toString().trim()
 def gitSha = rawSha.length() > 7 ? rawSha.substring(0, 7) : (rawSha.isEmpty() ? "unknown" : rawSha)
 
-def gitBranch = (findProperty("XHERMES_GIT_BRANCH") ?: System.getenv("XHERMES_GIT_BRANCH") ?: System.getenv("GITHUB_REF_NAME") ?: System.getenv("BRANCH_NAME") ?: runGit(["rev-parse", "--abbrev-ref", "HEAD"]) ?: "unknown").toString().trim()
+def gitBranch = isFdroid ? "unknown" : (findProperty("XHERMES_GIT_BRANCH") ?: System.getenv("XHERMES_GIT_BRANCH") ?: System.getenv("GITHUB_REF_NAME") ?: System.getenv("BRANCH_NAME") ?: runGit(["rev-parse", "--abbrev-ref", "HEAD"]) ?: "unknown").toString().trim()
 def githubRef = (System.getenv("GITHUB_REF") ?: "").toString()
-def exactTag = githubRef.startsWith("refs/tags/v") ? githubRef.substring("refs/tags/".length()) : runGit(["describe", "--tags", "--exact-match", "--match", "v*"])
+def exactTag = isFdroid ? "" : (githubRef.startsWith("refs/tags/v") ? githubRef.substring("refs/tags/".length()) : runGit(["describe", "--tags", "--exact-match", "--match", "v*"]))
 
 def commitsSinceTag = 0
-if (exactTag.isEmpty()) {
+if (!isFdroid && exactTag.isEmpty()) {
     def latestTag = runGit(["describe", "--tags", "--abbrev=0", "--match", "v*"])
     def countStr = latestTag.isEmpty()
         ? runGit(["rev-list", "--count", "HEAD"])
@@ -106,15 +108,14 @@ if (exactTag.isEmpty()) {
     commitsSinceTag = countStr.isInteger() ? countStr.toInteger() : 0
 }
 
-def isFdroid = (findProperty("IS_FDROID") ?: System.getenv("IS_FDROID") ?: "false").toString().toBoolean()
 def isCi = (System.getenv("CI") == "true") || (System.getenv("GITHUB_ACTIONS") == "true") || (System.getenv("JENKINS_URL") != null)
 def isPr = (System.getenv("GITHUB_EVENT_NAME") == "pull_request") || (System.getenv("CHANGE_ID") != null)
-def buildChannel = (findProperty("XHERMES_CHANNEL") ?: System.getenv("XHERMES_CHANNEL") ?: (
-    (githubRef.isEmpty() && isFdroid) ? "fdroid" : (!exactTag.isEmpty() ? "stable" : (isPr ? "pr" : (isCi ? "ci" : "local")))
+def buildChannel = isFdroid ? "fdroid" : (findProperty("XHERMES_CHANNEL") ?: System.getenv("XHERMES_CHANNEL") ?: (
+    !exactTag.isEmpty() ? "stable" : (isPr ? "pr" : (isCi ? "ci" : "local"))
 )).toString().trim()
 
-def ciBuildNumber = (findProperty("XHERMES_BUILD_NUMBER") ?: System.getenv("XHERMES_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: System.getenv("BUILD_NUMBER") ?: "${commitsSinceTag}").toString().trim()
-def buildTime = (findProperty("XHERMES_BUILD_TIME") ?: System.getenv("XHERMES_BUILD_TIME") ?: runGit(["show", "-s", "--format=%cI", "HEAD"]) ?: "unknown").toString().trim()
+def ciBuildNumber = isFdroid ? "0" : (findProperty("XHERMES_BUILD_NUMBER") ?: System.getenv("XHERMES_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: System.getenv("BUILD_NUMBER") ?: "${commitsSinceTag}").toString().trim()
+def buildTime = isFdroid ? "unknown" : (findProperty("XHERMES_BUILD_TIME") ?: System.getenv("XHERMES_BUILD_TIME") ?: runGit(["show", "-s", "--format=%cI", "HEAD"]) ?: "unknown").toString().trim()
 def builtAbis = (findProperty("reactNativeArchitectures") ?: "armeabi-v7a,arm64-v8a,x86,x86_64").toString().trim()
 
 def computedVersionCode = (baseVersionCode * 1000) + Math.min(Math.max(commitsSinceTag, 0), 999)

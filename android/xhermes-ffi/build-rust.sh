@@ -62,6 +62,9 @@ export CFLAGS_x86_64_linux_android="-fPIC"
 # Ensure libffi-sys configure picks up llvm-ar / llvm-ranlib cleanly
 export RANLIB="${TOOLCHAIN_BIN}/llvm-ranlib"
 
+# Remap build host paths for reproducible staticlib outputs across CI and F-Droid buildservers
+export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }--remap-path-prefix=${RUST_DIR}=/src/xhermes-ffi/rust --remap-path-prefix=${HOME}/.cargo=/cargo"
+
 # Allow filtering ABIs via XHERMES_ABIS (comma-separated, e.g. "arm64-v8a").
 # Defaults to all 4 supported Android ABIs.
 ABIS_CSV="${XHERMES_ABIS:-arm64-v8a,armeabi-v7a,x86,x86_64}"
