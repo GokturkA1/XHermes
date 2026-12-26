@@ -1,5 +1,5 @@
 Categories:
-  - Development
+  - System
 License: GPL-3.0-only
 AuthorName: GokturkA1
 SourceCode: https://github.com/GokturkA1/XHermes
@@ -10,11 +10,13 @@ AutoName: XHermes
 
 RepoType: git
 Repo: https://github.com/GokturkA1/XHermes.git
+Binaries: 
+  https://github.com/GokturkA1/XHermes/releases/download/v%v/XHermes-v%v-fdroid-release.apk
 
 Builds:
-  - versionName: 3.2.2
-    versionCode: 322000
-    commit: 85adf690736b108ccb2aca9c507d2cdee6b7bfdc
+  - versionName: 3.2.5
+    versionCode: 325000
+    commit: e990f3172ec1d8f8d80225ff03a13559394297a5
     subdir: android/app
     sudo:
       - apt-get update
@@ -48,11 +50,13 @@ Builds:
     gradleprops:
       - IS_FDROID=true
 
+AllowedAPKSigningKeys: 81c759983cf7af948e2823e100742df8d4ee689fc9a77054e63d8c0659ed89a9
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[\d.]+$
 VercodeOperation:
   - '%c * 1000'
 UpdateCheckData: android/app/build.gradle|def baseVersionCode = (\d+)|.|def baseVersionName
   = "([^"]+)"
-CurrentVersion: 3.2.2
-CurrentVersionCode: 322000
+CurrentVersion: 3.2.5
+CurrentVersionCode: 325000
