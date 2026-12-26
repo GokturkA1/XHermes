@@ -1,0 +1,3 @@
+• Release derlemelerinde R8 küçültme ve bytecode optimizasyonu (proguard-android-optimize.txt) etkinleştirildi; APK boyutu ~3.2 MiB (arm64-v8a üzerinde ~%16.7) küçüldü.
+• LibXposed API 102, Shizuku/Sui AIDL servisleri, JNI/FFI ve React Native köprü metodları için kapsamlı ProGuard/R8 keep kuralları eklendi.
+• Resmi F-Droid derleme tarifi senkronize edildi.
