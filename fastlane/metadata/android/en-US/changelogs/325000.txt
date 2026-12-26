@@ -1,0 +1,1 @@
+• Disabled encrypted Google Play Dependency metadata signing block (dependenciesInfo.includeInApk = false) in android/app/build.gradle for clean F-Droid APK scanning & Reproducible Builds.

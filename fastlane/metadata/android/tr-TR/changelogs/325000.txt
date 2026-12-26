@@ -1,0 +1,1 @@
+• Temiz F-Droid APK taraması ve Reproducible Builds uyumu için android/app/build.gradle içinde Google Play şifreli Dependency metadata imzalama bloğu (dependenciesInfo.includeInApk = false) kapatıldı.

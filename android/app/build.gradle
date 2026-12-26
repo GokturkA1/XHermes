@@ -87,8 +87,8 @@ def runGit = { List<String> args ->
     }
 }
 
-def baseVersionName = "3.2.4"
-def baseVersionCode = 324
+def baseVersionName = "3.2.5"
+def baseVersionCode = 325
 
 def isFdroid = (findProperty("IS_FDROID") ?: System.getenv("IS_FDROID") ?: "false").toString().toBoolean()
 
@@ -139,6 +139,10 @@ android {
     buildFeatures {
         aidl true
         buildConfig true
+    }
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
     defaultConfig {
         applicationId "net.gokturka.xhermes"
